@@ -12,7 +12,10 @@ functions to make callable from the host.
 
 With `interpreter`, code that has no compiled version in the image runs in Julia's
 interpreter. That needs an image which kept the source of its methods (`trim = :no`);
-without it, calling such code is an error.
+without it, calling such code is an error. Such a module can make any foreign call:
+it keeps every function of the runtime and its libraries, findable by name (see
+[`symbol_table`](@ref)), and exports its function table so that the host can add the
+call trampolines the interpreter asks for.
 
 Function names are always kept, so stack traces of the module are readable. The
 DWARF line tables and type descriptions are only kept with `debuginfo`; they add
@@ -22,6 +25,12 @@ function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
               exports::AbstractVector{<:AbstractString} = String[], interpreter::Bool = false,
               debuginfo::Bool = false, stack_size::Integer = 8 << 20)
     inputs = link_inputs(runtime)
+    open_world = String[]
+    if interpreter
+        symbols = joinpath(mktempdir(), "symbols.o")
+        write(symbols, symbol_table(runtime))
+        open_world = [inputs.interpreter, symbols, "--export-table", "--growable-table"]
+    end
     # `ijl_init_with_image_handle` is the runtime's name for jl_init_with_image_handle
     exported = vcat(["_initialize", "ijl_init_with_image_handle"], exports)
     # A warning of the linker means a call whose type does not match its callee, which
@@ -30,7 +39,7 @@ function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
            -z stack-size=$stack_size
            $(debuginfo ? String[] : ["--strip-debug"])
            $(["--export=$name" for name in exported])
-           $(inputs.startfile) $objects $(interpreter ? [inputs.interpreter] : String[])
+           $(inputs.startfile) $objects $open_world
            --whole-archive $(inputs.runtime) --no-whole-archive $(inputs.libraries)
            -o $output`
     # lld's diagnostics are the useful part of a failed link; `run`'s own error would

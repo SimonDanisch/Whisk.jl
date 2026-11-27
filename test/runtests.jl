@@ -20,6 +20,23 @@ function run_exports(wasm::AbstractString, calls::Vector{String}; lazy::Bool = f
     return String[split(line, '\t')[2] for line in lines]
 end
 
+"Undo JavaScript's `encodeURIComponent`."
+function percent_decode(text::AbstractString)
+    bytes = UInt8[]
+    units = codeunits(text)
+    index = 1
+    while index <= length(units)
+        if units[index] == UInt8('%')
+            push!(bytes, parse(UInt8, String(units[index+1:index+2]); base = 16))
+            index += 3
+        else
+            push!(bytes, units[index])
+            index += 1
+        end
+    end
+    return String(bytes)
+end
+
 "Load `file` natively, into a module of its own."
 function native_module(file::AbstractString)
     mod = Core.eval(Main, :(module $(gensym(:Native)) end))
@@ -89,6 +106,36 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
         end
         # the timer fired, and the sleep took its time but not much more
         @test 40 <= parse(Float64, results[end]) < 400
+    end
+
+    # The whole system image with the source of its methods: a module that evaluates
+    # Julia source text it has never seen. New code runs in the interpreter, which makes
+    # its own foreign calls. The build takes about two minutes and 1.5 GB per job.
+    @testset "evaluating source text (untrimmed image)" begin
+        file = joinpath(@__DIR__, "apps", "cell.jl")
+        wasm = Whisk.build(file, mktempdir(); exports = ["whisk_eval", "malloc", "free"], trim = :no, jobs = 3)
+        cells = [
+            "1 + 1",
+            "square_plus_one(x) = x^2 + 1; square_plus_one(3)",
+            "struct CellPoint; x::Float64; y::Float64; end; cell_norm(p::CellPoint) = sqrt(p.x^2 + p.y^2); cell_norm(CellPoint(3, 4))",
+            # sorting strings compares them with a `ccall` that only the interpreter sees
+            "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))",
+            "ccall(:strlen, Csize_t, (Cstring,), \"hello\")",
+            "ccall(:pow, Cdouble, (Cdouble, Cdouble), 2.0, 10.0)",
+            "buffer = zeros(UInt8, 32); n = ccall(:snprintf, Cint, (Ptr{UInt8}, Csize_t, Cstring, Cint...), buffer, 32, \"%d-%d\", 7, 42); String(buffer[1:n])",
+            "task = @async (sleep(0.02); 42); fetch(task)",
+            "channel = Channel{Int}(2); @async (for i in 1:5 put!(channel, i^2) end; close(channel)); collect(channel)",
+            "[1 2; 3 4] * [5, 6]",
+            "sqrt(-1)",
+            "undefined_cell_function(1)",
+        ]
+        node = Sys.which("node")
+        results = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))
+        native = native_module(file)
+        @testset "$cell" for (cell, result) in zip(cells, results)
+            pointer = native_call(native, "whisk_eval", Base.pointer(cell), Int64(sizeof(cell)))
+            @test result == unsafe_string(pointer)
+        end
     end
 
     # A real optimizer with its dependencies: BLAS, a C library with a mismatched

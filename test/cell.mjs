@@ -1,16 +1,23 @@
 // Evaluate Julia source text in a module built from test/apps/cell.jl:
-//   node cell.mjs <cell.wasm> '<code>' ...
-// Prints each result as a REPL would, with the time the evaluation took.
+//   node cell.mjs [--encoded] <cell.wasm> '<code>' ...
+// Prints each result as a REPL would, with the time the evaluation took. With
+// `--encoded` it prints one line per cell instead, the result percent-encoded
+// (encodeURIComponent), which is what the tests read.
 import { readFileSync } from 'node:fs';
 import { instantiate } from '../js/whisk.mjs';
 
-const [wasmPath, ...cells] = process.argv.slice(2);
+const options = process.argv.slice(2);
+const encoded = options[0] === '--encoded';
+const [wasmPath, ...cells] = encoded ? options.slice(1) : options;
+const log = encoded ? () => {} : console.log;
 let start = performance.now();
 const module = await WebAssembly.compile(readFileSync(wasmPath));
-console.log(`compiled in ${(performance.now() - start).toFixed(0)} ms`);
+log(`compiled in ${(performance.now() - start).toFixed(0)} ms`);
 start = performance.now();
-const julia = await instantiate(module);
-console.log(`started in ${(performance.now() - start).toFixed(0)} ms, memory ${(julia.memory.buffer.byteLength / 2 ** 20).toFixed(0)} MB`);
+// with --encoded, what Julia prints goes to stderr so that stdout holds the results only
+const output = encoded ? (fd, text) => process.stderr.write(text) : undefined;
+const julia = await instantiate(module, { output });
+log(`started in ${(performance.now() - start).toFixed(0)} ms, memory ${(julia.memory.buffer.byteLength / 2 ** 20).toFixed(0)} MB`);
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -26,5 +33,6 @@ async function evaluate(code) {
 for (const code of cells) {
   start = performance.now();
   const result = await evaluate(code);
-  console.log(`julia> ${code}\n${result}\n        [${(performance.now() - start).toFixed(1)} ms]`);
+  if (encoded) console.log(encodeURIComponent(result));
+  else console.log(`julia> ${code}\n${result}\n        [${(performance.now() - start).toFixed(1)} ms]`);
 }

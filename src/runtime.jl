@@ -42,19 +42,54 @@ function archives(dir::AbstractString)
 end
 
 """
+Function and data symbols the linker defines itself (wasm-ld, `WasmSym` in its
+`Symbols.h`), which an object may therefore reference without anyone defining them.
+"""
+const LINKER_SYMBOLS = ("__wasm_call_ctors", "__wasm_call_dtors", "__wasm_apply_data_relocs",
+    "__wasm_apply_global_relocs", "__wasm_init_memory", "__wasm_init_tls", "__dso_handle",
+    "__data_end", "__global_base", "__heap_base", "__heap_end", "__stack_low", "__stack_high",
+    "__memory_base", "__table_base", "__tls_base", "__tls_size", "__tls_align")
+
+"""
     index_runtime(dir) -> path
 
 Write the symbol index of the runtime directory `dir`: one line `name signature` per
 symbol its archives define, with `data` in place of the signature for data symbols.
-Where two archives define a name, the first in link order counts, as for the linker.
+Only symbols that can actually be linked are listed:
+
+* Where two archive members define a name, the first in link order counts, as for the
+  linker. If both definitions are strong, the later member cannot be linked at all
+  (taking it for another of its symbols would define the name twice), so nothing it
+  defines is listed: Julia's `rtutils.c` and the libc both define the stack
+  protector's symbols, for instance.
+* A member of a library that needs a symbol nobody defines cannot be linked either:
+  the libc's `main` wrapper without a `main`, or its complex `pow` without the
+  compiler builtin for complex multiplication. The runtime itself (the first archive)
+  is exempt: it is always linked whole, and what it needs beyond the libraries is the
+  image.
 """
 function index_runtime(dir::AbstractString)
-    symbols = Dict{String,Union{Nothing,WasmSignature}}()
-    for archive in archives(dir), (_, member) in read_archive(archive)
+    runtime, libraries... = archives(dir)
+    claimed = Set{String}()                 # names an earlier member defines strongly
+    members = @NamedTuple{defined::Dict{String,Union{Nothing,WasmSignature}}, undefined::Vector{String}, required::Bool}[]
+    for archive in (runtime, libraries...), (_, member) in read_archive(archive)
         is_wasm_object(member) || continue
-        for (name, signature) in defined_symbols(member)
-            get!(symbols, name, signature)
-        end
+        defined, weak, undefined = object_symbols(member)
+        strong = setdiff(keys(defined), weak)
+        any(in(claimed), strong) && continue
+        union!(claimed, strong)
+        push!(members, (; defined, undefined, required = archive == runtime))
+    end
+    while true
+        available = union!(Set{String}(LINKER_SYMBOLS), (keys(member.defined) for member in members)...)
+        linkable = filter(member -> member.required || all(in(available), member.undefined), members)
+        length(linkable) == length(members) && break
+        members = linkable
+    end
+    # the first definition in link order counts
+    symbols = Dict{String,Union{Nothing,WasmSignature}}()
+    for member in members, (name, signature) in member.defined
+        get!(symbols, name, signature)
     end
     index = symbol_index(dir)
     open(index, "w") do io

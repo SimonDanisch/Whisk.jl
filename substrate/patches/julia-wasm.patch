@@ -16,6 +16,31 @@ diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
  JL_DLLEXPORT void jl_get_llvm_mis_fallback(void *native_code, size_t *num_elements, jl_method_instance_t **data) UNAVAILABLE
  JL_DLLEXPORT void jl_get_llvm_cis_fallback(void *native_code, size_t *num_elements, jl_code_instance_t **data) UNAVAILABLE
  JL_DLLEXPORT jl_value_t *jl_dump_method_asm_fallback(jl_method_instance_t *linfo, size_t world,
+diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
+--- a/src/interpreter.c
++++ b/src/interpreter.c
+@@ -354,7 +354,21 @@
+         return eval_methoddef(ex, s);
+     }
+     else if (head == jl_foreigncall_sym) {
++#if defined(__wasm__)
++        // wasm: the module has no compiler to make the call. The operands are
++        // evaluated here and the platform layer calls the function (the fourth
++        // and fifth operand, the number of required arguments and the calling
++        // convention, are literals).
++        jl_value_t **operands;
++        JL_GC_PUSHARGS(operands, nargs);
++        for (size_t i = 0; i < nargs; i++)
++            operands[i] = (i == 3 || i == 4) ? args[i] : eval_value(args[i], s);
++        jl_value_t *result = jl_wasm_foreigncall(operands, nargs, s->mi, s->sparam_vals);
++        JL_GC_POP();
++        return result;
++#else
+         jl_error("`ccall` requires the compiler");
++#endif
+     }
+     else if (head == jl_cfunction_sym) {
+         jl_error("`cfunction` requires the compiler");
 diff -ruN julia-src.orig/src/julia.h julia-src/src/julia.h
 --- a/src/julia.h
 +++ b/src/julia.h
@@ -67,6 +92,19 @@ diff -ruN julia-src.orig/src/julia_internal.h julia-src/src/julia_internal.h
  
  STATIC_INLINE uint32_t jl_int32hash_fast(uint32_t a)
  {
+@@ -824,6 +837,12 @@
+ JL_DLLEXPORT int jl_type_morespecific_no_subtype(jl_value_t *a, jl_value_t *b);
+ jl_value_t *jl_instantiate_type_with(jl_value_t *t, jl_value_t **env, size_t n);
+ JL_DLLEXPORT jl_value_t *jl_instantiate_type_in_env(jl_value_t *ty, jl_unionall_t *env, jl_value_t **vals);
++#if defined(__wasm__)
++// wasm: `ccall` in interpreted code. `operands` are the evaluated operands of a
++// :foreigncall expression, `mi` and `sparam_vals` those of the method it is in.
++jl_value_t *jl_wasm_foreigncall(jl_value_t **operands, size_t noperands, jl_method_instance_t *mi,
++                                jl_svec_t *sparam_vals);
++#endif
+ jl_value_t *jl_substitute_var(jl_value_t *t, jl_tvar_t *var, jl_value_t *val);
+ jl_value_t *jl_substitute_var_nothrow(jl_value_t *t, jl_tvar_t *var, jl_value_t *val, int nothrow);
+ jl_unionall_t *jl_rename_unionall(jl_unionall_t *u);
 diff -ruN julia-src.orig/src/julia_threads.h julia-src/src/julia_threads.h
 --- a/src/julia_threads.h
 +++ b/src/julia_threads.h
@@ -143,3 +181,17 @@ diff -ruN julia-src.orig/src/threading.c julia-src/src/threading.c
          void *handle = jl_find_dynamic_library_by_addr(retaddr, 0);
          if (handle == NULL) {
              fprintf(stderr, "error: runtime auto-initialization failed due to bad sysimage lookup\n"
+diff -ruN julia-src.orig/src/toplevel.c julia-src/src/toplevel.c
+--- a/src/toplevel.c
++++ b/src/toplevel.c
+@@ -393,7 +393,10 @@
+         return;
+     }
+     else if (head == jl_foreigncall_sym) {
++#if !defined(__wasm__)
++        // wasm: a foreign call needs no compiler, the interpreter makes it
+         *has_ccall = 1;
++#endif
+         return;
+     }
+     else if (head == jl_new_opaque_closure_sym) {

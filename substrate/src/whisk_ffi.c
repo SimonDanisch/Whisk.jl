@@ -1,0 +1,321 @@
+// whisk_ffi.c — `ccall` in interpreted code.
+//
+// Natively every `ccall` is compiled, even under `--compile=min`: the compiler emits a
+// call with the C types the `ccall` states. A wasm module has no compiler, so code that
+// was not compiled into the image runs in Julia's interpreter, and the interpreter hands
+// its foreign calls to jl_wasm_foreigncall (one `__wasm__` hunk in interpreter.c).
+//
+// Making the call takes three steps, the ones a compiler would do statically:
+//
+//   1. Find the function: an address, or a name looked up in the module's symbol table
+//      (whisk_dl.c).
+//   2. Decide how each value crosses to C, following the C ABI for WebAssembly
+//      (https://github.com/WebAssembly/tool-conventions/blob/main/BasicCABI.md), which
+//      is what clang compiled the callee with.
+//   3. Call it. A wasm call states the callee's type statically, so one piece of code
+//      cannot call functions of arbitrary type. The host builds a small "trampoline"
+//      function per signature (js/whisk.mjs) that reads the arguments from memory,
+//      makes the typed call, and stores the result. Trampolines live in the function
+//      table like any C function, so nothing of the host is on the stack during the call.
+#include <stdlib.h>
+#include <string.h>
+#include "julia.h"
+#include "julia_internal.h"
+#include "whisk_host.h"
+
+// How a value of a Julia type is passed to or returned from C.
+typedef enum {
+    CLASS_NONE,         // not at all: Nothing, empty structs
+    CLASS_I32 = 'i',    // one wasm value of this type
+    CLASS_I64 = 'j',
+    CLASS_F32 = 'f',
+    CLASS_F64 = 'd',
+    CLASS_MEMORY,       // a struct: by the address of a copy (returned through a pointer)
+    CLASS_REFERENCE     // as the address of the Julia object: Any, arrays, ...
+} value_class_t;
+
+static _Noreturn void cannot_pass(jl_value_t *type)
+{
+    jl_errorf("ccall: values of type %s cannot be passed to or from C in interpreted code",
+              jl_typename_str(type));
+}
+
+static value_class_t classify(jl_value_t *type);
+
+// A struct that consists of exactly one scalar, possibly nested in further structs,
+// is passed as that scalar. Returns its class, or CLASS_MEMORY for any other struct.
+static value_class_t single_scalar(jl_datatype_t *type)
+{
+    value_class_t found = CLASS_NONE;
+    size_t scalar_size = 0;
+    for (size_t i = 0; i < jl_datatype_nfields(type); i++) {
+        if (jl_field_size(type, i) == 0)
+            continue;
+        if (found != CLASS_NONE)
+            return CLASS_MEMORY;
+        if (jl_field_isptr(type, i)) {
+            found = CLASS_I64;           // a reference to another Julia object
+        }
+        else {
+            found = classify(jl_field_type_concrete(type, i));
+            if (found == CLASS_MEMORY || found == CLASS_REFERENCE)
+                return CLASS_MEMORY;
+        }
+        scalar_size = jl_field_size(type, i);
+    }
+    // padding after the scalar makes it a struct for C
+    return scalar_size == jl_datatype_size(type) ? found : CLASS_MEMORY;
+}
+
+static value_class_t classify(jl_value_t *type)
+{
+    if (type == jl_bottom_type)
+        return CLASS_NONE;
+    if (jl_is_primitivetype(type)) {
+        if (type == (jl_value_t*)jl_float32_type)
+            return CLASS_F32;
+        if (type == (jl_value_t*)jl_float64_type)
+            return CLASS_F64;
+        if (type == (jl_value_t*)jl_float16_type)
+            cannot_pass(type);
+        size_t size = jl_datatype_size(type);
+        if (size <= 4)
+            return CLASS_I32;
+        if (size == 8)
+            return CLASS_I64;
+        cannot_pass(type);
+    }
+    // structs with a C layout are passed by value (cgutils.cpp, _julia_struct_to_llvm)
+    if (jl_is_structtype(type) && !jl_is_array_type(type) && !jl_is_genericmemory_type(type)) {
+        jl_datatype_t *dt = (jl_datatype_t*)type;
+        if (jl_struct_try_layout(dt) && !jl_is_layout_opaque(dt->layout))
+            return jl_datatype_size(dt) == 0 ? CLASS_NONE : single_scalar(dt);
+    }
+    return CLASS_REFERENCE;
+}
+
+// --- trampolines ------------------------------------------------------------------------
+// A trampoline calls `target` with the arguments in `arguments` (one 8-byte slot each,
+// in the low bytes) and stores what it returns to `result`.
+typedef void (*trampoline_t)(void *target, uint64_t *arguments, uint64_t *result);
+
+// The host's trampoline for a signature: the class of the result ('v' for none)
+// followed by the classes of the parameters, as in "jjji".
+WHISK_IMPORT("trampoline") trampoline_t whisk_host_trampoline(const char *signature, size_t length);
+
+typedef struct trampoline_entry {
+    struct trampoline_entry *next;
+    trampoline_t trampoline;
+    size_t length;
+    char signature[];
+} trampoline_entry_t;
+
+#define TRAMPOLINE_BUCKETS 256
+static trampoline_entry_t *trampolines[TRAMPOLINE_BUCKETS];
+
+static trampoline_t trampoline_for(const char *signature, size_t length)
+{
+    uint32_t hash = 2166136261u;         // FNV-1a
+    for (size_t i = 0; i < length; i++)
+        hash = (hash ^ (unsigned char)signature[i]) * 16777619u;
+    trampoline_entry_t **bucket = &trampolines[hash % TRAMPOLINE_BUCKETS];
+    for (trampoline_entry_t *entry = *bucket; entry != NULL; entry = entry->next) {
+        if (entry->length == length && memcmp(entry->signature, signature, length) == 0)
+            return entry->trampoline;
+    }
+    trampoline_entry_t *entry = (trampoline_entry_t*)malloc_s(sizeof(trampoline_entry_t) + length);
+    entry->trampoline = whisk_host_trampoline(signature, length);
+    entry->length = length;
+    memcpy(entry->signature, signature, length);
+    entry->next = *bucket;
+    *bucket = entry;
+    return entry->trampoline;
+}
+
+// --- the call ---------------------------------------------------------------------------
+// The function a `ccall` names: an address, a name, or a (name, library) tuple. All
+// libraries are linked into the module, so the library is not consulted.
+static void *resolve_target(jl_value_t *target)
+{
+    if (jl_is_cpointer_type(jl_typeof(target))) {
+        void *address = *(void**)target;
+        if (address == NULL)
+            jl_error("ccall: null function pointer");
+        return address;
+    }
+    jl_value_t *name = target;
+    JL_GC_PUSH1(&name);
+    if (jl_is_tuple(target) && jl_nfields(target) >= 1)
+        name = jl_get_nth_field(target, 0);
+    const char *symbol = jl_is_symbol(name) ? jl_symbol_name((jl_sym_t*)name) :
+                         jl_is_string(name) ? jl_string_data(name) : NULL;
+    if (symbol == NULL)
+        jl_type_error("ccall", (jl_value_t*)jl_symbol_type, name);
+    void *address;
+    jl_dlsym(jl_dlopen(NULL, 0), symbol, &address, 1);
+    JL_GC_POP();
+    return address;
+}
+
+// Put the integer in the `size` bytes at `data` into an argument slot as C passes it:
+// extended to 32 bits (by sign for Julia's signed integer types).
+static uint64_t extended_integer(const void *data, size_t size, jl_value_t *type)
+{
+    int is_signed = jl_subtype(type, (jl_value_t*)jl_signed_type);
+    switch (size) {
+    case 1: return is_signed ? (uint64_t)(uint32_t)(int32_t)*(const int8_t*)data : *(const uint8_t*)data;
+    case 2: return is_signed ? (uint64_t)(uint32_t)(int32_t)jl_load_unaligned_i16(data) : jl_load_unaligned_i16(data);
+    default: {
+        uint64_t value = 0;
+        memcpy(&value, data, size);
+        return value;
+    }
+    }
+}
+
+jl_value_t *jl_wasm_foreigncall(jl_value_t **operands, size_t noperands, jl_method_instance_t *mi,
+                                jl_svec_t *sparam_vals)
+{
+    // operands: function, return type, argument types, number of required arguments,
+    // calling convention, the arguments, and values to keep alive during the call
+    jl_value_t *rt = operands[1];
+    jl_value_t *at = operands[2];
+    JL_TYPECHK(ccall, type, rt);
+    JL_TYPECHK(ccall, simplevector, at);
+    size_t nargs = jl_svec_len(at);
+    size_t nrequired = (size_t)jl_unbox_long(operands[3]);
+    jl_value_t *convention = jl_quotenode_value(operands[4]);
+    if (jl_is_tuple(convention))         // (convention, effects, gc_safe)
+        convention = jl_get_nth_field_noalloc(convention, 0);
+    if (convention != (jl_value_t*)jl_symbol("ccall") && convention != (jl_value_t*)jl_symbol("cdecl"))
+        jl_errorf("ccall: the calling convention %s is not available in interpreted code",
+                  jl_symbol_name((jl_sym_t*)convention));
+    if (noperands < 5 + nargs)
+        jl_error("ccall: wrong number of arguments to C function");
+    jl_value_t **arguments = &operands[5];
+
+    // types written in terms of the method's static parameters
+    jl_unionall_t *env = mi != NULL && jl_is_method(mi->def.method) && jl_is_unionall(mi->def.method->sig) ?
+        (jl_unionall_t*)mi->def.method->sig : NULL;
+    jl_value_t *type = NULL;
+    jl_value_t *result = NULL;
+    JL_GC_PUSH3(&rt, &type, &result);
+    if (env != NULL && jl_has_free_typevars(rt))
+        rt = jl_instantiate_type_in_env(rt, env, jl_svec_data(sparam_vals));
+
+    void *target = resolve_target(operands[0]);
+
+    // A variadic function takes its variable arguments in memory, through one extra
+    // pointer parameter after the required ones.
+    int variadic = nrequired > 0;
+    size_t nfixed = variadic ? nrequired : nargs;
+    char *signature = (char*)alloca(nargs + 4);
+    uint64_t *slots = (uint64_t*)alloca((nargs + 2) * sizeof(uint64_t));
+    char *variable = variadic ? (char*)alloca((nargs - nfixed + 1) * 8) : NULL;
+    size_t nslots = 0, nsignature = 1, variable_size = 0;
+
+    // the result: Ref{T} is the address of a Julia object, like Any
+    value_class_t result_class = jl_is_abstract_ref_type(rt) ? CLASS_REFERENCE : classify(rt);
+    uint64_t returned = 0;
+    void *returned_struct = NULL;
+    if (result_class == CLASS_MEMORY) {
+        // the caller provides the memory, as a first argument
+        returned_struct = alloca(jl_datatype_size(rt));
+        slots[nslots++] = (uint64_t)(uintptr_t)returned_struct;
+        signature[nsignature++] = CLASS_I64;
+        signature[0] = 'v';
+    }
+    else {
+        signature[0] = result_class == CLASS_NONE ? 'v' :
+                       result_class == CLASS_REFERENCE ? CLASS_I64 : (char)result_class;
+    }
+
+    for (size_t i = 0; i < nargs; i++) {
+        jl_value_t *value = arguments[i];
+        type = jl_svecref(at, i);
+        if (jl_is_vararg(type))
+            type = jl_unwrap_vararg(type);
+        if (env != NULL && jl_has_free_typevars(type))
+            type = jl_instantiate_type_in_env(type, env, jl_svec_data(sparam_vals));
+        uint64_t slot = 0;
+        value_class_t klass;
+        if (jl_is_abstract_ref_type(type)) {
+            // `unsafe_convert` has turned the argument into the address to pass
+            if (!jl_is_cpointer_type(jl_typeof(value)))
+                jl_error("ccall: argument to Ref{T} is not a pointer");
+            klass = CLASS_I64;
+            slot = (uint64_t)(uintptr_t)*(void**)value;
+        }
+        else {
+            if (!jl_isa(value, type))
+                jl_type_error("ccall argument", type, value);
+            klass = classify(type);
+            size_t size = jl_datatype_size(jl_typeof(value));
+            switch (klass) {
+            case CLASS_NONE:
+                continue;
+            case CLASS_REFERENCE:
+                slot = (uint64_t)(uintptr_t)value;
+                klass = CLASS_I64;
+                break;
+            case CLASS_MEMORY: {
+                // by value: the callee owns what it is given
+                void *copy = alloca(size);
+                memcpy(copy, value, size);
+                slot = (uint64_t)(uintptr_t)copy;
+                klass = CLASS_I64;
+                break;
+            }
+            case CLASS_I32:
+                slot = extended_integer(value, size, type);
+                break;
+            default:
+                memcpy(&slot, value, size);
+            }
+        }
+        if (i < nfixed) {
+            slots[nslots++] = slot;
+            signature[nsignature++] = (char)klass;
+        }
+        else {
+            // C's default argument promotions: float becomes double; each value is
+            // aligned to its size
+            if (klass == CLASS_F32) {
+                float single;
+                memcpy(&single, &slot, sizeof(single));
+                double promoted = single;
+                memcpy(&slot, &promoted, sizeof(promoted));
+                klass = CLASS_F64;
+            }
+            size_t size = klass == CLASS_I32 ? 4 : 8;
+            variable_size = (variable_size + size - 1) & ~(size - 1);
+            memcpy(variable + variable_size, &slot, size);
+            variable_size += size;
+        }
+    }
+    if (variadic) {
+        slots[nslots++] = (uint64_t)(uintptr_t)variable;
+        signature[nsignature++] = CLASS_I64;
+    }
+
+    trampoline_for(signature, nsignature)(target, slots, &returned);
+
+    switch (result_class) {
+    case CLASS_NONE:
+        // Nothing, or an empty struct; a function declared Union{} does not return
+        result = rt == jl_bottom_type ? jl_nothing : ((jl_datatype_t*)rt)->instance;
+        break;
+    case CLASS_REFERENCE:
+        result = (jl_value_t*)(uintptr_t)returned;
+        if (result == NULL)
+            jl_throw(jl_undefref_exception);
+        break;
+    case CLASS_MEMORY:
+        result = jl_new_bits(rt, returned_struct);
+        break;
+    default:
+        result = jl_new_bits(rt, &returned);
+    }
+    JL_GC_POP();
+    return result;
+}

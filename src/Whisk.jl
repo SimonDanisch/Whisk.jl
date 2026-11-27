@@ -45,6 +45,7 @@ include("image.jl")
 include("passes.jl")
 include("ccall.jl")
 include("retarget.jl")
+include("symboltable.jl")
 include("link.jl")
 include("build.jl")
 

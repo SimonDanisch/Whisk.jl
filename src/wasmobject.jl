@@ -72,15 +72,15 @@ function read_types(io::IO)
     return types
 end
 
-"The type indices of the functions a module imports, in index order."
+"The functions a module imports, in index order: `(module, name, type index)`."
 function read_function_imports(io::IO)
-    type_indices = Int[]
+    imports = Tuple{String,String,Int}[]
     for _ in 1:read_leb(io)
-        read_name(io)                       # module
-        read_name(io)                       # field
+        from = read_name(io)
+        name = read_name(io)
         kind = read(io, UInt8)
         if kind == 0x00                     # function
-            push!(type_indices, read_leb(io))
+            push!(imports, (from, name, read_leb(io)))
         elseif kind == 0x01                 # table
             read(io, UInt8); skip_limits(io)
         elseif kind == 0x02                 # memory
@@ -93,11 +93,11 @@ function read_function_imports(io::IO)
             error("unsupported wasm import kind $kind")
         end
     end
-    return type_indices
+    return imports
 end
 
 const SYMBOL_FUNCTION, SYMBOL_DATA, SYMBOL_SECTION = 0x00, 0x01, 0x03
-const SYMBOL_LOCAL, SYMBOL_UNDEFINED, SYMBOL_EXPLICIT_NAME = 0x02, 0x10, 0x40
+const SYMBOL_WEAK, SYMBOL_LOCAL, SYMBOL_UNDEFINED, SYMBOL_EXPLICIT_NAME = 0x01, 0x02, 0x10, 0x40
 
 """
 Visit the symbol table of a `linking` section: `visit(kind, flags, index, name)` for
@@ -133,19 +133,26 @@ function each_symbol(visit::F, io::IO) where {F}
 end
 
 """
-    defined_symbols(object) -> Dict{String,Union{Nothing,WasmSignature}}
+    object_symbols(object) -> (defined, weak, undefined)
 
-The symbols a wasm object file defines for other objects to link against: functions
-with their signature, data symbols with `nothing`.
+The symbols of a wasm object file that matter for linking it with others.
+
+`defined` maps what it offers to other objects to the kind of symbol: functions to
+their signature, data symbols to `nothing`. `weak` names those of them that give way
+to another object's definition of the same name. `undefined` lists the functions and
+data it needs some other object to define: not what it imports from the host (WASI
+calls), and not weak references, which may stay unresolved.
 """
-function defined_symbols(object::Vector{UInt8})
+function object_symbols(object::Vector{UInt8})
     is_wasm_object(object) || throw(ArgumentError("not a WebAssembly object file"))
     io = IOBuffer(object)
     skip(io, 8)                             # magic, version
     types = WasmSignature[]
-    imported = Int[]                        # type index of each imported function
-    defined = Int[]                         # type index of each defined function
-    symbols = Dict{String,Union{Nothing,WasmSignature}}()
+    imported = Tuple{String,String,Int}[]   # the imported functions
+    local_types = Int[]                     # type index of each function defined here
+    defined = Dict{String,Union{Nothing,WasmSignature}}()
+    weak = Set{String}()
+    undefined = String[]
     while !eof(io)
         id = read(io, UInt8)
         section = IOBuffer(read(io, read_leb(io)))
@@ -154,17 +161,27 @@ function defined_symbols(object::Vector{UInt8})
         elseif id == 0x02
             imported = read_function_imports(section)
         elseif id == 0x03
-            defined = Int[read_leb(section) for _ in 1:read_leb(section)]
+            local_types = Int[read_leb(section) for _ in 1:read_leb(section)]
         elseif id == 0x00 && read_name(section) == "linking"
             each_symbol(section) do kind, flags, index, name
-                flags & (SYMBOL_UNDEFINED | SYMBOL_LOCAL) == 0 || return
-                if kind == SYMBOL_FUNCTION
-                    symbols[name] = types[defined[index - length(imported) + 1] + 1]
-                elseif kind == SYMBOL_DATA
-                    symbols[name] = nothing
+                kind == SYMBOL_FUNCTION || kind == SYMBOL_DATA || return
+                if flags & SYMBOL_UNDEFINED != 0
+                    flags & SYMBOL_WEAK == 0 || return
+                    if kind == SYMBOL_FUNCTION
+                        from, import_name, _ = imported[index + 1]
+                        # "env" is where the linker's own unresolved references go;
+                        # any other module is a host import the object asked for
+                        from == "env" || return
+                        name = something(name, import_name)
+                    end
+                    push!(undefined, name)
+                elseif flags & SYMBOL_LOCAL == 0
+                    defined[name] = kind == SYMBOL_DATA ? nothing :
+                                    types[local_types[index - length(imported) + 1] + 1]
+                    flags & SYMBOL_WEAK == 0 || push!(weak, name)
                 end
             end
         end
     end
-    return symbols
+    return (; defined, weak, undefined)
 end

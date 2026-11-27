@@ -4,8 +4,13 @@
 // A wasm module cannot load code at run time: everything callable is linked in. The
 // `ccall`s of compiled code are bound to their symbols when the module is built
 // (Whisk's retarget step), so nothing reaches these functions on the normal path.
-// They exist for code that asks for a library or a symbol *by name at run time*,
-// and they answer that there is none.
+// They exist for code that asks for a library or a symbol *by name at run time*.
+//
+// Whether a name can be found depends on how the module was linked. A wasm module
+// carries no symbol table. A module built to run code that was not compiled into it
+// (an untrimmed image) is linked with one: the table `whisk_symbols`, which Whisk
+// generates from the index of the runtime's archives (src/symboltable.jl). Any other
+// module answers that there is no such symbol.
 #include <string.h>
 #include "julia.h"
 #include "julia_internal.h"
@@ -41,9 +46,50 @@ JL_DLLEXPORT jl_libhandle jl_load_dynamic_library(const char *fname, unsigned fl
     return NULL;
 }
 
-// The one symbol Julia looks up by name in the module itself: the system image's check
-// that it was linked against this runtime (staticdata.c, get_image_buf). The image is
-// part of the module, so it is an ordinary function here.
+// --- the module's symbols by name ----------------------------------------------------
+typedef struct { const char *name; void *address; } whisk_symbol_t;
+// sorted by name; defined only in modules linked with a symbol table
+extern const whisk_symbol_t whisk_symbols[] __attribute__((weak));
+extern const size_t whisk_symbol_count __attribute__((weak));
+
+static void *find_exact(const char *name)
+{
+    if (&whisk_symbol_count == NULL)
+        return NULL;
+    size_t low = 0, high = whisk_symbol_count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        int order = strcmp(name, whisk_symbols[middle].name);
+        if (order == 0)
+            return whisk_symbols[middle].address;
+        if (order < 0)
+            high = middle;
+        else
+            low = middle + 1;
+    }
+    return NULL;
+}
+
+// Julia code names the runtime's functions `jl_x`. Natively those are small exports of
+// the loader library that jump to `ijl_x` in libjulia-internal, which is the name the
+// functions are defined under here (jl_exported_funcs.inc).
+static void *find_symbol(const char *name)
+{
+    void *address = find_exact(name);
+    if (address == NULL && strncmp(name, "jl_", 3) == 0) {
+        char internal[256];
+        if (strlen(name) + 2 <= sizeof(internal)) {
+            internal[0] = 'i';
+            strcpy(internal + 1, name);
+            address = find_exact(internal);
+        }
+    }
+    return address;
+}
+
+// The one symbol Julia looks up by name in every module: the system image's check that
+// it was linked against this runtime (staticdata.c, get_image_buf). The image is part
+// of the module, so it is an ordinary function here.
 extern void **get_jl_RTLD_DEFAULT_handle_addr(void);
 
 JL_DLLEXPORT int jl_dlsym(jl_libhandle handle, const char *symbol, void **value, int throw_err) JL_NOTSAFEPOINT
@@ -52,10 +98,11 @@ JL_DLLEXPORT int jl_dlsym(jl_libhandle handle, const char *symbol, void **value,
         *value = (void*)&get_jl_RTLD_DEFAULT_handle_addr;
         return 1;
     }
-    *value = NULL;
+    *value = handle == SELF ? find_symbol(symbol) : NULL;
+    if (*value != NULL)
+        return 1;
     if (throw_err)
-        jl_errorf("the function `%s` is not part of this wasm module, and a wasm module "
-                  "cannot look up symbols by name at run time", symbol);
+        jl_errorf("the function `%s` is not part of this wasm module", symbol);
     return 0;
 }
 
@@ -70,10 +117,14 @@ JL_DLLEXPORT void *jl_get_library_(const char *f_lib, int throw_err)
 }
 
 // A `ccall` that could not be bound when the module was built ends up here when it
-// runs: its function is not linked in.
+// runs. All libraries are linked into the module, so the library name only serves
+// the error message.
 JL_DLLEXPORT void *jl_load_and_lookup(const char *f_lib, const char *f_name, _Atomic(void*) *hnd)
 {
     (void)hnd;
+    void *address = find_symbol(f_name);
+    if (address != NULL)
+        return address;
     int in_module = f_lib == NULL || f_lib == JL_EXE_LIBNAME || f_lib == JL_LIBJULIA_INTERNAL_DL_LIBNAME ||
                     f_lib == JL_LIBJULIA_DL_LIBNAME;
     if (in_module)

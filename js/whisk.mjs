@@ -11,12 +11,17 @@
 //   await julia.call('my_ccallable', [3n, 4n]);
 //
 // The module is a WASI "reactor" compiled for wasm64 (memory64): pointers and Julia
-// `Int`s cross the boundary as BigInt. The host services it needs are the few WASI calls
-// implemented below (output, time, randomness, a clean exit) and a way to wait.
+// `Int`s cross the boundary as BigInt. The host services it needs are implemented
+// below: the WASI calls (output, time, randomness, files in an in-memory file system),
+// and a way to wait for events and to switch between Julia tasks.
 
-const WASI_ERRNO_SUCCESS = 0;
-const WASI_ERRNO_BADF = 8;
-const WASI_ERRNO_NOSYS = 52;
+// WASI error numbers (wasi_snapshot_preview1)
+const ERRNO = {
+  SUCCESS: 0, ACCES: 2, BADF: 8, EXIST: 20, INVAL: 28, ISDIR: 31, NOENT: 44, NOSYS: 52,
+  NOTDIR: 54, NOTEMPTY: 55, NOTSUP: 58,
+};
+// WASI file types
+const FILETYPE = { CHARACTER_DEVICE: 2, DIRECTORY: 3, REGULAR_FILE: 4 };
 
 /** Thrown out of the module when Julia calls exit(). */
 export class JuliaExit extends Error {
@@ -26,72 +31,466 @@ export class JuliaExit extends Error {
   }
 }
 
+/** A failed file operation inside the module's file system: carries the WASI errno. */
+class FileError extends Error {
+  constructor(errno, path) {
+    super(`file system error ${errno}${path === undefined ? '' : `: ${path}`}`);
+    this.errno = errno;
+  }
+}
+
 /**
- * The WASI imports a Whisk module uses. `output(fd, text)` receives what Julia writes
- * to stdout (1) and stderr (2); by default lines go to console.log / console.error.
+ * The file system of a Julia module: a tree of directories and files in memory.
+ *
+ * A wasm module has no access to the host's files. What Julia sees as its file system
+ * (through WASI's file calls) is this object, which the host fills before or while the
+ * module runs: with the sources of the standard library so that `using` can find them,
+ * with data files, or with nothing at all.
+ *
+ *   const files = new FileSystem();
+ *   files.unpack(tarBytes, '/julia/share/julia');
+ *   files.writeFile('/data/input.csv', text);
+ *   const julia = await instantiate(wasm, { files });
+ *   files.readFile('/data/output.csv');
  */
-function wasiImports(getMemory, output) {
+export class FileSystem {
+  constructor() {
+    this.inodes = 0;
+    this.root = this.node({ entries: new Map() });
+  }
+
+  /** A new node: `{ entries }` for a directory, `{ data, size }` for a file. */
+  node(content) {
+    return { inode: ++this.inodes, modified: Date.now(), ...content };
+  }
+
+  /**
+   * The node at `path` below the directory `from`, or undefined if there is none.
+   * `..` cannot leave the root.
+   */
+  lookup(path, from = this.root) {
+    const trail = [from];
+    for (const name of path.split('/')) {
+      if (name === '' || name === '.') continue;
+      if (name === '..') {
+        if (trail.length > 1) trail.pop();
+        continue;
+      }
+      const current = trail[trail.length - 1];
+      if (!current.entries) throw new FileError(ERRNO.NOTDIR, path);
+      const next = current.entries.get(name);
+      if (next === undefined) return undefined;
+      trail.push(next);
+    }
+    return trail[trail.length - 1];
+  }
+
+  /** The directory that holds (or would hold) `path`, and the name of its last component. */
+  parent(path, from = this.root) {
+    const names = path.split('/').filter((name) => name !== '' && name !== '.');
+    const name = names.pop();
+    if (name === undefined || name === '..') throw new FileError(ERRNO.INVAL, path);
+    const directory = this.lookup(names.join('/'), from);
+    if (directory === undefined) throw new FileError(ERRNO.NOENT, path);
+    if (!directory.entries) throw new FileError(ERRNO.NOTDIR, path);
+    return { directory, name };
+  }
+
+  /** Create the directory `path` and the directories above it that do not exist. */
+  mkdir(path) {
+    let current = this.root;
+    for (const name of path.split('/')) {
+      if (name === '' || name === '.') continue;
+      if (!current.entries.has(name)) current.entries.set(name, this.node({ entries: new Map() }));
+      current = current.entries.get(name);
+      if (!current.entries) throw new FileError(ERRNO.NOTDIR, path);
+    }
+    return current;
+  }
+
+  /** Write a file (a string is stored as UTF-8), creating its directories. */
+  writeFile(path, content) {
+    const data = typeof content === 'string' ? new TextEncoder().encode(content) : content;
+    const names = path.split('/');
+    const name = names.pop();
+    this.mkdir(names.join('/')).entries.set(name, this.node({ data, size: data.length }));
+  }
+
+  /** The bytes of the file at `path`. */
+  readFile(path) {
+    const file = this.lookup(path);
+    if (file === undefined) throw new FileError(ERRNO.NOENT, path);
+    if (file.entries) throw new FileError(ERRNO.ISDIR, path);
+    return file.data.subarray(0, file.size);
+  }
+
+  /** Whether something exists at `path`. */
+  exists(path) {
+    return this.lookup(path) !== undefined;
+  }
+
+  /**
+   * Unpack a tar archive (uncompressed; ustar with pax or GNU long names) into the
+   * directory `prefix`. Entries other than files and directories are skipped.
+   */
+  unpack(archive, prefix = '/') {
+    const text = new TextDecoder();
+    const field = (offset, length) => {
+      const bytes = archive.subarray(offset, offset + length);
+      const end = bytes.indexOf(0);
+      return text.decode(end < 0 ? bytes : bytes.subarray(0, end));
+    };
+    let longName;
+    for (let offset = 0; offset + 512 <= archive.length;) {
+      if (archive[offset] === 0) break;                   // the end-of-archive blocks
+      const size = parseInt(field(offset + 124, 12), 8) || 0;
+      const type = String.fromCharCode(archive[offset + 156] || 48);
+      const content = archive.subarray(offset + 512, offset + 512 + size);
+      const namePrefix = field(offset + 345, 155);
+      const name = longName ?? (namePrefix ? `${namePrefix}/` : '') + field(offset, 100);
+      longName = undefined;
+      if (type === 'L') {
+        longName = text.decode(content).replace(/\0+$/, '');
+      } else if (type === 'x') {
+        // pax records: "<length> <key>=<value>\n"
+        const path = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(text.decode(content));
+        if (path) longName = path[1];
+      } else if (type === '5') {
+        this.mkdir(`${prefix}/${name}`);
+      } else if (type === '0') {
+        this.writeFile(`${prefix}/${name}`, content.slice());
+      }
+      offset += 512 + Math.ceil(size / 512) * 512;
+    }
+  }
+}
+
+/**
+ * The WASI imports a Whisk module uses (the `_wasm64` variants: addresses and sizes
+ * are 64-bit and arrive as BigInt).
+ *
+ * `output(fd, text)` receives what Julia writes to stdout (1) and stderr (2), `files`
+ * is the module's file system, mounted as `/`, and `environment` its environment
+ * variables.
+ */
+function wasiImports(getMemory, output, files, environment) {
   const view = () => new DataView(getMemory().buffer);
-  const bytes = (ptr, len) => new Uint8Array(getMemory().buffer, Number(ptr), Number(len));
+  const bytes = (pointer, length) => new Uint8Array(getMemory().buffer, Number(pointer), Number(length));
   const decoder = new TextDecoder();
-  return {
-    // no arguments and no environment variables
-    args_sizes_get_wasm64(argc, argvBufSize) {
-      view().setBigUint64(Number(argc), 0n, true);
-      view().setBigUint64(Number(argvBufSize), 0n, true);
-      return WASI_ERRNO_SUCCESS;
+  const encoder = new TextEncoder();
+  const string = (pointer, length) => decoder.decode(bytes(pointer, length).slice());
+  const variables = Object.entries(environment).map(([name, value]) => encoder.encode(`${name}=${value}\0`));
+
+  // Open files. 0-2 are the standard streams; 3 is the root directory, which the libc
+  // finds by asking for "preopened" directories and resolves every path against.
+  const ROOT = 3;
+  const open = new Map([[ROOT, { node: files.root, position: 0, append: false }]]);
+  let nextDescriptor = ROOT + 1;
+  const descriptor = (fd) => {
+    const entry = open.get(fd);
+    if (entry === undefined) throw new FileError(ERRNO.BADF);
+    return entry;
+  };
+  const directory = (fd) => {
+    const { node } = descriptor(fd);
+    if (!node.entries) throw new FileError(ERRNO.NOTDIR);
+    return node;
+  };
+  const fileType = (node) => (node.entries ? FILETYPE.DIRECTORY : FILETYPE.REGULAR_FILE);
+
+  // the scatter/gather lists of read and write calls: 16 bytes per (address, length)
+  const buffers = (iovs, count) => {
+    const v = view();
+    return Array.from({ length: Number(count) }, (_, i) => {
+      const entry = Number(iovs) + i * 16;
+      return bytes(v.getBigUint64(entry, true), v.getBigUint64(entry + 8, true));
+    });
+  };
+  const readAt = (node, position, targets) => {
+    if (node.entries) throw new FileError(ERRNO.ISDIR);
+    let read = 0;
+    for (const target of targets) {
+      const chunk = node.data.subarray(Math.min(position + read, node.size), Math.min(position + read + target.length, node.size));
+      target.set(chunk);
+      read += chunk.length;
+      if (chunk.length < target.length) break;
+    }
+    return read;
+  };
+  const resize = (node, size) => {
+    if (size > node.data.length) {
+      // grow geometrically: files are mostly written in small appends
+      const grown = new Uint8Array(Math.max(size, node.data.length * 2, 256));
+      grown.set(node.data.subarray(0, node.size));
+      node.data = grown;
+    } else if (size < node.size) {
+      node.data.fill(0, size, node.size);
+    }
+    node.size = size;
+  };
+  const writeAt = (node, position, sources) => {
+    if (node.entries) throw new FileError(ERRNO.ISDIR);
+    const total = sources.reduce((sum, source) => sum + source.length, 0);
+    if (position + total > node.size) resize(node, position + total);
+    let written = 0;
+    for (const source of sources) {
+      node.data.set(source, position + written);
+      written += source.length;
+    }
+    node.modified = Date.now();
+    return written;
+  };
+  const writeStatus = (pointer, node) => {
+    const v = view();
+    const at = Number(pointer);
+    const time = BigInt(node.modified) * 1000000n;
+    bytes(pointer, 64).fill(0);
+    v.setBigUint64(at + 8, BigInt(node.inode), true);
+    v.setUint8(at + 16, fileType(node));
+    v.setBigUint64(at + 24, 1n, true);                                // links
+    v.setBigUint64(at + 32, BigInt(node.entries ? 0 : node.size), true);
+    v.setBigUint64(at + 40, time, true);                              // accessed
+    v.setBigUint64(at + 48, time, true);                              // modified
+    v.setBigUint64(at + 56, time, true);                              // changed
+  };
+  const setSize = (pointer, value) => view().setBigUint64(Number(pointer), BigInt(value), true);
+
+  const calls = {
+    args_sizes_get(argc, argvBufSize) {
+      setSize(argc, 0);
+      setSize(argvBufSize, 0);
     },
-    args_get_wasm64: () => WASI_ERRNO_SUCCESS,
-    environ_sizes_get_wasm64(count, bufSize) {
-      view().setBigUint64(Number(count), 0n, true);
-      view().setBigUint64(Number(bufSize), 0n, true);
-      return WASI_ERRNO_SUCCESS;
+    args_get() {},
+    environ_sizes_get(count, bufSize) {
+      setSize(count, variables.length);
+      setSize(bufSize, variables.reduce((sum, variable) => sum + variable.length, 0));
     },
-    environ_get_wasm64: () => WASI_ERRNO_SUCCESS,
+    environ_get(pointers, buffer) {
+      let address = Number(buffer);
+      variables.forEach((variable, i) => {
+        bytes(address, variable.length).set(variable);
+        setSize(Number(pointers) + 8 * i, address);
+        address += variable.length;
+      });
+    },
     // clocks: realtime (0) is wall time, everything else is monotonic
-    clock_time_get_wasm64(clockId, _precision, resultPtr) {
-      const ns = clockId === 0
-        ? BigInt(Date.now()) * 1000000n
-        : BigInt(Math.round(performance.now() * 1e6));
-      view().setBigUint64(Number(resultPtr), ns, true);
-      return WASI_ERRNO_SUCCESS;
+    clock_time_get(clockId, _precision, result) {
+      setSize(result, clockId === 0 ? BigInt(Date.now()) * 1000000n : BigInt(Math.round(performance.now() * 1e6)));
     },
-    clock_res_get_wasm64(_clockId, resultPtr) {
-      view().setBigUint64(Number(resultPtr), 1000n, true);
-      return WASI_ERRNO_SUCCESS;
+    clock_res_get(_clockId, result) {
+      setSize(result, 1000);
     },
-    random_get_wasm64(buf, len) {
-      const target = bytes(buf, len);
+    random_get(buffer, length) {
+      const target = bytes(buffer, length);
       // getRandomValues fills at most 65536 bytes per call and rejects shared memory views
       for (let offset = 0; offset < target.length; offset += 65536) {
         const chunk = new Uint8Array(Math.min(65536, target.length - offset));
         crypto.getRandomValues(chunk);
         target.set(chunk, offset);
       }
-      return WASI_ERRNO_SUCCESS;
     },
-    fd_write_wasm64(fd, iovs, iovsLen, nwrittenPtr) {
-      if (fd !== 1 && fd !== 2) return WASI_ERRNO_BADF;
-      let written = 0;
-      let text = '';
-      const v = view();
-      for (let i = 0; i < Number(iovsLen); i++) {
-        const entry = Number(iovs) + i * 16;
-        const ptr = v.getBigUint64(entry, true);
-        const len = v.getBigUint64(entry + 8, true);
-        text += decoder.decode(bytes(ptr, len).slice(), { stream: true });
-        written += Number(len);
-      }
-      output(fd, text);
-      v.setBigUint64(Number(nwrittenPtr), BigInt(written), true);
-      return WASI_ERRNO_SUCCESS;
-    },
-    // no file system: there are no preopened directories to enumerate
-    fd_prestat_get_wasm64: () => WASI_ERRNO_BADF,
-    proc_exit_wasm64(code) {
+    sched_yield() {},
+    proc_exit(code) {
       throw new JuliaExit(code);
     },
+
+    // --- the root directory, announced to the libc ---
+    fd_prestat_get(fd, result) {
+      if (fd !== ROOT) throw new FileError(ERRNO.BADF);
+      view().setUint8(Number(result), 0);                             // a directory
+      setSize(Number(result) + 8, 1);                                 // the length of its name
+    },
+    fd_prestat_dir_name(fd, path) {
+      if (fd !== ROOT) throw new FileError(ERRNO.BADF);
+      view().setUint8(Number(path), 0x2f);                            // "/"
+    },
+
+    // --- open files ---
+    fd_fdstat_get(fd, result) {
+      const type = fd <= 2 ? FILETYPE.CHARACTER_DEVICE : fileType(descriptor(fd).node);
+      bytes(result, 24).fill(0);
+      view().setUint8(Number(result), type);
+      view().setBigUint64(Number(result) + 8, 0xffffffffffffffffn, true);    // every right
+      view().setBigUint64(Number(result) + 16, 0xffffffffffffffffn, true);
+    },
+    fd_fdstat_set_flags() {},
+    fd_close(fd) {
+      if (fd > ROOT && !open.delete(fd)) throw new FileError(ERRNO.BADF);
+    },
+    fd_read(fd, iovs, count, result) {
+      if (fd === 0) return setSize(result, 0);                        // standard input is empty
+      const entry = descriptor(fd);
+      const read = readAt(entry.node, entry.position, buffers(iovs, count));
+      entry.position += read;
+      setSize(result, read);
+    },
+    fd_pread(fd, iovs, count, offset, result) {
+      setSize(result, readAt(descriptor(fd).node, Number(offset), buffers(iovs, count)));
+    },
+    fd_write(fd, iovs, count, result) {
+      const sources = buffers(iovs, count);
+      if (fd === 1 || fd === 2) {
+        output(fd, sources.map((source) => decoder.decode(source.slice(), { stream: true })).join(''));
+        return setSize(result, sources.reduce((sum, source) => sum + source.length, 0));
+      }
+      const entry = descriptor(fd);
+      if (entry.append) entry.position = entry.node.size;
+      const written = writeAt(entry.node, entry.position, sources);
+      entry.position += written;
+      setSize(result, written);
+    },
+    fd_pwrite(fd, iovs, count, offset, result) {
+      setSize(result, writeAt(descriptor(fd).node, Number(offset), buffers(iovs, count)));
+    },
+    fd_seek(fd, offset, whence, result) {
+      const entry = descriptor(fd);
+      const base = whence === 0 ? 0 : whence === 1 ? entry.position : entry.node.size ?? 0;
+      const position = base + Number(offset);
+      if (position < 0) throw new FileError(ERRNO.INVAL);
+      entry.position = position;
+      setSize(result, position);
+    },
+    fd_tell(fd, result) {
+      setSize(result, descriptor(fd).position);
+    },
+    fd_sync() {},
+    fd_datasync() {},
+    fd_advise() {},
+    fd_allocate() {},
+    fd_filestat_get(fd, result) {
+      if (fd <= 2) {
+        bytes(result, 64).fill(0);
+        return view().setUint8(Number(result) + 16, FILETYPE.CHARACTER_DEVICE);
+      }
+      writeStatus(result, descriptor(fd).node);
+    },
+    fd_filestat_set_size(fd, size) {
+      const { node } = descriptor(fd);
+      if (node.entries) throw new FileError(ERRNO.ISDIR);
+      resize(node, Number(size));
+    },
+    fd_filestat_set_times(fd, _accessed, modified, flags) {
+      // flags: 4 = set the modification time to `modified`, 8 = to now
+      const { node } = descriptor(fd);
+      if (flags & 4) node.modified = Number(modified / 1000000n);
+      else if (flags & 8) node.modified = Date.now();
+    },
+    fd_readdir(fd, buffer, length, cookie, result) {
+      // entries: 24 bytes (next cookie, inode, name length, type), then the name; the
+      // libc asks again from the last cookie when the buffer was too small
+      const names = [...directory(fd).entries];
+      const target = bytes(buffer, length);
+      const v = view();
+      let used = 0;
+      for (let index = Number(cookie); index < names.length && used < target.length; index++) {
+        const [name, node] = names[index];
+        const encoded = encoder.encode(name);
+        const entry = new Uint8Array(24 + encoded.length);
+        const fields = new DataView(entry.buffer);
+        fields.setBigUint64(0, BigInt(index + 1), true);
+        fields.setBigUint64(8, BigInt(node.inode), true);
+        fields.setUint32(16, encoded.length, true);
+        fields.setUint8(20, fileType(node));
+        entry.set(encoded, 24);
+        const part = entry.subarray(0, Math.min(entry.length, target.length - used));
+        target.set(part, used);
+        used += part.length;
+      }
+      v.setBigUint64(Number(result), BigInt(used), true);
+    },
+
+    // --- paths, relative to an open directory ---
+    path_open(fd, _lookupFlags, path, pathLength, openFlags, _rights, _inheriting, fdFlags, result) {
+      // open flags: 1 = create, 2 = must be a directory, 4 = must not exist, 8 = truncate
+      const from = directory(fd);
+      const name = string(path, pathLength);
+      let node = files.lookup(name, from);
+      if (node === undefined) {
+        if (!(openFlags & 1)) throw new FileError(ERRNO.NOENT, name);
+        const parent = files.parent(name, from);
+        node = files.node({ data: new Uint8Array(0), size: 0 });
+        parent.directory.entries.set(parent.name, node);
+      } else if (openFlags & 4) {
+        throw new FileError(ERRNO.EXIST, name);
+      }
+      if ((openFlags & 2) && !node.entries) throw new FileError(ERRNO.NOTDIR, name);
+      if ((openFlags & 8) && !node.entries) resize(node, 0);
+      open.set(nextDescriptor, { node, position: 0, append: (fdFlags & 1) !== 0 });
+      view().setInt32(Number(result), nextDescriptor++, true);
+    },
+    path_filestat_get(fd, _flags, path, pathLength, result) {
+      const name = string(path, pathLength);
+      const node = files.lookup(name, directory(fd));
+      if (node === undefined) throw new FileError(ERRNO.NOENT, name);
+      writeStatus(result, node);
+    },
+    path_filestat_set_times(fd, _flags, path, pathLength, _accessed, modified, flags) {
+      const name = string(path, pathLength);
+      const node = files.lookup(name, directory(fd));
+      if (node === undefined) throw new FileError(ERRNO.NOENT, name);
+      if (flags & 4) node.modified = Number(modified / 1000000n);
+      else if (flags & 8) node.modified = Date.now();
+    },
+    path_create_directory(fd, path, pathLength) {
+      const name = string(path, pathLength);
+      const parent = files.parent(name, directory(fd));
+      if (parent.directory.entries.has(parent.name)) throw new FileError(ERRNO.EXIST, name);
+      parent.directory.entries.set(parent.name, files.node({ entries: new Map() }));
+    },
+    path_remove_directory(fd, path, pathLength) {
+      const name = string(path, pathLength);
+      const parent = files.parent(name, directory(fd));
+      const node = parent.directory.entries.get(parent.name);
+      if (node === undefined) throw new FileError(ERRNO.NOENT, name);
+      if (!node.entries) throw new FileError(ERRNO.NOTDIR, name);
+      if (node.entries.size > 0) throw new FileError(ERRNO.NOTEMPTY, name);
+      parent.directory.entries.delete(parent.name);
+    },
+    path_unlink_file(fd, path, pathLength) {
+      const name = string(path, pathLength);
+      const parent = files.parent(name, directory(fd));
+      const node = parent.directory.entries.get(parent.name);
+      if (node === undefined) throw new FileError(ERRNO.NOENT, name);
+      if (node.entries) throw new FileError(ERRNO.ISDIR, name);
+      parent.directory.entries.delete(parent.name);
+    },
+    path_rename(fd, path, pathLength, newFd, newPath, newPathLength) {
+      const name = string(path, pathLength);
+      const source = files.parent(name, directory(fd));
+      const node = source.directory.entries.get(source.name);
+      if (node === undefined) throw new FileError(ERRNO.NOENT, name);
+      const target = files.parent(string(newPath, newPathLength), directory(newFd));
+      const replaced = target.directory.entries.get(target.name);
+      if (replaced?.entries && replaced.entries.size > 0) throw new FileError(ERRNO.NOTEMPTY, name);
+      source.directory.entries.delete(source.name);
+      target.directory.entries.set(target.name, node);
+    },
+    // there are no links in this file system
+    path_readlink() {
+      throw new FileError(ERRNO.INVAL);
+    },
+    path_symlink() {
+      throw new FileError(ERRNO.NOTSUP);
+    },
+    path_link() {
+      throw new FileError(ERRNO.NOTSUP);
+    },
   };
+
+  // A call returns its error number; file operations report theirs by throwing.
+  const imports = {};
+  for (const [name, call] of Object.entries(calls)) {
+    imports[`${name}_wasm64`] = (...args) => {
+      try {
+        call(...args);
+        return ERRNO.SUCCESS;
+      } catch (error) {
+        if (error instanceof FileError) return error.errno;
+        throw error;
+      }
+    };
+  }
+  return imports;
 }
 
 /** Whether the engine can suspend a wasm call (JavaScript Promise Integration). */
@@ -113,6 +512,7 @@ const TASK_FINISHED = Symbol('Julia task finished');
  *   suspended  name of a suspended execution → the function that continues it
  *   wake       ends the current wait early, or null
  *   start      begins a new execution (set once the module is instantiated)
+ *   exports    the module's exports (set once the module is instantiated)
  */
 function hostImports(host) {
   // a private word of shared memory to sleep on; nobody ever notifies it
@@ -163,15 +563,87 @@ function hostImports(host) {
     return continued;
   }
 
+  // The interpreter needs to call C functions of the type `signature` (a string in the
+  // module's memory). Returns the trampoline's index in the function table, which is
+  // what a C function pointer is.
+  const decoder = new TextDecoder();
+  function trampoline(signature, length) {
+    const { memory, __indirect_function_table: table } = host.exports;
+    if (!table)
+      throw new Error('this module was not built to make foreign calls from interpreted code (its function table is not exported)');
+    const letters = decoder.decode(new Uint8Array(memory.buffer, Number(signature), Number(length)));
+    const module = new WebAssembly.Module(trampolineModule(letters));
+    const instance = new WebAssembly.Instance(module, { env: { memory, table } });
+    const index = table.grow(1);
+    table.set(index, instance.exports.call);
+    return BigInt(index);
+  }
+
   if (!CAN_SUSPEND) {
     return {
       wait,
+      trampoline,
       switch() {
         throw new Error('Julia switched to another task, which needs JavaScript Promise Integration (WebAssembly.Suspending); this engine does not have it');
       },
     };
   }
-  return { wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo) };
+  return { wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo), trampoline };
+}
+
+// --- call trampolines ---------------------------------------------------------------
+// A wasm call states the type of its callee, so the interpreter's foreign calls
+// (substrate/src/whisk_ffi.c) cannot be made by one fixed piece of code. For each
+// signature it asks for a trampoline: a function `(target, arguments, result)` that
+// loads the arguments from 8-byte slots at `arguments`, calls the function `target`
+// with them, and stores what it returns at `result`. A trampoline is a wasm module of
+// its own, about 80 bytes, sharing the memory and the function table of the Julia
+// module; it is called through the table like any C function.
+
+const VALUE_TYPE = { i: 0x7f, j: 0x7e, f: 0x7d, d: 0x7c };
+// opcode and alignment (log2 of the size) of the load and the store of each value type
+const LOAD = { i: [0x28, 2], j: [0x29, 3], f: [0x2a, 2], d: [0x2b, 3] };
+const STORE = { i: [0x36, 2], j: [0x37, 3], f: [0x38, 2], d: [0x39, 3] };
+
+function leb(value) {
+  const bytes = [];
+  do {
+    const byte = value & 0x7f;
+    value >>>= 7;
+    bytes.push(value ? byte | 0x80 : byte);
+  } while (value);
+  return bytes;
+}
+const section = (id, content) => [id, ...leb(content.length), ...content];
+const vector = (items) => [...leb(items.length), ...items.flat()];
+const text = (string) => [...leb(string.length), ...Array.from(string, (c) => c.charCodeAt(0))];
+
+/**
+ * The binary of the trampoline for `signature`: the result's type letter (`v` for
+ * none) followed by the parameters', with `i`, `j`, `f`, `d` for i32, i64, f32, f64.
+ */
+function trampolineModule(signature) {
+  const [result, ...params] = signature;
+  const results = result === 'v' ? [] : [[VALUE_TYPE[result]]];
+  const targetType = [0x60, ...vector(params.map((p) => [VALUE_TYPE[p]])), ...vector(results)];
+  const trampolineType = [0x60, ...vector([[0x7e], [0x7e], [0x7e]]), ...vector([])];
+  const body = [0x00];                                    // no locals
+  if (result !== 'v') body.push(0x20, 2);                 // local.get 2: where the result goes
+  params.forEach((p, k) => body.push(0x20, 1, ...LOAD[p], ...leb(8 * k)));
+  body.push(0x20, 0, 0xa7, 0x11, 0x00, 0x00);             // target as i32; call_indirect (type 0)
+  if (result !== 'v') body.push(...STORE[result], 0x00);
+  body.push(0x0b);
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, vector([targetType, trampolineType])),
+    ...section(2, vector([
+      [...text('env'), ...text('memory'), 0x02, 0x04, 0x00],        // a 64-bit memory of any size
+      [...text('env'), ...text('table'), 0x01, 0x70, 0x00, 0x00],   // a function table of any size
+    ])),
+    ...section(3, vector([[0x01]])),
+    ...section(7, vector([[...text('call'), 0x00, 0x00]])),
+    ...section(10, vector([[...leb(body.length), ...body]])),
+  ]);
 }
 
 /**
@@ -219,12 +691,14 @@ function consoleOutput() {
  * @param {BufferSource|WebAssembly.Module} wasm  the module
  * @param {object} [options]
  * @param {(fd: number, text: string) => void} [options.output]  receives stdout/stderr
+ * @param {FileSystem} [options.files]  the module's file system (default: an empty one)
+ * @param {object} [options.environment]  the module's environment variables
  * @param {object} [options.env]  functions for the module's `env` imports (JS callbacks
  *        the Julia program declared)
  * @param {boolean} [options.init=true]  start the Julia runtime now; with `false` it
  *        starts on the first call of an exported Julia function
  * @returns {Promise<{instance: WebAssembly.Instance, exports: object, async: object,
- *        memory: WebAssembly.Memory, wake: Function}>}
+ *        memory: WebAssembly.Memory, files: FileSystem, wake: Function}>}
  *   `exports` are the module's functions as plain calls: fastest, but such a call
  *   cannot wait for events or run other Julia tasks (`@async`, `Channel`, a `Timer`
  *   callback). `async` has the same functions returning promises, which can.
@@ -233,20 +707,21 @@ function consoleOutput() {
  *   loop.
  */
 export async function instantiate(wasm, options = {}) {
-  const { output = consoleOutput(), env = {}, init = true } = options;
+  const { output = consoleOutput(), files = new FileSystem(), environment = {}, env = {}, init = true } = options;
   const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
   let memory;
-  const wasi = wasiImports(() => memory, output);
-  // Any other WASI call the module imports (file system, sockets) is not available.
+  const wasi = wasiImports(() => memory, output, files, environment);
+  // Any other WASI call the module imports (sockets, polling) is not available.
   for (const imp of WebAssembly.Module.imports(module)) {
     if (imp.module === 'wasi_snapshot_preview1' && !(imp.name in wasi))
-      wasi[imp.name] = () => WASI_ERRNO_NOSYS;
+      wasi[imp.name] = () => ERRNO.NOSYS;
   }
-  const host = { call: null, suspended: new Map(), wake: null, start: null };
+  const host = { call: null, suspended: new Map(), wake: null, start: null, exports: null };
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: wasi, whisk: hostImports(host), env,
   });
   const { exports } = instance;
+  host.exports = exports;
   memory = exports.memory;
   if (CAN_SUSPEND) {
     const start = WebAssembly.promising(exports.whisk_fiber_start);
@@ -262,7 +737,7 @@ export async function instantiate(wasm, options = {}) {
     exports.uv_async_send(handle);
     host.wake?.();
   };
-  return { instance, exports, async: CAN_SUSPEND ? asyncExports(exports, host) : undefined, memory, wake };
+  return { instance, exports, async: CAN_SUSPEND ? asyncExports(exports, host) : undefined, memory, files, wake };
 }
 
 /**
