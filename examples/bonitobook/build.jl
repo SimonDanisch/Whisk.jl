@@ -1,0 +1,47 @@
+# Build the page of a BonitoBook notebook that runs in the browser, without a server.
+#
+#     include("examples/bonitobook/build.jl")
+#     build_book_page("site")
+#
+# Then serve the directory with any static file server and open it in a browser with
+# JavaScript Promise Integration (Chromium 137 or newer). Bonito, WGLMakie and
+# BonitoBook must be part of the active project.
+
+using Whisk
+
+"The texture atlases Makie keeps in its scratch space: glyphs it would otherwise render at startup."
+function makie_atlases()
+    scratch = joinpath(first(DEPOT_PATH), "scratchspaces", "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a", "makie")
+    isdir(scratch) || return String[]
+    return [joinpath(scratch, name) for name in readdir(scratch) if endswith(name, ".bin")]
+end
+
+"""
+    build_book_page(outdir; notebook = "demo.md", jobs = 3) -> outdir
+
+Build into `outdir`: `index.html`, the loader `whisk.mjs`, the module `kernel.wasm`
+(about 800 MB) and the files it reads, `kernel.tar` (130 MB), which include `notebook`.
+
+The module is Julia with its interpreter (`kernel.jl`) and the package images of
+Bonito, WGLMakie and BonitoBook. The first build precompiles some 330 packages and
+compiles each of them to WebAssembly, which takes about half an hour; later builds
+reuse what has not changed.
+"""
+function build_book_page(outdir::AbstractString; notebook::AbstractString = joinpath(@__DIR__, "demo.md"),
+                         jobs::Integer = 3)
+    mkpath(outdir)
+    bonitobook = dirname(dirname(Base.find_package("BonitoBook")))
+    files = [
+        # BonitoBook reads its assets and templates at run time, next to its sources
+        joinpath(bonitobook, "src"), joinpath(bonitobook, "plugins"),
+        makie_atlases()...,
+        joinpath(@__DIR__, "book.jl") => "/app/book.jl",
+        joinpath(@__DIR__, "..", "bonito", "connection.jl") => "/app/connection.jl",
+        notebook => "/book/demo.md",
+    ]
+    Whisk.build(joinpath(@__DIR__, "kernel.jl"), outdir; exports = ["whisk_eval", "malloc", "free"],
+                trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook"], files)
+    cp(joinpath(@__DIR__, "index.html"), joinpath(outdir, "index.html"); force = true)
+    cp(joinpath(pkgdir(Whisk), "js", "whisk.mjs"), joinpath(outdir, "whisk.mjs"); force = true)
+    return outdir
+end

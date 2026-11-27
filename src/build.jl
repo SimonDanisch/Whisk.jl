@@ -30,14 +30,14 @@ base image they are compiled against, so it cannot use them itself. Code that do
 goes into a package, or is run from source in the module.
 
 `files` are further files and directories of the host for the module's file system
-(`trim = :no`): caches and data that packages keep in the depot, see
-[`bundle_files`](@ref).
+(`trim = :no`): caches and data that packages keep in the depot, or
+`host => "/path/in/module"` pairs for the program's own files, see [`bundle_files`](@ref).
 """
 function build(userfile::AbstractString, outdir::AbstractString;
                exports::AbstractVector{<:AbstractString} = String[], warmup::AbstractString = "",
                trim::Symbol = :unsafe, optlevel::Integer = 3, debuginfo::Bool = false,
                jobs::Integer = Threads.nthreads(), packages::AbstractVector{<:AbstractString} = String[],
-               files::AbstractVector{<:AbstractString} = String[],
+               files::AbstractVector = String[],
                project::Union{Nothing,AbstractString} = Base.active_project(),
                target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
     isempty(packages) || trim === :no ||
@@ -64,16 +64,21 @@ function build(userfile::AbstractString, outdir::AbstractString;
 end
 
 """
-Everything the image of `userfile` is made from, as one string: the program, the
-warm-up, the Julia version, the scripts that run in the compiling process, and whether
-the libraries their initializer handling asks about are part of the runtime
-(buildscript/platform.jl).
+Everything the image of `userfile` is made from, as one string: the program with the
+files it includes (as the last build in `outdir` listed them), the warm-up, the Julia
+version, the scripts that run in the compiling process, and whether the libraries
+their initializer handling asks about are part of the runtime (buildscript/platform.jl).
 """
-function image_inputs(userfile::AbstractString, runtime::Runtime; warmup::AbstractString, trim::Symbol)
+function image_inputs(userfile::AbstractString, outdir::AbstractString, runtime::Runtime;
+                      warmup::AbstractString, trim::Symbol)
     scripts = (read(joinpath(@__DIR__, "buildscript", name), String)
                for name in ("buildscript.jl", "roots.jl", "platform.jl", "bitcode.jl", "compiled.jl", "observe.jl"))
     libraries = join((haskey(runtime.symbols, symbol) for symbol in ("__gmpz_init", "mpfr_init2")), ' ')
-    return string(hash((read(userfile, String), warmup, trim, VERSION, libraries, scripts...)))
+    listing = image_sources(outdir)
+    sources = isfile(listing) ? readlines(listing) : String[]
+    # a source file that is gone is a change as well
+    contents = (isfile(path) ? read(path, String) : nothing for path in sources)
+    return string(hash((read(userfile, String), sources, contents..., warmup, trim, VERSION, libraries, scripts...)))
 end
 
 """
@@ -91,16 +96,16 @@ function base_image(userfile::AbstractString, outdir::AbstractString, objdir::Ab
                     target::WasmTarget; warmup::AbstractString, trim::Symbol, optlevel::Integer, jobs::Integer,
                     project::Union{Nothing,AbstractString}, native::Bool)
     archive = joinpath(outdir, "image.bc.a")
-    image_source = image_inputs(userfile, runtime; warmup, trim)
     image_stamp = joinpath(outdir, "image-built-from")
-    if !(native && isfile(image_stamp) && read(image_stamp, String) == image_source &&
-         isfile(archive) && isfile(native_objects(outdir)))
+    if !(native && isfile(image_stamp) && isfile(archive) && isfile(native_objects(outdir)) &&
+         read(image_stamp, String) == image_inputs(userfile, outdir, runtime; warmup, trim))
         rm(image_stamp; force = true)
         roots = isempty(warmup) ? "" :
                 trim === :no ? observe_compilation(userfile, outdir, warmup; project) :
                 observe_dispatch(userfile, outdir, warmup; trim, project)
         emit_image(userfile, outdir, runtime; trim, roots, project, native)
-        native && write(image_stamp, image_source)
+        # the build has just listed the files the program includes
+        native && write(image_stamp, image_inputs(userfile, outdir, runtime; warmup, trim))
     end
 
     objects_source = string(mtime(archive), '\0', optlevel, '\0', hash(read(symbol_index(runtime.dir))))

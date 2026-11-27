@@ -1,9 +1,11 @@
-// whisk_ffi.c — `ccall` in interpreted code.
+// whisk_ffi.c — `ccall` and `@cfunction` in interpreted code.
 //
 // Natively every `ccall` is compiled, even under `--compile=min`: the compiler emits a
 // call with the C types the `ccall` states. A wasm module has no compiler, so code that
 // was not compiled into the image runs in Julia's interpreter, and the interpreter hands
 // its foreign calls to jl_wasm_foreigncall (one `__wasm__` hunk in interpreter.c).
+// The second half of this file is the other direction: jl_wasm_cfunction makes a C
+// function out of a Julia function.
 //
 // Making the call takes four steps, the ones Whisk's build does statically for the
 // `ccall`s of compiled code (src/ccall.jl):
@@ -28,6 +30,7 @@
 #include <string.h>
 #include "julia.h"
 #include "julia_internal.h"
+#include "julia_gcext.h"
 #include "whisk_host.h"
 #include "whisk_symbols.h"
 
@@ -376,6 +379,220 @@ jl_value_t *jl_wasm_foreigncall(jl_value_t **operands, size_t noperands, jl_meth
         break;
     default:
         result = jl_new_bits(rt, &returned);
+    }
+    JL_GC_POP();
+    return result;
+}
+
+// --- C functions made of Julia functions ------------------------------------------------
+// `@cfunction` in interpreted code. The compiler would emit a C function that boxes
+// its arguments, calls the Julia function and unboxes the result. Here the host builds
+// the C function, as a small wasm module per `@cfunction` (js/whisk.mjs): it has the
+// wasm type C calls it with, stores its arguments in 8-byte slots on the C stack, puts
+// the address of the callback's record into the slot before them, and calls
+// callback_invoke with the address of the first argument. What the Julia function
+// returned comes back in that first slot.
+//
+// A function made here lives as long as the module. `@cfunction(f, ...)` evaluated
+// again gives the same function; `@cfunction($closure, ...)` makes one per closure.
+typedef struct callback {
+    struct callback *next;
+    jl_value_t *callable;       // these three are kept alive by mark_callbacks
+    jl_value_t *rt;
+    jl_svec_t *at;
+    void *function;             // what `@cfunction` evaluates to
+} callback_t;
+
+static callback_t *callbacks;
+
+// The host's function for a callback: of the wasm type `signature` (as for
+// trampolines), calling `invoke` with its arguments in slots, the first of which
+// follows a slot holding `callback`. The other two functions give it room on the C stack.
+void *whisk_get_stack_pointer(void);                 // whisk_stack.s
+void whisk_set_stack_pointer(void *stack_pointer);
+WHISK_IMPORT("callback") void *whisk_host_callback(const char *signature, size_t length, callback_t *callback,
+                                                   void (*invoke)(uint64_t *slots),
+                                                   void *(*get_stack_pointer)(void),
+                                                   void (*set_stack_pointer)(void *stack_pointer));
+
+// How a value of the C type `type` of a `@cfunction` crosses: Ref{T} is the address of a T.
+static value_class_t callback_class(jl_value_t *type)
+{
+    return jl_is_abstract_ref_type(type) ? CLASS_REFERENCE : classify(type);
+}
+
+// An integer of a 32-bit class as C returns it: widened to 32 bits by its sign.
+static uint64_t widened(jl_value_t *value, jl_value_t *type)
+{
+    size_t size = jl_datatype_size(type);
+    int is_signed = jl_subtype(type, (jl_value_t*)jl_signed_type);
+    uint64_t bits = 0;
+    if (size == 1)
+        bits = is_signed ? (uint64_t)(uint32_t)(int32_t)*(int8_t*)value : *(uint8_t*)value;
+    else if (size == 2)
+        bits = is_signed ? (uint64_t)(uint32_t)(int32_t)jl_load_unaligned_i16(value) : jl_load_unaligned_i16(value);
+    else
+        memcpy(&bits, value, size);
+    return bits;
+}
+
+static void callback_invoke(uint64_t *slots)
+{
+    callback_t *callback = (callback_t*)(uintptr_t)slots[-1];
+    jl_value_t *rt = callback->rt;
+    size_t nargs = jl_svec_len(callback->at);
+    value_class_t result_class = callback_class(rt);
+    // a struct is returned through a pointer the caller passes first
+    size_t slot = result_class == CLASS_MEMORY ? 1 : 0;
+    jl_value_t **values;
+    JL_GC_PUSHARGS(values, nargs + 2);   // the callable, its arguments, its result
+    values[0] = callback->callable;
+    for (size_t i = 0; i < nargs; i++) {
+        jl_value_t *type = jl_svecref(callback->at, i);
+        if (jl_is_abstract_ref_type(type)) {
+            // the address of a T: of a Julia object, or of the bits of an immutable one
+            jl_value_t *element = jl_tparam0(type);
+            void *address = (void*)(uintptr_t)slots[slot++];
+            if (element == (jl_value_t*)jl_any_type)
+                values[1 + i] = *(jl_value_t**)address;
+            else if (jl_is_datatype(element) && jl_is_immutable(element) && ((jl_datatype_t*)element)->isconcretetype)
+                values[1 + i] = jl_new_bits(element, address);
+            else
+                values[1 + i] = (jl_value_t*)address;
+            continue;
+        }
+        switch (classify(type)) {
+        case CLASS_NONE:
+            values[1 + i] = ((jl_datatype_t*)type)->instance;
+            break;
+        case CLASS_REFERENCE:
+            values[1 + i] = (jl_value_t*)(uintptr_t)slots[slot++];
+            break;
+        case CLASS_MEMORY:
+            values[1 + i] = jl_new_bits(type, (void*)(uintptr_t)slots[slot++]);
+            break;
+        default:
+            values[1 + i] = jl_new_bits(type, &slots[slot++]);
+        }
+    }
+
+    // C calls into the newest world, whatever the world of the code that called C
+    jl_task_t *ct = jl_current_task;
+    size_t last_age = ct->world_age;
+    ct->world_age = jl_atomic_load_acquire(&jl_world_counter);
+    jl_value_t *result = jl_apply(values, nargs + 1);
+    ct->world_age = last_age;
+    values[nargs + 1] = result;
+
+    if (jl_is_abstract_ref_type(rt)) {
+        jl_typeassert(result, jl_tparam0(rt));
+        slots[0] = (uint64_t)(uintptr_t)result;
+    }
+    else if (result_class != CLASS_NONE) {
+        jl_typeassert(result, rt);
+        if (result_class == CLASS_REFERENCE)
+            slots[0] = (uint64_t)(uintptr_t)result;
+        else if (result_class == CLASS_MEMORY)
+            memcpy((void*)(uintptr_t)slots[0], result, jl_datatype_size(rt));
+        else if (result_class == CLASS_I32)
+            slots[0] = widened(result, rt);
+        else
+            memcpy(&slots[0], result, jl_datatype_size(rt));
+    }
+    JL_GC_POP();
+}
+
+// The records are not Julia objects, so the collector is told what they refer to.
+static void mark_callbacks(int full)
+{
+    (void)full;
+    jl_ptls_t ptls = jl_current_task->ptls;
+    for (callback_t *callback = callbacks; callback != NULL; callback = callback->next) {
+        jl_gc_mark_queue_obj(ptls, callback->callable);
+        jl_gc_mark_queue_obj(ptls, callback->rt);
+        jl_gc_mark_queue_obj(ptls, (jl_value_t*)callback->at);
+    }
+}
+
+static int same_types(jl_svec_t *a, jl_svec_t *b)
+{
+    if (jl_svec_len(a) != jl_svec_len(b))
+        return 0;
+    for (size_t i = 0; i < jl_svec_len(a); i++) {
+        if (!jl_egal(jl_svecref(a, i), jl_svecref(b, i)))
+            return 0;
+    }
+    return 1;
+}
+
+static callback_t *callback_for(jl_value_t *callable, jl_value_t *rt, jl_svec_t *at)
+{
+    for (callback_t *callback = callbacks; callback != NULL; callback = callback->next) {
+        if (callback->callable == callable && jl_egal(callback->rt, rt) && same_types(callback->at, at))
+            return callback;
+    }
+    // the wasm type C calls the function with
+    size_t nargs = jl_svec_len(at);
+    char *signature = (char*)alloca(nargs + 2);
+    size_t length = 1;
+    value_class_t result_class = callback_class(rt);
+    signature[0] = result_class == CLASS_NONE || result_class == CLASS_MEMORY ? 'v' :
+                   result_class == CLASS_REFERENCE ? CLASS_I64 : (char)result_class;
+    if (result_class == CLASS_MEMORY)
+        signature[length++] = CLASS_I64;
+    for (size_t i = 0; i < nargs; i++) {
+        value_class_t klass = callback_class(jl_svecref(at, i));
+        if (klass != CLASS_NONE)
+            signature[length++] = klass == CLASS_REFERENCE || klass == CLASS_MEMORY ? CLASS_I64 : (char)klass;
+    }
+    callback_t *callback = (callback_t*)malloc_s(sizeof(callback_t));
+    callback->callable = callable;
+    callback->rt = rt;
+    callback->at = at;
+    callback->function = whisk_host_callback(signature, length, callback, callback_invoke,
+                                             whisk_get_stack_pointer, whisk_set_stack_pointer);
+    if (callbacks == NULL)
+        jl_gc_set_cb_root_scanner(mark_callbacks, 1);
+    callback->next = callbacks;
+    callbacks = callback;
+    return callback;
+}
+
+jl_value_t *jl_wasm_cfunction(jl_value_t *type, jl_value_t *callable, jl_value_t *rt, jl_value_t *at,
+                              jl_method_instance_t *mi, jl_svec_t *sparam_vals)
+{
+    JL_TYPECHK(cfunction, simplevector, at);
+    // types written in terms of the method's static parameters
+    jl_unionall_t *env = mi != NULL && jl_is_method(mi->def.method) && jl_is_unionall(mi->def.method->sig) ?
+        (jl_unionall_t*)mi->def.method->sig : NULL;
+    jl_svec_t *types = NULL;
+    jl_value_t *element = NULL, *result = NULL;
+    jl_value_t *fields[4] = { NULL, NULL, NULL, NULL };
+    JL_GC_PUSH8(&rt, &types, &element, &result, &fields[0], &fields[1], &fields[2], &fields[3]);
+    if (env != NULL && jl_has_free_typevars(rt))
+        rt = jl_instantiate_type_in_env(rt, env, jl_svec_data(sparam_vals));
+    JL_TYPECHK(cfunction, type, rt);
+    size_t nargs = jl_svec_len(at);
+    types = jl_alloc_svec(nargs);
+    for (size_t i = 0; i < nargs; i++) {
+        element = jl_svecref(at, i);
+        if (env != NULL && jl_has_free_typevars(element))
+            element = jl_instantiate_type_in_env(element, env, jl_svec_data(sparam_vals));
+        JL_TYPECHK(cfunction, type, element);
+        jl_svecset(types, i, element);
+    }
+    void *function = callback_for(callable, rt, types)->function;
+    if (type == (jl_value_t*)jl_voidpointer_type) {
+        result = jl_box_voidpointer(function);
+    }
+    else {
+        // Base.CFunction, for a closure: (ptr, f, _1, _2); the last two belong to the
+        // trampolines the native runtime makes
+        fields[0] = jl_box_voidpointer(function);
+        fields[1] = callable;
+        fields[2] = jl_box_voidpointer(NULL);
+        fields[3] = fields[2];
+        result = jl_new_structv((jl_datatype_t*)type, fields, 4);
     }
     JL_GC_POP();
     return result;

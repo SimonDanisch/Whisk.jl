@@ -113,16 +113,18 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
     @testset "messages between host and program" begin
         file = joinpath(@__DIR__, "apps", "messages.jl")
         warmup = """
-            @async (WhiskHost.deliver("abc"); sleep(0.02); WhiskHost.deliver("stop"))
+            @async (WhiskHost.deliver("abc"); WhiskHost.deliver("publish:abc"); sleep(0.02); WhiskHost.deliver("stop"))
             messages_serve()
             """
         wasm = Whisk.build(file, mktempdir(); exports = ["messages_serve"], warmup)
         node = Sys.which("node")
-        sent = ["first", "second message", "third"]
+        sent = ["first", "second message", "third", "publish:for the page to load"]
         served, replies... = split(readchomp(`$node $(joinpath(@__DIR__, "messages.mjs")) $wasm $sent`), '\t')
-        @test served == "3"
-        @test replies[1:3] == reverse.(sent)
-        @test replies[4] == "the timer ran"
+        @test served == "4"
+        @test replies[1:3] == reverse.(sent[1:3])
+        # the reply was the URL of the published bytes, which the host loaded
+        @test replies[4] == "for the page to load"
+        @test replies[5] == "the timer ran"
     end
 
     # The whole system image with the source of its methods: a module that evaluates
@@ -165,6 +167,15 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
             "using Statistics; mean([1, 2, 3]), std([1.0, 2.0, 4.0])",
             # Dates came from a cache file, and with it from its package image
             "Base.pkgorigins[Base.PkgId(Dates)].cachepath !== nothing",
+            # pipes between tasks, and standard output redirected into one
+            "pipe = Pipe(); Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true); write(pipe.in, \"through a pipe\"); close(pipe.in); read(pipe.out, String)",
+            "pipe = Pipe(); redirect_stdout(() -> print(\"captured\"), pipe); close(pipe.in); read(pipe.out, String)",
+            # a file mapped into memory
+            "using Mmap; path = joinpath(mktempdir(), \"data.bin\"); write(path, UInt8.(1:100)); mapped = open(Mmap.mmap, path); length(mapped), Int(mapped[1]), Int(mapped[100])",
+            # changes of files and directories
+            "using FileWatching; path = joinpath(mktempdir(), \"watched.txt\"); write(path, \"a\"); task = @async watch_file(path, 5); sleep(0.2); write(path, \"b\"); event = fetch(task); event.changed, event.timedout",
+            "watch_file(path, 0.1).timedout",
+            "directory = mktempdir(); task = @async watch_folder(directory, 5); sleep(0.2); write(joinpath(directory, \"new.txt\"), \"x\"); name, event = fetch(task); unwatch_folder(directory); name, event.renamed",
         ]
         node = Sys.which("node")
         results = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))

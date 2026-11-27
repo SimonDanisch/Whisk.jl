@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>BonitoBook in the browser</title>
+<p id="status" style="font: 15px system-ui, sans-serif; margin: 2rem">Loading the Julia runtime…</p>
+<script type="module">
+// Hosts the module built by build.jl: starts BonitoBook in it, shows the page it
+// renders, and carries Bonito's messages between that page and the program.
+import { JuliaWorker } from './whisk.mjs';
+
+const PAGE = 'P'.charCodeAt(0);
+const status = document.getElementById('status');
+// what the connection's JavaScript (connection.jl) talks to; `early` holds Bonito
+// messages that arrive before that JavaScript has run
+window.whisk = {
+  post(bytes) { julia.post(bytes); return true; },
+  early: [],
+  receive(bytes) { this.early.push(bytes); },
+};
+const started = performance.now();
+const seconds = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
+const julia = new JuliaWorker('kernel.wasm', {
+  files: 'kernel.tar',
+  onmessage(message) {
+    if (message[0] === PAGE) {
+      window.whisk.startup = seconds();
+      // the page BonitoBook rendered replaces this document; `window.whisk` stays
+      document.open();
+      document.write(new TextDecoder().decode(message.subarray(1)));
+      document.close();
+    } else {
+      window.whisk.receive(message.subarray(1));
+    }
+  },
+});
+try {
+  await julia.ready;
+  status.textContent = `Julia started after ${seconds()}. Opening the notebook…`;
+  // returns when the page is closed; an error of the program is its result
+  const program = 'include("/app/book.jl"); serve_book("/book/demo.md")';
+  const result = await julia.call('whisk_eval', [program], 'string');
+  if (result) document.body.insertAdjacentText('beforeend', result);
+} catch (error) {
+  status.textContent = `The Julia program stopped: ${error}`;
+}
+</script>
+</html>

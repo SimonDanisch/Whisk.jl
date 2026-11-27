@@ -90,7 +90,7 @@ module. Function names are kept for stack traces; DWARF only with `debuginfo = t
 
 Julia's C sources of the exact release, compiled for wasm64:
 
-- **Stock sources** with `patches/julia-wasm.patch` (14 hunks in 9 files, all behind
+- **Stock sources** with `patches/julia-wasm.patch` (16 hunks in 9 files, all behind
   `__wasm__` or fixing declarations). Julia's own switches do most of the work:
   `JL_DISABLE_LIBUNWIND`, `JL_HAVE_UCONTEXT`, and the fallbacks of `codegen-stubs.c`.
 - **Stand-in headers** (`jlgen/`) for libraries that are not linked: libuv, signals,
@@ -102,6 +102,8 @@ Julia's C sources of the exact release, compiled for wasm64:
   - `whisk_processor.c`: reads the image's tables (a C port of `parse_sysimg`) and
     points the TLS slot at the runtime's task pointer.
   - `whisk_posix.c`: anonymous `mmap` on wasm memory growth, for the collector's heap.
+    Mapping a file copies it, which is exact for reading it as an array (`Mmap.mmap`);
+    a shared writable mapping is refused.
   - `whisk_sjlj.c`: the helpers LLVM 18's setjmp lowering calls.
   - `whisk_image_roots.c`: makes all image objects roots of the collector. A trimmed
     image has almost no bindings, so objects referenced only from compiled code are
@@ -110,9 +112,12 @@ Julia's C sources of the exact release, compiled for wasm64:
   - `whisk_lbt.c`: libblastrampoline's management API for a statically linked BLAS.
   - `whisk_uv*.c`: a minimal libuv, see below.
   - `whisk_fiber.c`, `whisk_stack.s`: task switching, see below.
-  - `whisk_ffi.c`, `whisk_dl.c`: foreign calls of interpreted code, see below.
+  - `whisk_ffi.c`, `whisk_dl.c`: foreign calls and C callbacks of interpreted code,
+    and the package images linked into the module, see below.
 - **Libraries**: wasi-libc (a wasm64 port), compiler-rt, PCRE2, utf8proc, BLIS built
-  with the symbol names libblastrampoline exports, SuiteSparse's orderings.
+  with the symbol names libblastrampoline exports, LAPACK (OpenBLAS's C translation;
+  its call types are made consistent by `unify-lapack.jl`), SuiteSparse's orderings,
+  FreeType.
 
 One runtime is built per Julia release, because an image only fits the runtime of the
 version that wrote it.
@@ -120,10 +125,22 @@ version that wrote it.
 ### The event loop
 
 Julia's `jl_uv.c` is compiled unchanged against a libuv that has only what a wasm
-module can have (`jlgen/uv.h`, `src/whisk_uv*.c`): the loop with timers and wake-ups
-(`uv_async_send`), synchronous file operations over WASI, locks for one thread, and a
-few queries. Sockets, pipes, terminals and processes report `UV_ENOSYS`; stdio is a
-plain file, so Julia writes it synchronously.
+module can have (`jlgen/uv.h`, `src/whisk_uv*.c`):
+
+- the loop with timers and wake-ups (`uv_async_send`), locks for one thread, and a
+  few queries;
+- file operations over WASI. Each runs inside its call; one with a callback gets its
+  result from the loop on the next turn;
+- pipes inside the process (`whisk_uv_pipe.c`): what one task writes another reads.
+  That is `Pipe()`, and `redirect_stdout` into one: `dup2` of a pipe onto descriptor
+  1 or 2 is a table entry that `uv_fs_write` consults;
+- file change notifications (`whisk_uv_fs_event.c`). Nothing tells a wasm module that
+  a file changed, so while a watcher is started the loop compares the watched path
+  with what it saw last, at most every 50 ms. The file system gives every change a
+  time of its own, so that no change is missed.
+
+Sockets, terminals and processes report `UV_ENOSYS`; stdio is a plain file, so Julia
+writes it synchronously.
 
 libuv blocks in the kernel when it has nothing to do. A wasm module cannot block; the
 loop calls the host import `whisk.wait(timeout)` instead, and the host resumes the
@@ -153,6 +170,11 @@ the queue and a libuv wake-up flag, which is safe while the module is suspended,
 then ends the wait; a Julia task moves queued messages into a `Channel`. The other
 direction is the import `whisk.post`.
 
+What a page loads by URL (scripts, style sheets, fonts) goes another way:
+`WhiskHost.object_url(bytes, mime)` hands the bytes to the import `whisk.url`, which
+returns an object URL of the browser. The module runs in a worker, and the page of
+that worker can load such a URL like any other.
+
 ### Running code that was not compiled
 
 A trimmed image has no method source; calling a method without compiled code is a
@@ -175,9 +197,47 @@ of `bind_ccalls!`), and calls through a trampoline. A wasm call states its calle
 type statically, so the host builds one small wasm module per signature and puts its
 function into the table; nothing of the host is on the stack during the call.
 
-Packages are loaded from source (`--compiled-modules=no`), from the module's
-in-memory file system (`FileSystem` in `js/whisk.mjs`, filled from the archive that
-`bundle_files` writes).
+`@cfunction` is the same problem in the other direction, and solved the same way
+(`jl_wasm_cfunction`): the host builds a wasm function of the type C calls it with. It
+stores its arguments on the C stack and calls the runtime, which boxes them, calls
+the Julia function and returns the result through the same slots.
+
+### Package images (`src/packages.jl`, `src/files.jl`)
+
+One image with everything in it does not scale: emitting Makie that way takes more
+memory than a workstation has, and any change builds all of it again. So packages are
+compiled the way Julia compiles them, each on its own, against a base image:
+
+1. The base image is the program given to `build` (for a notebook: Julia and an entry
+   point that evaluates text). It is emitted as bitcode and as native objects in one
+   compile, so both describe the same serialized heap. The native half is linked into
+   a system image for the host.
+2. Julia's own `Base.Precompilation.precompilepkgs` runs with that system image. One
+   function is replaced in the precompiling processes (`buildscript/bitcode.jl`):
+   `Base.create_expr_cache` also passes `--output-unopt-bc`, so each package leaves
+   its bitcode next to its cache file. Nothing else differs from `using` a package
+   natively: extensions, precompile workloads and artifacts work as they do there.
+3. Each package's bitcode is retargeted like the base image, with the image's own
+   symbols prefixed by the package (`privatize_image_symbols!`), and all of them are
+   linked into the module. A table (`whisk_images`) maps the path of each package's
+   library to its image.
+4. In the module Julia's loader runs unchanged (`--compiled-modules=existing`). It
+   finds the cache file in the module's file system, checks it against the sources,
+   and opens the package's library: `jl_dlopen` answers from the table, and
+   `jl_restore_package_image_from_file` restores the image from memory.
+
+The cache files travel in the archive that `bundle_files` writes, with their trailing
+checksums rewritten for the placeholder that stands in for the library. Files from the
+archive carry the modification time of one second after 1970, which Julia accepts for
+any source file (the Nix store has it too); the real times cannot survive the trip.
+The archive also holds the artifacts the packages name: the files of data artifacts
+(fonts, images), and an empty directory for a JLL package's artifact, whose libraries
+are either part of the runtime or absent. A package whose `__init__` fails for a
+missing library is reported and stays loaded (one hunk of the patch); calling into
+the library then raises an error that names the function.
+
+Bonito, WGLMakie and BonitoBook together are about 330 package images: half an hour to
+build the first time, 800 MB of module, and `using WGLMakie` takes 5 s in the module.
 
 ## Versions and hosts
 

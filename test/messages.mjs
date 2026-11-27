@@ -2,7 +2,8 @@
 //   node messages.mjs <messages.wasm> <message> ...
 // Starts the program, which then runs until it is told to stop, sends it the messages
 // (the first one before the program listens, the others while it waits), and prints
-// what the program returned and what it posted, separated by tabs.
+// what the program returned and what it posted, separated by tabs. A posted object URL
+// is printed as the text published under it.
 import { readFileSync } from 'node:fs';
 import { instantiate } from '../js/whisk.mjs';
 
@@ -23,4 +24,6 @@ for (const message of later) {
   julia.post(encoder.encode(message));
 }
 julia.post(encoder.encode('stop'));
-console.log([Number(await served), ...posted].join('\t'));
+const count = Number(await served);
+const texts = await Promise.all(posted.map(async (text) => (text.startsWith('blob:') ? (await fetch(text)).text() : text)));
+console.log([count, ...texts].join('\t'));

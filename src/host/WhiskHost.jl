@@ -17,6 +17,9 @@
 #     julia.async.serve();                          // not awaited: it runs until the page closes
 #     julia.post(bytes);
 #
+# What the page is to load itself (a script, a style sheet, an image) is not sent as a
+# message: `object_url(bytes, mime)` publishes the bytes and returns their URL.
+#
 # The same code runs in ordinary Julia, where the "host" is whoever calls `deliver` and
 # reads `posted()`. That is what a warm-up run and tests use.
 
@@ -28,6 +31,8 @@ const INBOX = Channel{Vector{UInt8}}(Inf)
 const OUTBOX = Channel{Vector{UInt8}}(Inf)
 "The task that moves messages from the runtime's queue into `INBOX`, once started."
 const LISTENER = Ref{Task}()
+"In ordinary Julia: what the program published with `object_url`, as `(bytes, mime)`."
+const PUBLISHED = Tuple{Vector{UInt8},String}[]
 
 "Whether this is a Whisk module: the one Julia runtime without a JIT."
 in_module() = ccall(:jl_get_JIT, Ref{String}, ()) == "none"
@@ -89,6 +94,33 @@ function post(message::Union{Vector{UInt8},String})
     end
     return nothing
 end
+
+"""
+    object_url(bytes, mime) -> String
+
+Publish `bytes` with the media type `mime` (`"text/javascript"`, `"font/ttf"`, ...) and
+return the URL under which the page that hosts the module can load them: as a script,
+a style sheet, an image, or with `fetch`. It is an object URL of the browser, valid
+for as long as the module lives.
+
+In ordinary Julia nothing is published: the URL is a made-up one, and `published()`
+has the bytes.
+"""
+function object_url(bytes::Vector{UInt8}, mime::String)
+    if !in_module()
+        push!(PUBLISHED, (bytes, mime))
+        return "whisk-object:$(length(PUBLISHED))"
+    end
+    url = Vector{UInt8}(undef, 2048)
+    length = GC.@preserve bytes mime url ccall(:whisk_object_url, Csize_t,
+        (Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t),
+        pointer(bytes), sizeof(bytes), pointer(mime), sizeof(mime), pointer(url), sizeof(url))
+    length <= sizeof(url) || error("the host published the bytes under a URL of $length bytes, which is more than WhiskHost reads")
+    return String(resize!(url, length))
+end
+
+"In ordinary Julia: what the program published with `object_url`, as `(bytes, mime)` in order."
+published() = PUBLISHED
 
 "In ordinary Julia: act as the host and send `message` to the program."
 deliver(message::Union{Vector{UInt8},String}) = (put!(INBOX, Vector{UInt8}(message)); nothing)

@@ -1,8 +1,9 @@
 // whisk_uv_fs.c — libuv's file operations for wasm (natively src/unix/fs.c).
 //
 // Every operation is the POSIX call of the wasm libc, which reaches the host through
-// WASI. Only the synchronous form exists (cb == NULL): that is the form Julia uses, and
-// with one thread there is no pool to run the asynchronous one on.
+// WASI, and runs inside its uv_fs_* call: with one thread there is no pool to run it on.
+// A request with a callback (FileWatching polls files that way) differs only in how the
+// result is delivered: by the loop, on its next turn.
 //
 // The numbers differ on both sides of each call: Base passes the host's `open` flags
 // and expects the host's error codes (gen/host_constants.h), while the libc has its own.
@@ -70,25 +71,52 @@ size_t uv_req_size(uv_req_type type)
 void *uv_req_get_data(const uv_req_t *req) { return req->data; }
 void uv_req_set_data(uv_req_t *req, void *data) { req->data = data; }
 
-// Start a request. An asynchronous one is refused before anything happens.
-#define FS_BEGIN(req, loop_, path_, cb)                                                    \
-    do {                                                                                   \
-        (req)->type = UV_FS;                                                               \
-        (req)->loop = (loop_);                                                             \
-        (req)->result = 0;                                                                 \
-        (req)->ptr = NULL;                                                                 \
-        (req)->path = (path_);                                                             \
-        (req)->directory = NULL;                                                           \
-        (req)->owned = NULL;                                                               \
-        if ((cb) != NULL)                                                                  \
-            return (int)((req)->result = UV_ENOSYS);                                       \
-    } while (0)
+static void fs_begin(uv_fs_t *req, uv_loop_t *loop, const char *path, uv_fs_cb cb)
+{
+    req->type = UV_FS;
+    req->loop = loop;
+    req->result = 0;
+    req->ptr = NULL;
+    // the callback runs after the call returned: it gets a path of its own, as in libuv
+    req->owned_path = cb != NULL && path != NULL ? strdup(path) : NULL;
+    req->path = req->owned_path != NULL ? req->owned_path : path;
+    req->directory = NULL;
+    req->owned = NULL;
+    req->cb = cb;
+    req->next_finished = NULL;
+}
+
+// Finish a request with `result`, a count or a libuv error. A request with a callback
+// is handed to the loop, in the order the requests were made.
+static int fs_finish(uv_fs_t *req, ssize_t result)
+{
+    req->result = result;
+    if (req->cb == NULL)
+        return (int)result;
+    uv_fs_t **link = &req->loop->finished_fs;
+    while (*link != NULL)
+        link = &(*link)->next_finished;
+    *link = req;
+    return 0;
+}
 
 // Finish a request with the result of a POSIX call (-1 and errno on failure).
 static int fs_end(uv_fs_t *req, ssize_t result)
 {
-    req->result = result < 0 ? uv_translate_sys_error(errno) : result;
-    return (int)req->result;
+    return fs_finish(req, result < 0 ? uv_translate_sys_error(errno) : result);
+}
+
+int whisk_uv_fs_pending(const uv_loop_t *loop) { return loop->finished_fs != NULL; }
+
+void whisk_uv_fs_run(uv_loop_t *loop)
+{
+    uv_fs_t *req = loop->finished_fs;
+    loop->finished_fs = NULL;
+    while (req != NULL) {
+        uv_fs_t *next = req->next_finished;
+        req->cb(req);                    // usually cleans up and frees the request
+        req = next;
+    }
 }
 
 void uv_fs_req_cleanup(uv_fs_t *req)
@@ -96,8 +124,9 @@ void uv_fs_req_cleanup(uv_fs_t *req)
     if (req->directory != NULL)
         closedir((DIR*)req->directory);
     free(req->owned);
+    free(req->owned_path);
     req->directory = NULL;
-    req->owned = NULL;
+    req->owned = req->owned_path = NULL;
 }
 ssize_t uv_fs_get_result(const uv_fs_t *req) { return req->result; }
 void *uv_fs_get_ptr(const uv_fs_t *req) { return req->ptr; }
@@ -123,13 +152,13 @@ static int libc_open_flags(int host)
 
 int uv_fs_open(uv_loop_t *loop, uv_fs_t *req, const char *path, int flags, int mode, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     return fs_end(req, open(path, libc_open_flags(flags), mode));
 }
 
 int uv_fs_close(uv_loop_t *loop, uv_fs_t *req, uv_file file, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, NULL, cb);
+    fs_begin(req, loop, NULL, cb);
     return fs_end(req, close(file));
 }
 
@@ -137,7 +166,7 @@ int uv_fs_close(uv_loop_t *loop, uv_fs_t *req, uv_file file, uv_fs_cb cb)
 int uv_fs_read(uv_loop_t *loop, uv_fs_t *req, uv_file file, const uv_buf_t bufs[],
                unsigned int nbufs, int64_t offset, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, NULL, cb);
+    fs_begin(req, loop, NULL, cb);
     ssize_t total = 0;
     for (unsigned int i = 0; i < nbufs; i++) {
         ssize_t n = offset < 0 ? read(file, bufs[i].base, bufs[i].len)
@@ -154,7 +183,7 @@ int uv_fs_read(uv_loop_t *loop, uv_fs_t *req, uv_file file, const uv_buf_t bufs[
 int uv_fs_write(uv_loop_t *loop, uv_fs_t *req, uv_file file, const uv_buf_t bufs[],
                 unsigned int nbufs, int64_t offset, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, NULL, cb);
+    fs_begin(req, loop, NULL, cb);
     ssize_t total = 0;
     for (unsigned int i = 0; i < nbufs; i++) {
         // stdout and stderr may have been redirected (dup2 in whisk_uv_pipe.c)
@@ -176,7 +205,7 @@ int uv_fs_write(uv_loop_t *loop, uv_fs_t *req, uv_file file, const uv_buf_t bufs
 int uv_fs_sendfile(uv_loop_t *loop, uv_fs_t *req, uv_file out_fd, uv_file in_fd,
                    int64_t in_offset, size_t length, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, NULL, cb);
+    fs_begin(req, loop, NULL, cb);
     char buffer[65536];
     ssize_t total = 0;
     while ((size_t)total < length) {
@@ -199,7 +228,7 @@ int uv_fs_sendfile(uv_loop_t *loop, uv_fs_t *req, uv_file out_fd, uv_file in_fd,
 
 int uv_fs_ftruncate(uv_loop_t *loop, uv_fs_t *req, uv_file file, int64_t offset, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, NULL, cb);
+    fs_begin(req, loop, NULL, cb);
     return fs_end(req, ftruncate(file, offset));
 }
 
@@ -227,34 +256,34 @@ static int stat_end(uv_fs_t *req, int rc, const struct stat *st)
 
 int uv_fs_stat(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     struct stat st;
     return stat_end(req, stat(path, &st), &st);
 }
 
 int uv_fs_lstat(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     struct stat st;
     return stat_end(req, lstat(path, &st), &st);
 }
 
 int uv_fs_fstat(uv_loop_t *loop, uv_fs_t *req, uv_file file, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, NULL, cb);
+    fs_begin(req, loop, NULL, cb);
     struct stat st;
     return stat_end(req, fstat(file, &st), &st);
 }
 
 int uv_fs_statfs(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     struct statvfs vfs;
     if (statvfs(path, &vfs) != 0)
         return fs_end(req, -1);
     uv_statfs_t *out = (uv_statfs_t*)calloc(1, sizeof(uv_statfs_t));
     if (out == NULL)
-        return (int)(req->result = UV_ENOMEM);
+        return fs_finish(req, UV_ENOMEM);
     out->f_bsize = vfs.f_bsize;
     out->f_blocks = vfs.f_blocks;
     out->f_bfree = vfs.f_bfree;
@@ -267,28 +296,28 @@ int uv_fs_statfs(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 
 int uv_fs_access(uv_loop_t *loop, uv_fs_t *req, const char *path, int mode, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     return fs_end(req, access(path, mode));
 }
 
 // WASI has neither permissions nor owners
 int uv_fs_chmod(uv_loop_t *loop, uv_fs_t *req, const char *path, int mode, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     (void)mode;
-    return (int)(req->result = UV_ENOSYS);
+    return fs_finish(req, UV_ENOSYS);
 }
 
 int uv_fs_chown(uv_loop_t *loop, uv_fs_t *req, const char *path, unsigned uid, unsigned gid, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     (void)uid; (void)gid;
-    return (int)(req->result = UV_ENOSYS);
+    return fs_finish(req, UV_ENOSYS);
 }
 
 int uv_fs_futime(uv_loop_t *loop, uv_fs_t *req, uv_file file, double atime, double mtime, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, NULL, cb);
+    fs_begin(req, loop, NULL, cb);
     struct timespec times[2];
     times[0].tv_sec = (time_t)atime;
     times[0].tv_nsec = (long)((atime - (double)times[0].tv_sec) * 1e9);
@@ -300,48 +329,48 @@ int uv_fs_futime(uv_loop_t *loop, uv_fs_t *req, uv_file file, double atime, doub
 // --- names --------------------------------------------------------------------------------
 int uv_fs_unlink(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     return fs_end(req, unlink(path));
 }
 
 int uv_fs_mkdir(uv_loop_t *loop, uv_fs_t *req, const char *path, int mode, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     return fs_end(req, mkdir(path, (mode_t)mode));
 }
 
 int uv_fs_rmdir(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     return fs_end(req, rmdir(path));
 }
 
 int uv_fs_rename(uv_loop_t *loop, uv_fs_t *req, const char *path, const char *new_path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     return fs_end(req, rename(path, new_path));
 }
 
 int uv_fs_link(uv_loop_t *loop, uv_fs_t *req, const char *path, const char *new_path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     return fs_end(req, link(path, new_path));
 }
 
 int uv_fs_symlink(uv_loop_t *loop, uv_fs_t *req, const char *path, const char *new_path,
                   int flags, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     (void)flags;                         // they select the kind of link on Windows
     return fs_end(req, symlink(path, new_path));
 }
 
 int uv_fs_readlink(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     char *target = (char*)malloc(PATH_MAX + 1);
     if (target == NULL)
-        return (int)(req->result = UV_ENOMEM);
+        return fs_finish(req, UV_ENOMEM);
     ssize_t length = readlink(path, target, PATH_MAX);
     if (length < 0) {
         free(target);
@@ -354,7 +383,7 @@ int uv_fs_readlink(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 
 int uv_fs_realpath(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     char *resolved = realpath(path, NULL);
     if (resolved == NULL)
         return fs_end(req, -1);
@@ -365,14 +394,14 @@ int uv_fs_realpath(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
 // The template ends in "XXXXXX", which is replaced until the name is free.
 int uv_fs_mkdtemp(uv_loop_t *loop, uv_fs_t *req, const char *tpl, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, NULL, cb);
+    fs_begin(req, loop, NULL, cb);
     static const char alphabet[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     size_t length = strlen(tpl);
     if (length < 6 || strcmp(tpl + length - 6, "XXXXXX") != 0)
-        return (int)(req->result = UV_EINVAL);
+        return fs_finish(req, UV_EINVAL);
     char *path = strdup(tpl);
     if (path == NULL)
-        return (int)(req->result = UV_ENOMEM);
+        return fs_finish(req, UV_ENOMEM);
     req->path = req->owned = path;
     for (int attempt = 0; attempt < 100; attempt++) {
         unsigned char random[6];
@@ -395,7 +424,7 @@ int uv_fs_mkdtemp(uv_loop_t *loop, uv_fs_t *req, const char *tpl, uv_fs_cb cb)
 // read while iterating instead.
 int uv_fs_scandir(uv_loop_t *loop, uv_fs_t *req, const char *path, int flags, uv_fs_cb cb)
 {
-    FS_BEGIN(req, loop, path, cb);
+    fs_begin(req, loop, path, cb);
     (void)flags;
     DIR *directory = opendir(path);
     if (directory == NULL)

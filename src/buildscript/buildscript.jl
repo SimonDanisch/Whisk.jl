@@ -10,8 +10,9 @@
 #     precompiled against it.
 # Arguments are juliac's (the user's source file, the output kind, and whether to
 # compile `Base.@ccallable` entry points), followed by the file of recorded dispatch
-# signatures (empty for a program without warm-up) and the list of symbols the wasm
-# runtime links.
+# signatures (empty for a program without warm-up), the list of symbols the wasm
+# runtime links, and the file to list the program's source files in (the files it
+# `include`s, for the caller to know when the image is out of date).
 #
 # Whisk's two files are loaded first, while the process is still an ordinary Julia:
 # juliac's script ends by cutting Base down to what a trimmed image supports.
@@ -19,11 +20,17 @@
 # A process started to produce compiler output has not located its own installation
 # yet (juliac's script does that first thing), so the path of juliac's script comes
 # from the parent process. juliac's script clears `ARGS` when it is done.
-const WHISK_ARGUMENTS = (roots = ARGS[4], runtime_symbols = ARGS[5])
+const WHISK_ARGUMENTS = (roots = ARGS[4], runtime_symbols = ARGS[5], sources = ARGS[6])
 include(joinpath(@__DIR__, "roots.jl"))
 include(joinpath(@__DIR__, "platform.jl"))
 include(joinpath(@__DIR__, "bitcode.jl"))
-include(ENV["WHISK_JULIAC_BUILDSCRIPT"])
+let sources = String[]
+    record = (_, path) -> (push!(sources, path); nothing)
+    push!(Base.include_callbacks, record)
+    include(ENV["WHISK_JULIAC_BUILDSCRIPT"])
+    filter!(callback -> callback !== record, Base.include_callbacks)
+    write(WHISK_ARGUMENTS.sources, join(unique!(sources), '\n'))
+end
 if !isempty(WHISK_ARGUMENTS.roots)
     # a trimmed image keeps what is reachable from its entry points; any other image
     # compiles what it is told to

@@ -59,6 +59,16 @@ function virtual_path(path::AbstractString, build_depot::AbstractString)
 end
 
 """
+The host path of an entry of `files` ([`bundle_files`](@ref)), and its place in the
+module's file system relative to the root: the one it names (`host => "/in/module"`),
+or the one the host path maps to ([`virtual_path`](@ref)).
+"""
+host_path(path::AbstractString) = path
+host_path(entry::Pair) = first(entry)
+module_path(path::AbstractString, build_depot::AbstractString) = virtual_path(path, build_depot)
+module_path(entry::Pair, ::AbstractString) = lstrip(last(entry), '/')
+
+"""
 The cache file `cachefile` of a package image as the module's file system holds it.
 
 A cache file ends with two checksums: of the package image's library, and of the cache
@@ -133,8 +143,10 @@ system, at the paths it looks for them:
   before it uses one: the cache file, a placeholder for its library, and the source
   files the package was compiled from; and the package's artifacts
   ([`stage_artifacts`](@ref));
-* `files`: further files and directories of the host, each at the place it has in
-  the module ([`virtual_path`](@ref)): caches and data a package keeps in the depot.
+* `files`: further files and directories of the host. A path goes where the module
+  would look for that host path ([`virtual_path`](@ref)): caches and data a package
+  keeps in the depot. A pair `host => "/path/in/module"` goes where it says: the
+  program's own data and sources.
 
 `build_depot` is the depot the package images were precompiled into
 ([`precompile_packages`](@ref)).
@@ -143,7 +155,7 @@ The host unpacks it into the module's file system before starting Julia:
 `files.unpack(bytes)` with a `FileSystem` of `js/whisk.mjs`.
 """
 function bundle_files(output::AbstractString; project::Union{Nothing,AbstractString} = Base.active_project(),
-                      images::Vector{PackageImage} = PackageImage[], files::AbstractVector{<:AbstractString} = String[],
+                      images::Vector{PackageImage} = PackageImage[], files::AbstractVector = String[],
                       build_depot::AbstractString = "")
     version = "v$(VERSION.major).$(VERSION.minor)"
     mktempdir() do root
@@ -159,9 +171,10 @@ function bundle_files(output::AbstractString; project::Union{Nothing,AbstractStr
             manifest = Base.project_file_manifest_path(project)
             manifest === nothing || cp(manifest, joinpath(environment, "Manifest.toml"))
         end
-        for path in files
-            target = joinpath(root, virtual_path(path, build_depot))
-            isdir(path) ? copy_tree(Returns(false), path, target) : (mkpath(dirname(target)); cp(path, target; force = true))
+        for entry in files
+            source = host_path(entry)
+            target = joinpath(root, module_path(entry, build_depot))
+            isdir(source) ? copy_tree(Returns(false), source, target) : (mkpath(dirname(target)); cp(source, target; force = true))
         end
         for image in images
             cache = joinpath(root, virtual_path(image.cachefile, build_depot))

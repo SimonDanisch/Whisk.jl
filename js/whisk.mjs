@@ -53,15 +53,39 @@ class FileError extends Error {
  *   const julia = await instantiate(wasm, { files });
  *   files.readFile('/data/output.csv');
  */
+const ARCHIVE_TIME = 1000000000n;
+
 export class FileSystem {
   constructor() {
     this.inodes = 0;
+    this.clock = 0n;
     this.root = this.node({ entries: new Map() });
   }
 
-  /** A new node: `{ entries }` for a directory, `{ data, size }` for a file. */
+  /**
+   * The time of a change, in nanoseconds since 1970. No two changes have the same
+   * time, so a program that compares the times of a file (Julia's FileWatching through
+   * the module's libuv) sees every change.
+   */
+  stamp() {
+    const now = BigInt(Date.now()) * 1000000n;
+    this.clock = now > this.clock ? now : this.clock + 1n;
+    return this.clock;
+  }
+
+  /**
+   * A new node: `{ entries }` for a directory, `{ data, size }` for a file. `modified`
+   * is the time of its content and can be set by the program; `changed` is the time
+   * of the last change of any kind.
+   */
   node(content) {
-    return { inode: ++this.inodes, modified: Date.now(), ...content };
+    const time = this.stamp();
+    return { inode: ++this.inodes, modified: time, changed: time, ...content };
+  }
+
+  /** Record that the content of `node` changed. */
+  touch(node) {
+    node.modified = node.changed = this.stamp();
   }
 
   /**
@@ -101,19 +125,29 @@ export class FileSystem {
     let current = this.root;
     for (const name of path.split('/')) {
       if (name === '' || name === '.') continue;
-      if (!current.entries.has(name)) current.entries.set(name, this.node({ entries: new Map() }));
+      if (!current.entries.has(name)) {
+        current.entries.set(name, this.node({ entries: new Map() }));
+        this.touch(current);
+      }
       current = current.entries.get(name);
       if (!current.entries) throw new FileError(ERRNO.NOTDIR, path);
     }
     return current;
   }
 
-  /** Write a file (a string is stored as UTF-8), creating its directories. */
+  /**
+   * Write a file (a string is stored as UTF-8), creating its directories. Returns the
+   * file's node.
+   */
   writeFile(path, content) {
     const data = typeof content === 'string' ? new TextEncoder().encode(content) : content;
     const names = path.split('/');
     const name = names.pop();
-    this.mkdir(names.join('/')).entries.set(name, this.node({ data, size: data.length }));
+    const directory = this.mkdir(names.join('/'));
+    const node = this.node({ data, size: data.length });
+    directory.entries.set(name, node);
+    this.touch(directory);
+    return node;
   }
 
   /** The bytes of the file at `path`. */
@@ -132,6 +166,11 @@ export class FileSystem {
   /**
    * Unpack a tar archive (uncompressed; ustar with pax or GNU long names) into the
    * directory `prefix`. Entries other than files and directories are skipped.
+   *
+   * The files get the modification time of one second after 1970, whatever the archive
+   * says. Julia's cache files record the modification time of the sources they were
+   * compiled from, which an archive made on another machine cannot reproduce; that
+   * one time Julia accepts for any source file (it is what the Nix store gives its files).
    */
   unpack(archive, prefix = '/') {
     const text = new TextDecoder();
@@ -158,7 +197,7 @@ export class FileSystem {
       } else if (type === '5') {
         this.mkdir(`${prefix}/${name}`);
       } else if (type === '0') {
-        this.writeFile(`${prefix}/${name}`, content.slice());
+        this.writeFile(`${prefix}/${name}`, content.slice()).modified = ARCHIVE_TIME;
       }
       offset += 512 + Math.ceil(size / 512) * 512;
     }
@@ -227,6 +266,7 @@ function wasiImports(getMemory, output, files, environment) {
       node.data.fill(0, size, node.size);
     }
     node.size = size;
+    files.touch(node);
   };
   const writeAt = (node, position, sources) => {
     if (node.entries) throw new FileError(ERRNO.ISDIR);
@@ -237,23 +277,29 @@ function wasiImports(getMemory, output, files, environment) {
       node.data.set(source, position + written);
       written += source.length;
     }
-    node.modified = Date.now();
+    files.touch(node);
     return written;
   };
   const writeStatus = (pointer, node) => {
     const v = view();
     const at = Number(pointer);
-    const time = BigInt(node.modified) * 1000000n;
     bytes(pointer, 64).fill(0);
     v.setBigUint64(at + 8, BigInt(node.inode), true);
     v.setUint8(at + 16, fileType(node));
     v.setBigUint64(at + 24, 1n, true);                                // links
     v.setBigUint64(at + 32, BigInt(node.entries ? 0 : node.size), true);
-    v.setBigUint64(at + 40, time, true);                              // accessed
-    v.setBigUint64(at + 48, time, true);                              // modified
-    v.setBigUint64(at + 56, time, true);                              // changed
+    v.setBigUint64(at + 40, node.modified, true);                     // accessed
+    v.setBigUint64(at + 48, node.modified, true);
+    v.setBigUint64(at + 56, node.changed, true);
   };
   const setSize = (pointer, value) => view().setBigUint64(Number(pointer), BigInt(value), true);
+  // flags: 4 = set the modification time to `modified` (nanoseconds), 8 = to now
+  const setTimes = (node, modified, flags) => {
+    const now = files.stamp();
+    if (flags & 4) node.modified = modified;
+    else if (flags & 8) node.modified = now;
+    node.changed = now;
+  };
 
   const calls = {
     args_sizes_get(argc, argvBufSize) {
@@ -370,10 +416,7 @@ function wasiImports(getMemory, output, files, environment) {
       resize(node, Number(size));
     },
     fd_filestat_set_times(fd, _accessed, modified, flags) {
-      // flags: 4 = set the modification time to `modified`, 8 = to now
-      const { node } = descriptor(fd);
-      if (flags & 4) node.modified = Number(modified / 1000000n);
-      else if (flags & 8) node.modified = Date.now();
+      setTimes(descriptor(fd).node, modified, flags);
     },
     fd_readdir(fd, buffer, length, cookie, result) {
       // entries: 24 bytes (next cookie, inode, name length, type), then the name; the
@@ -410,6 +453,7 @@ function wasiImports(getMemory, output, files, environment) {
         const parent = files.parent(name, from);
         node = files.node({ data: new Uint8Array(0), size: 0 });
         parent.directory.entries.set(parent.name, node);
+        files.touch(parent.directory);
       } else if (openFlags & 4) {
         throw new FileError(ERRNO.EXIST, name);
       }
@@ -428,14 +472,14 @@ function wasiImports(getMemory, output, files, environment) {
       const name = string(path, pathLength);
       const node = files.lookup(name, directory(fd));
       if (node === undefined) throw new FileError(ERRNO.NOENT, name);
-      if (flags & 4) node.modified = Number(modified / 1000000n);
-      else if (flags & 8) node.modified = Date.now();
+      setTimes(node, modified, flags);
     },
     path_create_directory(fd, path, pathLength) {
       const name = string(path, pathLength);
       const parent = files.parent(name, directory(fd));
       if (parent.directory.entries.has(parent.name)) throw new FileError(ERRNO.EXIST, name);
       parent.directory.entries.set(parent.name, files.node({ entries: new Map() }));
+      files.touch(parent.directory);
     },
     path_remove_directory(fd, path, pathLength) {
       const name = string(path, pathLength);
@@ -445,6 +489,7 @@ function wasiImports(getMemory, output, files, environment) {
       if (!node.entries) throw new FileError(ERRNO.NOTDIR, name);
       if (node.entries.size > 0) throw new FileError(ERRNO.NOTEMPTY, name);
       parent.directory.entries.delete(parent.name);
+      files.touch(parent.directory);
     },
     path_unlink_file(fd, path, pathLength) {
       const name = string(path, pathLength);
@@ -453,6 +498,7 @@ function wasiImports(getMemory, output, files, environment) {
       if (node === undefined) throw new FileError(ERRNO.NOENT, name);
       if (node.entries) throw new FileError(ERRNO.ISDIR, name);
       parent.directory.entries.delete(parent.name);
+      files.touch(parent.directory);
     },
     path_rename(fd, path, pathLength, newFd, newPath, newPathLength) {
       const name = string(path, pathLength);
@@ -464,6 +510,9 @@ function wasiImports(getMemory, output, files, environment) {
       if (replaced?.entries && replaced.entries.size > 0) throw new FileError(ERRNO.NOTEMPTY, name);
       source.directory.entries.delete(source.name);
       target.directory.entries.set(target.name, node);
+      files.touch(source.directory);
+      files.touch(target.directory);
+      node.changed = files.stamp();
     },
     // there are no links in this file system
     path_readlink() {
@@ -581,23 +630,58 @@ function hostImports(host) {
     return BigInt(index);
   }
 
+  // The interpreter makes a C function out of a Julia function (`@cfunction`): of the
+  // type `signature`, calling the runtime's `invoke` for the callback `record`. Returns
+  // its index in the function table.
+  function callback(signature, length, record, invoke, getStackPointer, setStackPointer) {
+    const { memory, __indirect_function_table: table } = host.exports;
+    if (!table)
+      throw new Error('this module was not built to make C functions from interpreted code (its function table is not exported)');
+    const letters = decoder.decode(new Uint8Array(memory.buffer, Number(signature), Number(length)));
+    const module = new WebAssembly.Module(
+      callbackModule(letters, record, Number(invoke), Number(getStackPointer), Number(setStackPointer)));
+    const instance = new WebAssembly.Instance(module, { env: { memory, table } });
+    const index = table.grow(1);
+    table.set(index, instance.exports.call);
+    return BigInt(index);
+  }
+
   // Julia posts a message to the host (WhiskHost.post): the bytes are copied out of the
   // module's memory, which Julia may reuse as soon as this returns.
   function post(pointer, length) {
     host.onmessage(new Uint8Array(host.exports.memory.buffer, Number(pointer), Number(length)).slice());
   }
 
+  // Julia publishes bytes of the media type `type` for the page to load
+  // (WhiskHost.object_url): as an object URL, which every page and worker of this
+  // origin can load for as long as this one lives. The URL is written to `result`, its
+  // length returned; a URL longer than `capacity` is not written.
+  const encoder = new TextEncoder();
+  function url(data, length, type, typeLength, result, capacity) {
+    const { memory } = host.exports;
+    const content = new Uint8Array(memory.buffer, Number(data), Number(length)).slice();
+    const mediaType = decoder.decode(new Uint8Array(memory.buffer, Number(type), Number(typeLength)));
+    const address = encoder.encode(URL.createObjectURL(new Blob([content], { type: mediaType })));
+    if (address.length <= Number(capacity)) new Uint8Array(memory.buffer, Number(result), address.length).set(address);
+    return BigInt(address.length);
+  }
+
   if (!CAN_SUSPEND) {
     return {
       wait,
       trampoline,
+      callback,
       post,
+      url,
       switch() {
         throw new Error('Julia switched to another task, which needs JavaScript Promise Integration (WebAssembly.Suspending); this engine does not have it');
       },
     };
   }
-  return { wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo), trampoline, post };
+  return {
+    wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo),
+    trampoline, callback, post, url,
+  };
 }
 
 // --- call trampolines ---------------------------------------------------------------
@@ -613,6 +697,19 @@ const VALUE_TYPE = { i: 0x7f, j: 0x7e, f: 0x7d, d: 0x7c };
 // opcode and alignment (log2 of the size) of the load and the store of each value type
 const LOAD = { i: [0x28, 2], j: [0x29, 3], f: [0x2a, 2], d: [0x2b, 3] };
 const STORE = { i: [0x36, 2], j: [0x37, 3], f: [0x38, 2], d: [0x39, 3] };
+
+// a signed number as the operand of a `const` instruction
+function sleb(value) {
+  let rest = BigInt(value);
+  const bytes = [];
+  for (;;) {
+    const byte = Number(rest & 0x7fn);
+    rest >>= 7n;
+    const last = (rest === 0n && (byte & 0x40) === 0) || (rest === -1n && (byte & 0x40) !== 0);
+    bytes.push(last ? byte : byte | 0x80);
+    if (last) return bytes;
+  }
+}
 
 function leb(value) {
   const bytes = [];
@@ -650,6 +747,50 @@ function trampolineModule(signature) {
       [...text('env'), ...text('table'), 0x01, 0x70, 0x00, 0x00],   // a function table of any size
     ])),
     ...section(3, vector([[0x01]])),
+    ...section(7, vector([[...text('call'), 0x00, 0x00]])),
+    ...section(10, vector([[...leb(body.length), ...body]])),
+  ]);
+}
+
+// The other direction, `@cfunction` in interpreted code: a C function that calls a Julia
+// function. It has the wasm type `signature` (the type C calls it with), stores its
+// arguments in 8-byte slots on the C stack, puts `record` (the runtime's description of
+// the callback) into the slot before them, and calls the runtime's `invoke` with the
+// address of the first argument; that slot then holds the result. `invoke` and the two
+// functions that read and write the C stack pointer are given as table indices.
+function callbackModule(signature, record, invoke, getStackPointer, setStackPointer) {
+  const [result, ...params] = signature;
+  const results = result === 'v' ? [] : [[VALUE_TYPE[result]]];
+  const i64 = [0x7e];
+  const types = [
+    [0x60, ...vector(params.map((p) => [VALUE_TYPE[p]])), ...vector(results)],   // 0: the function
+    [0x60, ...vector([i64]), ...vector([])],                                      // 1: invoke
+    [0x60, ...vector([]), ...vector([i64])],                                      // 2: read the stack pointer
+    [0x60, ...vector([i64]), ...vector([])],                                      // 3: write it
+  ];
+  const callIndirect = (index, type) => [0x41, ...sleb(index), 0x11, type, 0x00];
+  const callerStack = params.length, frame = params.length + 1;                   // locals
+  // the record, then one slot per argument, at least one for the result; 16-byte aligned
+  const size = 16 * Math.ceil((1 + Math.max(params.length, 1)) / 2);
+  const body = [
+    0x01, 0x02, 0x7e,                                                             // two i64 locals
+    ...callIndirect(getStackPointer, 2), 0x22, ...leb(callerStack),               // local.tee
+    0x42, ...sleb(size), 0x7d, 0x22, ...leb(frame),                               // i64.sub, local.tee
+    ...callIndirect(setStackPointer, 3),
+    0x20, ...leb(frame), 0x42, ...sleb(record), ...STORE.j, 0x00,
+  ];
+  params.forEach((p, k) => body.push(0x20, ...leb(frame), 0x20, ...leb(k), ...STORE[p], ...leb(8 + 8 * k)));
+  body.push(0x20, ...leb(frame), 0x42, 8, 0x7c, ...callIndirect(invoke, 1));      // invoke(frame + 8)
+  if (result !== 'v') body.push(0x20, ...leb(frame), ...LOAD[result], 8);
+  body.push(0x20, ...leb(callerStack), ...callIndirect(setStackPointer, 3), 0x0b);
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...section(1, vector(types)),
+    ...section(2, vector([
+      [...text('env'), ...text('memory'), 0x02, 0x04, 0x00],
+      [...text('env'), ...text('table'), 0x01, 0x70, 0x00, 0x00],
+    ])),
+    ...section(3, vector([[0x00]])),
     ...section(7, vector([[...text('call'), 0x00, 0x00]])),
     ...section(10, vector([[...leb(body.length), ...body]])),
   ]);

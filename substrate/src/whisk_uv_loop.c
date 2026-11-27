@@ -3,7 +3,8 @@
 // The structure follows libuv's (src/unix/core.c, src/timer.c, src/unix/async.c) so
 // that Julia sees the behaviour it was written against: a handle is "active" while it
 // can produce events, the loop is "alive" while a referenced handle is active, and one
-// turn of uv_run runs due timers, waits for events, and delivers close callbacks.
+// turn of uv_run runs due timers, looks at watched files, delivers finished requests,
+// waits for events, and delivers close callbacks.
 //
 // What differs is the waiting. libuv blocks in the kernel (epoll). A wasm module cannot
 // block: it hands control to the host (whisk_host_wait), which resumes it when a timer
@@ -31,6 +32,7 @@ FITS(uv_poll_t, UV_POLL); FITS(uv_req_t, UV_REQ); FITS(uv_fs_t, UV_FS);
 FITS(uv_work_t, UV_WORK); FITS(uv_write_t, UV_WRITE); FITS(uv_connect_t, UV_CONNECT);
 FITS(uv_shutdown_t, UV_SHUTDOWN); FITS(uv_udp_send_t, UV_UDP_SEND);
 FITS(uv_getaddrinfo_t, UV_GETADDRINFO); FITS(uv_getnameinfo_t, UV_GETNAMEINFO);
+FITS(uv_fs_event_t, UV_FS_EVENT);
 
 // --- the loop ---------------------------------------------------------------------------
 static uv_loop_t default_loop;
@@ -51,7 +53,7 @@ uint64_t uv_now(const uv_loop_t *loop) { return loop->time; }
 int uv_loop_alive(const uv_loop_t *loop)
 {
     return loop->active_handles > 0 || loop->finished_work != NULL || loop->closing != NULL ||
-           loop->finished_writes != NULL || loop->finished_shutdowns != NULL;
+           loop->finished_writes != NULL || loop->finished_shutdowns != NULL || loop->finished_fs != NULL;
 }
 
 // --- handles ------------------------------------------------------------------------------
@@ -133,6 +135,8 @@ void uv_close(uv_handle_t *handle, uv_close_cb close_cb)
         uv_timer_stop((uv_timer_t*)handle);
     else if (handle->type == UV_NAMED_PIPE)
         whisk_uv_pipe_closing((uv_pipe_t*)handle);
+    else if (handle->type == UV_FS_EVENT)
+        uv_fs_event_stop((uv_fs_event_t*)handle);
     whisk_uv_handle_stop(handle);
     handle->flags |= HANDLE_CLOSING;
     handle->close_cb = close_cb;
@@ -162,6 +166,7 @@ static void run_closing_handles(uv_loop_t *loop)
 
 #define WHISK_UV_HANDLE_TYPES(XX)                                                           \
     XX(UV_ASYNC, "async", uv_async_t) XX(UV_NAMED_PIPE, "pipe", uv_pipe_t)                  \
+    XX(UV_FS_EVENT, "fs_event", uv_fs_event_t)                                              \
     XX(UV_POLL, "poll", uv_poll_t) XX(UV_PROCESS, "process", uv_process_t)                  \
     XX(UV_STREAM, "stream", uv_stream_t) XX(UV_TCP, "tcp", uv_tcp_t)                        \
     XX(UV_TIMER, "timer", uv_timer_t) XX(UV_TTY, "tty", uv_tty_t) XX(UV_UDP, "udp", uv_udp_t) \
@@ -336,16 +341,25 @@ static void run_finished_work(uv_loop_t *loop)
 int uv_cancel(uv_req_t *req) { (void)req; return UV_EBUSY; }
 
 // --- one turn of the loop ---------------------------------------------------------------
+// A callback that is due now, whatever the time.
+static int callbacks_pending(const uv_loop_t *loop)
+{
+    return loop->finished_work != NULL || whisk_uv_fs_pending(loop) || whisk_uv_streams_pending(loop);
+}
+
 // How long the loop may wait for events, in milliseconds: not at all while something is
-// ready, until the next timer otherwise, without limit (-1) if there is no timer.
+// ready; otherwise until the next timer or the next look at the watched files,
+// without limit (-1) if there is neither.
 static double wait_timeout(const uv_loop_t *loop)
 {
-    if (loop->stop_flag != 0 || loop->active_handles == 0 || loop->finished_work != NULL ||
-        loop->closing != NULL || loop->async_pending || whisk_uv_streams_pending(loop))
+    if (loop->stop_flag != 0 || loop->active_handles == 0 || loop->closing != NULL ||
+        loop->async_pending || callbacks_pending(loop))
         return 0;
+    double files = whisk_uv_fs_events_timeout(loop);
     if (loop->timers == NULL)
-        return -1;
-    return loop->timers->timeout > loop->time ? (double)(loop->timers->timeout - loop->time) : 0;
+        return files;
+    double timer = loop->timers->timeout > loop->time ? (double)(loop->timers->timeout - loop->time) : 0;
+    return files >= 0 && files < timer ? files : timer;
 }
 
 int uv_run(uv_loop_t *loop, uv_run_mode mode)
@@ -356,8 +370,10 @@ int uv_run(uv_loop_t *loop, uv_run_mode mode)
     while (alive && loop->stop_flag == 0) {
         uv_update_time(loop);
         run_timers(loop);
-        int can_wait = loop->finished_work == NULL && !whisk_uv_streams_pending(loop);
+        whisk_uv_fs_events_run(loop);
+        int can_wait = !callbacks_pending(loop);
         run_finished_work(loop);
+        whisk_uv_fs_run(loop);
         whisk_uv_streams_run(loop);
         double timeout = 0;
         if ((mode == UV_RUN_ONCE && can_wait) || mode == UV_RUN_DEFAULT)
@@ -367,9 +383,10 @@ int uv_run(uv_loop_t *loop, uv_run_mode mode)
         run_async(loop);
         run_closing_handles(loop);
         if (mode == UV_RUN_ONCE) {
-            // UV_RUN_ONCE promises progress: a timer the wait ran into fires now
+            // UV_RUN_ONCE promises progress: what the wait ran into happens now
             uv_update_time(loop);
             run_timers(loop);
+            whisk_uv_fs_events_run(loop);
         }
         alive = uv_loop_alive(loop);
         if (mode == UV_RUN_ONCE || mode == UV_RUN_NOWAIT)

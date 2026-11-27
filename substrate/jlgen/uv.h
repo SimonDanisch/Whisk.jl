@@ -152,6 +152,9 @@ struct uv_loop_s {
     uv_handle_t *closing;       // handles whose close callback is pending
     uv_timer_t *timers;         // started timers
     struct uv_work_s *finished_work;
+    struct uv_fs_s *finished_fs;            // file requests whose callback is due
+    struct uv_fs_event_s *fs_events;        // started file watchers
+    uint64_t fs_events_due;                 // when the loop looks at the watched paths next
     struct uv_write_s *finished_writes;     // stream requests whose callback is due
     struct uv_shutdown_s *finished_shutdowns;
     unsigned int active_handles; // active and referenced
@@ -257,8 +260,9 @@ struct uv_work_s {
 int uv_queue_work(uv_loop_t *loop, uv_work_t *req, uv_work_cb work_cb, uv_after_work_cb after_work_cb);
 
 // --- files ------------------------------------------------------------------------------
-// Requests are synchronous only (cb == NULL), which is the only form Julia uses. A file
-// system exists if the host provides one through WASI.
+// A file system exists if the host provides one through WASI. Every request runs inside
+// its call. Given a callback, the call returns 0 and the loop calls it with the result
+// on its next turn, as libuv does when its thread pool has finished the request.
 typedef struct { long tv_sec; long tv_nsec; } uv_timespec_t;
 typedef struct {
     uint64_t st_dev, st_mode, st_nlink, st_uid, st_gid, st_rdev, st_ino, st_size,
@@ -287,6 +291,9 @@ struct uv_fs_s {
     uv_stat_t statbuf;
     void *directory;        // scandir: the open directory
     char *owned;            // memory uv_fs_req_cleanup frees
+    char *owned_path;
+    uv_fs_cb cb;
+    uv_fs_t *next_finished;
 };
 void uv_fs_req_cleanup(uv_fs_t *req);
 ssize_t uv_fs_get_result(const uv_fs_t *req);
@@ -322,6 +329,22 @@ int uv_fs_symlink(uv_loop_t *loop, uv_fs_t *req, const char *path, const char *n
                   int flags, uv_fs_cb cb);
 int uv_fs_readlink(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb);
 int uv_fs_realpath(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb);
+
+// Changes of a file, or of the entries of a directory (whisk_uv_fs_event.c).
+typedef struct uv_fs_event_s uv_fs_event_t;
+enum uv_fs_event { UV_RENAME = 1, UV_CHANGE = 2 };
+typedef void (*uv_fs_event_cb)(uv_fs_event_t *handle, const char *filename, int events, int status);
+struct uv_fs_event_s {
+    WHISK_UV_HANDLE_FIELDS
+    uv_fs_event_cb cb;
+    char *path;
+    void *seen;                 // what the path looked like when the loop last looked
+    uv_fs_event_t *next_event;  // loop->fs_events
+};
+int uv_fs_event_init(uv_loop_t *loop, uv_fs_event_t *handle);
+int uv_fs_event_start(uv_fs_event_t *handle, uv_fs_event_cb cb, const char *path, unsigned int flags);
+int uv_fs_event_stop(uv_fs_event_t *handle);
+int uv_fs_event_getpath(uv_fs_event_t *handle, char *buffer, size_t *size);
 
 // --- streams ------------------------------------------------------------------------------
 // The one kind of stream a module has is the pipe inside the process: what one Julia

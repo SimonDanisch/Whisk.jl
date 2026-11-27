@@ -12,6 +12,10 @@
 //                   the queue (whisk_message_take).
 //   Julia -> host   whisk_message_post hands the bytes to the host import `whisk.post`.
 //
+// Bytes that the page is to load itself (a script, a style sheet, a font, an image) do
+// not travel as a message: whisk_object_url gives them to the host and gets the URL
+// under which the host publishes them.
+//
 // The two functions the host calls run while the module is suspended in the event
 // loop's wait. They touch the queue and the wake-up flags and nothing else: no Julia
 // object, no other part of the runtime.
@@ -86,3 +90,13 @@ void whisk_message_free(void *data) { free(MESSAGE_OF(data)); }
 
 WHISK_IMPORT("post") void whisk_host_post(const void *data, size_t length);
 void whisk_message_post(const void *data, size_t length) { whisk_host_post(data, length); }
+
+// The host publishes `length` bytes of the media type `type` and writes their URL to
+// `url`. Returns the length of the URL; one longer than `capacity` is not written.
+WHISK_IMPORT("url") size_t whisk_host_url(const void *data, size_t length, const char *type, size_t type_length,
+                                          char *url, size_t capacity);
+size_t whisk_object_url(const void *data, size_t length, const char *type, size_t type_length,
+                        char *url, size_t capacity)
+{
+    return whisk_host_url(data, length, type, type_length, url, capacity);
+}

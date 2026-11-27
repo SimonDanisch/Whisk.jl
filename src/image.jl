@@ -91,6 +91,9 @@ end
 "Where `emit_image` writes the image's native object files, if asked for them."
 native_objects(outdir::AbstractString) = joinpath(outdir, "image.o.a")
 
+"Where `emit_image` lists the source files of the image: the program and what it includes, one path per line."
+image_sources(outdir::AbstractString) = joinpath(outdir, "image-sources")
+
 """
     emit_image(userfile, outdir, runtime; trim = :unsafe, roots = "", native = false,
                project = Base.active_project()) -> archive
@@ -137,10 +140,10 @@ function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::R
     trim === :no || (cmd = `$cmd --strip-ir --strip-metadata --experimental --trim=$trim`)
     project === nothing || (cmd = `$cmd --project=$project`)
     # Whisk's build program wraps juliac's (buildscript/buildscript.jl) and takes
-    # juliac's arguments (source file, output kind, compile ccallables), the roots, and
-    # which native symbols the runtime provides
+    # juliac's arguments (source file, output kind, compile ccallables), the roots,
+    # which native symbols the runtime provides, and where to list the source files
     program = joinpath(@__DIR__, "buildscript", "buildscript.jl")
-    cmd = `$cmd $program $(abspath(userfile)) --output-lib true $roots $(joinpath(runtime.dir, "symbols.txt"))`
+    cmd = `$cmd $program $(abspath(userfile)) --output-lib true $roots $(joinpath(runtime.dir, "symbols.txt")) $(image_sources(outdir))`
     cmd = addenv(cmd, "WHISK_JULIAC_BUILDSCRIPT" => juliac_buildscript())
     # the compiling process reports its own errors; a thrown ProcessFailedException
     # would only add the command line and environment
