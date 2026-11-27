@@ -236,8 +236,8 @@ are either part of the runtime or absent. A package whose `__init__` fails for a
 missing library is reported and stays loaded (one hunk of the patch); calling into
 the library then raises an error that names the function.
 
-Bonito, WGLMakie and BonitoBook together are about 330 package images: half an hour to
-build the first time, 800 MB of module, and `using WGLMakie` takes 5 s in the module.
+Bonito, WGLMakie and BonitoBook together are about 330 package images: 12 minutes to
+build the first time, 834 MB of module, and `using WGLMakie` takes 5 s in the module.
 
 ## Versions and hosts
 
@@ -258,5 +258,7 @@ Open points:
 - Interpreted code is slow, and generic library code specialized on a new function
   or type is interpreted too. A JIT needs Julia's code generator and LLVM in wasm,
   emitting position-independent side modules.
+- A C function made by `@cfunction` in interpreted code is never freed. For a named
+  function that is one per use; `@cfunction($closure, ...)` makes one per closure.
 - The runtime's libuv error codes and `open` flags are those of a Linux host
   (`jlgen/host_constants.jl`); an image built on another host needs its own.

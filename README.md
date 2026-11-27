@@ -96,7 +96,9 @@ julia.post(bytes);            // at any time
 
 [examples/bonito](examples/bonito) uses this to run a [Bonito](https://github.com/SimonDanisch/Bonito.jl)
 app without a server: the app's Julia side is in the module, and Bonito's connection
-to its page is this message channel in place of a websocket.
+to its page is this message channel in place of a websocket. What a page loads by URL
+(scripts, style sheets, fonts) the program publishes with
+`WhiskHost.object_url(bytes, mime)`, which returns a URL of the browser's.
 
 ## Running code the module was not built with
 
@@ -113,11 +115,12 @@ evaluates source text and returns what a REPL would print.
 - Code that was compiled into the image runs at full speed. New code runs in Julia's
   interpreter, which is slow (microseconds per statement): fine for glue, not for
   number crunching. There is no JIT yet.
-- `ccall` works in interpreted code too: the module keeps every function of the
-  runtime findable by name.
+- `ccall` and `@cfunction` work in interpreted code too: the module keeps every
+  function of the runtime findable by name.
 - The module has a file system, in memory. `build` writes an archive with the sources
   of the standard libraries and the project's environment, which the host unpacks
-  into it; `using Dates` then loads the library from source.
+  into it; `using Statistics` then loads the library from source. Files can be mapped
+  (`Mmap.mmap`) and watched (`FileWatching`).
 
 ```js
 import { instantiate, FileSystem } from './js/whisk.mjs';
@@ -130,9 +133,47 @@ The module is about 190 MB (40 MB gzip), starts in a quarter of a second in node
 well under a second in a browser, and takes two minutes to build.
 
 [examples/notebook](examples/notebook) is a page with cells evaluated this way, in a
-worker. Packages named when it is built are part of the image, and a `warmup` decides
-what runs compiled: Julia records what it compiles for that code, and the same methods
-are compiled into the module.
+worker. A `warmup` decides what runs compiled: Julia records what it compiles for that
+code, and the same methods are compiled into the module.
+
+### Packages
+
+```julia
+Whisk.build("kernel.jl", "out"; exports = ["whisk_eval"], trim = :no,
+            packages = ["Bonito", "WGLMakie"])
+```
+
+`packages` are compiled as Julia compiles them: each one on its own, by Julia's
+precompilation, with its precompile workload. The module holds their package images,
+and `using WGLMakie` in the module loads them the way native Julia loads a cache file,
+in seconds. The packages come from the active project; their dependencies are
+included. A change to one package rebuilds that package and what depends on it.
+
+`files` adds files of the host to the module's file system: data, the program's own
+sources (`"host/path" => "/path/in/module"`), caches that a package keeps in the depot.
+The artifacts the packages name are included, except native libraries: a JLL package
+loads, and calling its library raises an error unless the runtime has that library.
+
+## Example: a notebook with plots
+
+[examples/bonitobook](examples/bonitobook) is
+[BonitoBook](https://github.com/SimonDanisch/BonitoBook.jl) with
+[WGLMakie](https://docs.makie.org) on a static page: the editor, the evaluation of
+the cells and Makie run in the module, and the plot is drawn with WebGL.
+
+```julia
+include("examples/bonitobook/build.jl")
+build_book_page("site")        # then serve the directory with any static file server
+```
+
+| | |
+|---|---|
+| module | 834 MB (173 MB gzip), about 330 package images |
+| files | 136 MB (51 MB gzip) |
+| first build | 12 minutes (6 of them Julia's precompilation) |
+| Julia started | 2.6 s after the page (Chromium 140, files from localhost) |
+| notebook shown | 10 s |
+| the three cells of the example, with the plot | 0.3 s |
 
 ## Running in a worker
 
@@ -168,8 +209,9 @@ Not available in a module yet:
 - a compiler at run time: new code is interpreted (untrimmed images) or an error
   (trimmed ones)
 - CHOLMOD, GMP/MPFR (`BigInt`, `BigFloat`), libcurl
-- sockets, pipes, child processes, more than one thread
-- `@cfunction` and `llvmcall` in interpreted code
+- sockets, child processes, more than one thread; pipes exist between tasks of the
+  program (`Pipe()`, `redirect_stdout`)
+- `llvmcall` in interpreted code
 - engines without JavaScript Promise Integration (Safari) can only make plain calls
 
 A module needs a WebAssembly engine with memory64, exception handling and SIMD.
@@ -198,7 +240,7 @@ julia --project=<env with Clang_jll and LLVM_jll> toolchain.jl   # locate the to
 ./build-compiler-rt.sh      # compiler support routines
 ./fetch-julia-src.sh        # Julia's C sources of the version in JULIA_VERSION
 jlgen/gen.sh                # generated headers
-./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS, LAPACK bitcode
+./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS, FreeType, LAPACK bitcode
 julia --project=.. unify-lapack.jl   # LAPACK: consistent call types, then liblapack.a
 ./build64.sh                # the runtime, into dist/<version>/
 ```

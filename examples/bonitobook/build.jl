@@ -20,11 +20,12 @@ end
     build_book_page(outdir; notebook = "demo.md", jobs = 3) -> outdir
 
 Build into `outdir`: `index.html`, the loader `whisk.mjs`, the module `kernel.wasm`
-(about 800 MB) and the files it reads, `kernel.tar` (130 MB), which include `notebook`.
+(834 MB, 173 MB gzip) and the files it reads, `kernel.tar` (136 MB, 51 MB gzip), which
+include `notebook`.
 
 The module is Julia with its interpreter (`kernel.jl`) and the package images of
 Bonito, WGLMakie and BonitoBook. The first build precompiles some 330 packages and
-compiles each of them to WebAssembly, which takes about half an hour; later builds
+compiles each of them to WebAssembly, which takes about 12 minutes; later builds
 reuse what has not changed.
 """
 function build_book_page(outdir::AbstractString; notebook::AbstractString = joinpath(@__DIR__, "demo.md"),

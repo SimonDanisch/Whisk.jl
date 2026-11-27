@@ -112,11 +112,11 @@ function object_url(bytes::Vector{UInt8}, mime::String)
         return "whisk-object:$(length(PUBLISHED))"
     end
     url = Vector{UInt8}(undef, 2048)
-    length = GC.@preserve bytes mime url ccall(:whisk_object_url, Csize_t,
+    written = GC.@preserve bytes mime url ccall(:whisk_object_url, Csize_t,
         (Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t),
         pointer(bytes), sizeof(bytes), pointer(mime), sizeof(mime), pointer(url), sizeof(url))
-    length <= sizeof(url) || error("the host published the bytes under a URL of $length bytes, which is more than WhiskHost reads")
-    return String(resize!(url, length))
+    written <= sizeof(url) || error("the host published the bytes under a URL of $written bytes, which is more than WhiskHost reads")
+    return String(resize!(url, written))
 end
 
 "In ordinary Julia: what the program published with `object_url`, as `(bytes, mime)` in order."

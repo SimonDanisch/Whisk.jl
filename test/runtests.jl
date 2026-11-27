@@ -46,163 +46,178 @@ end
 
 native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getglobal(mod, Symbol(name)), args...)
 
-@testset "Whisk" begin
-    @testset "wasm signatures" begin
-        signature = parse(Whisk.WasmSignature, "(i64,i32,f64)->(i32)")
-        @test signature == Whisk.WasmSignature([:i64, :i32, :f64], [:i32])
-        @test parse(Whisk.WasmSignature, string(signature)) == signature
-        @test parse(Whisk.WasmSignature, "()->()") == Whisk.WasmSignature(Symbol[], Symbol[])
-        symbols = Whisk.Runtime().symbols
-        # one function per C type class, and a data symbol
-        @test symbols["memchr"] == Whisk.WasmSignature([:i64, :i32, :i64], [:i64])
-        @test symbols["cblas_ddot64_"] == Whisk.WasmSignature(fill(:i64, 5), [:f64])
-        @test symbols["jl_options"] === nothing
-    end
+# A build directory is large (over a gigabyte for an untrimmed image), and Julia removes
+# a temporary directory only when it exits. All builds go below one directory that is
+# removed when the tests are done, so that repeated runs in one session do not add up.
+# (At top level rather than in a function: the tests load code and use it right away.)
+scratch = mktempdir()
+try
+    @testset "Whisk" begin
+        @testset "wasm signatures" begin
+            signature = parse(Whisk.WasmSignature, "(i64,i32,f64)->(i32)")
+            @test signature == Whisk.WasmSignature([:i64, :i32, :f64], [:i32])
+            @test parse(Whisk.WasmSignature, string(signature)) == signature
+            @test parse(Whisk.WasmSignature, "()->()") == Whisk.WasmSignature(Symbol[], Symbol[])
+            symbols = Whisk.Runtime().symbols
+            # one function per C type class, and a data symbol
+            @test symbols["memchr"] == Whisk.WasmSignature([:i64, :i32, :i64], [:i64])
+            @test symbols["cblas_ddot64_"] == Whisk.WasmSignature(fill(:i64, 5), [:f64])
+            @test symbols["jl_options"] === nothing
+        end
 
-    @testset "kernels" begin
-        file = joinpath(@__DIR__, "kernel_userfile.jl")
-        names = ["test_k" * lpad(index, 2, '0') for index in 1:12]
-        wasm = Whisk.build(file, mktempdir(); exports = names, warmup = join(names .* "()", "; "))
-        native = native_module(file)
-        results = run_exports(wasm, names)
-        @testset "$name" for (name, result) in zip(names, results)
-            @test parse(Float64, result) == native_call(native, name)
+        @testset "kernels" begin
+            file = joinpath(@__DIR__, "kernel_userfile.jl")
+            names = ["test_k" * lpad(index, 2, '0') for index in 1:12]
+            wasm = Whisk.build(file, mktempdir(scratch); exports = names, warmup = join(names .* "()", "; "))
+            native = native_module(file)
+            results = run_exports(wasm, names)
+            @testset "$name" for (name, result) in zip(names, results)
+                @test parse(Float64, result) == native_call(native, name)
+            end
+        end
+
+        @testset "garbage collection" begin
+            file = joinpath(@__DIR__, "apps", "gc.jl")
+            calls = ["gc_collect", "gc_list:100000", "gc_collect", "gc_strings:5000", "gc_arrays:20000",
+                     "gc_collect", "gc_list:3000000"]
+            names = unique(first.(split.(calls, ':')))
+            wasm = Whisk.build(file, mktempdir(scratch); exports = names)
+            native = native_module(file)
+            results = run_exports(wasm, calls)
+            @testset "$call" for (call, result) in zip(calls, results)
+                name, arguments... = split(call, r"[:,]")
+                @test parse(Float64, result) == native_call(native, name, parse.(Int, arguments)...)
+            end
+        end
+
+        @testset "runtime started by the first call" begin
+            file = joinpath(@__DIR__, "apps", "gc.jl")
+            wasm = Whisk.build(file, mktempdir(scratch); exports = ["gc_list"])
+            @test run_exports(wasm, ["gc_list:1000"]; lazy = true) == ["1000"]
+        end
+
+        # Julia tasks each run on a wasm stack of their own, and the event loop waits in
+        # the host: both need calls that can be suspended (`julia.async`).
+        @testset "tasks and the event loop" begin
+            file = joinpath(@__DIR__, "apps", "tasks.jl")
+            calls = ["tasks_channel:1000", "tasks_many:300", "tasks_error", "tasks_channel:7", "tasks_sleep:40"]
+            names = unique(first.(split.(calls, ':')))
+            wasm = Whisk.build(file, mktempdir(scratch); exports = names,
+                               warmup = "tasks_channel(10); tasks_many(3); tasks_sleep(5); tasks_error()")
+            native = native_module(file)
+            results = run_exports(wasm, calls; async = true)
+            @testset "$call" for (call, result) in zip(calls[1:end-1], results)
+                name, arguments... = split(call, r"[:,]")
+                @test parse(Float64, result) == native_call(native, name, parse.(Int, arguments)...)
+            end
+            # the timer fired, and the sleep took its time but not much more
+            @test 40 <= parse(Float64, results[end]) < 400
+        end
+
+        # A program that never returns: it runs in Julia's event loop and exchanges
+        # messages with its host.
+        @testset "messages between host and program" begin
+            file = joinpath(@__DIR__, "apps", "messages.jl")
+            warmup = """
+                @async (WhiskHost.deliver("abc"); WhiskHost.deliver("publish:abc"); sleep(0.02); WhiskHost.deliver("stop"))
+                messages_serve()
+                """
+            wasm = Whisk.build(file, mktempdir(scratch); exports = ["messages_serve"], warmup)
+            node = Sys.which("node")
+            sent = ["first", "second message", "third", "publish:for the page to load"]
+            served, replies... = split(readchomp(`$node $(joinpath(@__DIR__, "messages.mjs")) $wasm $sent`), '\t')
+            @test served == "4"
+            @test replies[1:3] == reverse.(sent[1:3])
+            # the reply was the URL of the published bytes, which the host loaded
+            @test replies[4] == "for the page to load"
+            @test replies[5] == "the timer ran"
+        end
+
+        # The whole system image with the source of its methods: a module that evaluates
+        # Julia source text it has never seen. New code runs in the interpreter, which makes
+        # its own foreign calls. The build takes about two minutes and 1.5 GB per job.
+        @testset "evaluating source text (untrimmed image)" begin
+            file = joinpath(@__DIR__, "apps", "cell.jl")
+            # The warm-up names code to compile into the image; the cells give the same
+            # results either way. Dates (and what it needs) is linked in as package images,
+            # which Julia's loader restores on `using`; Statistics is loaded from source.
+            wasm = Whisk.build(file, mktempdir(scratch); exports = ["whisk_eval", "malloc", "free"], trim = :no, jobs = 3,
+                               warmup = "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))", packages = ["Dates"])
+            cells = [
+                "1 + 1",
+                "square_plus_one(x) = x^2 + 1; square_plus_one(3)",
+                "struct CellPoint; x::Float64; y::Float64; end; cell_norm(p::CellPoint) = sqrt(p.x^2 + p.y^2); cell_norm(CellPoint(3, 4))",
+                # sorting strings compares them with a `ccall` that only the interpreter sees
+                "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))",
+                "ccall(:strlen, Csize_t, (Cstring,), \"hello\")",
+                "ccall(:pow, Cdouble, (Cdouble, Cdouble), 2.0, 10.0)",
+                "buffer = zeros(UInt8, 32); n = ccall(:snprintf, Cint, (Ptr{UInt8}, Csize_t, Cstring, Cint...), buffer, 32, \"%d-%d\", 7, 42); String(buffer[1:n])",
+                "task = @async (sleep(0.02); 42); fetch(task)",
+                "channel = Channel{Int}(2); @async (for i in 1:5 put!(channel, i^2) end; close(channel)); collect(channel)",
+                "[1 2; 3 4] * [5, 6]",
+                "sqrt(-1)",
+                "undefined_cell_function(1)",
+                # declared with the wrong integer width and without the variable arguments
+                "ccall(:abs, Int, (Int,), -5)",
+                "buffer = zeros(UInt8, 32); n = ccall(:snprintf, Cint, (Ptr{UInt8}, Csize_t, Cstring, Cint), buffer, 32, \"<%d>\", 9); String(buffer[1:n])",
+                # the file system, and standard libraries that are loaded from their source
+                "path = joinpath(mktempdir(), \"note.txt\"); write(path, \"kept\"); read(path, String), filesize(path)",
+                "using LinearAlgebra; norm([3.0, 4.0])",
+                # LAPACK (rounded: the native side uses another BLAS and LAPACK)
+                "A = [4.0 1 2; 1 3 0; 2 0 5]; round.(A \\ [1.0, 2, 3]; digits = 8)",
+                "round(det(A); digits = 8), round.(inv(A) * A; digits = 8) == [1 0 0; 0 1 0; 0 0 1]",
+                "round.(eigvals(Symmetric(A)); digits = 8), round.(svdvals(A); digits = 8)",
+                "norm(cholesky(Symmetric(A)).L * cholesky(Symmetric(A)).L' - A) < 1e-12, norm(qr(A).Q * qr(A).R - A) < 1e-12",
+                "round.(eigvals([0.0 1; -1 0]); digits = 8)",
+                "using Dates; Dates.format(DateTime(2026, 11, 27, 13, 5), \"yyyy-mm-dd HH:MM\"), dayname(Date(2026, 11, 27))",
+                "using Statistics; mean([1, 2, 3]), std([1.0, 2.0, 4.0])",
+                # Dates came from a cache file, and with it from its package image
+                "Base.pkgorigins[Base.PkgId(Dates)].cachepath !== nothing",
+                # pipes between tasks, and standard output redirected into one
+                "pipe = Pipe(); Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true); write(pipe.in, \"through a pipe\"); close(pipe.in); read(pipe.out, String)",
+                "pipe = Pipe(); redirect_stdout(() -> print(\"captured\"), pipe); close(pipe.in); read(pipe.out, String)",
+                # a file mapped into memory
+                "using Mmap; path = joinpath(mktempdir(), \"data.bin\"); write(path, UInt8.(1:100)); mapped = open(Mmap.mmap, path); length(mapped), Int(mapped[1]), Int(mapped[100])",
+                # changes of files and directories
+                "using FileWatching; path = joinpath(mktempdir(), \"watched.txt\"); write(path, \"a\"); task = @async watch_file(path, 5); sleep(0.2); write(path, \"b\"); event = fetch(task); event.changed, event.timedout",
+                "watch_file(path, 0.1).timedout",
+                "directory = mktempdir(); task = @async watch_folder(directory, 5); sleep(0.2); write(joinpath(directory, \"new.txt\"), \"x\"); name, event = fetch(task); unwatch_folder(directory); name, event.renamed",
+                # C functions made of Julia functions: a named one for qsort, a closure, and
+                # the one FileWatching makes to poll a file
+                "compare_numbers(a, b)::Cint = a < b ? -1 : a > b ? 1 : 0; numbers = [1.3, -2.7, 4.4, 3.1]; compare = @cfunction(compare_numbers, Cint, (Ref{Cdouble}, Ref{Cdouble})); ccall(:qsort, Cvoid, (Ptr{Cdouble}, Csize_t, Csize_t, Ptr{Cvoid}), numbers, length(numbers), sizeof(Cdouble), compare); numbers",
+                "triple = x -> x * Cint(3); callback = @cfunction(\$triple, Cint, (Cint,)); GC.@preserve callback ccall(Base.unsafe_convert(Ptr{Cvoid}, callback), Cint, (Cint,), 5)",
+                "struct CellPair; a::Int32; b::Float64; end; flipped(pair::CellPair) = CellPair(pair.a + Int32(1), -pair.b); ccall(@cfunction(flipped, CellPair, (CellPair,)), CellPair, (CellPair,), CellPair(2, 0.5))",
+                "task = @async poll_file(path, 0.1, 3); sleep(0.3); write(path, \"ccc\"); previous, current = fetch(task); previous.size, current.size",
+            ]
+            node = Sys.which("node")
+            results = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))
+            native = native_module(file)
+            @testset "$cell" for (cell, result) in zip(cells, results)
+                pointer = native_call(native, "whisk_eval", Base.pointer(cell), Int64(sizeof(cell)))
+                @test result == unsafe_string(pointer)
+            end
+        end
+
+        # A real optimizer with its dependencies: BLAS, a C library with a mismatched
+        # `ccall` declaration (AMD), dynamic dispatch, types created at run time, and
+        # enough allocation to collect garbage between solves.
+        @testset "HEMS (Tulip)" begin
+            file = joinpath(pkgdir(Whisk), "examples", "hems", "hems.jl")
+            wasm = Whisk.build(file, mktempdir(scratch); exports = ["hems_wasm"], warmup = "hems_wasm(10, 4, 4, 3, 7, 20)")
+            native = native_module(file)
+            nv = getglobal(native, :NV)
+            inputs = [(capacity, 4, pv, 3, 7, 20) for pv in (0, 4, 8) for capacity in (2, 6, 10, 14)]
+            results = run_exports(wasm, ["hems_wasm:$(join(input, ','))->$(nv + 3)" for input in inputs])
+            @testset "$input" for (input, result) in zip(inputs, results)
+                solved = parse.(Float64, split(result, ','))
+                expected = copy(unsafe_wrap(Array, native_call(native, "hems_wasm", input...), nv + 3))
+                @test solved[1:nv] ≈ expected[1:nv] atol = 1e-7
+                @test solved[nv+1] ≈ expected[nv+1] rtol = 1e-9      # the optimized bill
+                @test solved[nv+2] == expected[nv+2]                 # the baseline bill: no solver involved
+                @test solved[nv+3] < 1e-6                            # ‖Ax − b‖∞
+            end
         end
     end
-
-    @testset "garbage collection" begin
-        file = joinpath(@__DIR__, "apps", "gc.jl")
-        calls = ["gc_collect", "gc_list:100000", "gc_collect", "gc_strings:5000", "gc_arrays:20000",
-                 "gc_collect", "gc_list:3000000"]
-        names = unique(first.(split.(calls, ':')))
-        wasm = Whisk.build(file, mktempdir(); exports = names)
-        native = native_module(file)
-        results = run_exports(wasm, calls)
-        @testset "$call" for (call, result) in zip(calls, results)
-            name, arguments... = split(call, r"[:,]")
-            @test parse(Float64, result) == native_call(native, name, parse.(Int, arguments)...)
-        end
-    end
-
-    @testset "runtime started by the first call" begin
-        file = joinpath(@__DIR__, "apps", "gc.jl")
-        wasm = Whisk.build(file, mktempdir(); exports = ["gc_list"])
-        @test run_exports(wasm, ["gc_list:1000"]; lazy = true) == ["1000"]
-    end
-
-    # Julia tasks each run on a wasm stack of their own, and the event loop waits in
-    # the host: both need calls that can be suspended (`julia.async`).
-    @testset "tasks and the event loop" begin
-        file = joinpath(@__DIR__, "apps", "tasks.jl")
-        calls = ["tasks_channel:1000", "tasks_many:300", "tasks_error", "tasks_channel:7", "tasks_sleep:40"]
-        names = unique(first.(split.(calls, ':')))
-        wasm = Whisk.build(file, mktempdir(); exports = names,
-                           warmup = "tasks_channel(10); tasks_many(3); tasks_sleep(5); tasks_error()")
-        native = native_module(file)
-        results = run_exports(wasm, calls; async = true)
-        @testset "$call" for (call, result) in zip(calls[1:end-1], results)
-            name, arguments... = split(call, r"[:,]")
-            @test parse(Float64, result) == native_call(native, name, parse.(Int, arguments)...)
-        end
-        # the timer fired, and the sleep took its time but not much more
-        @test 40 <= parse(Float64, results[end]) < 400
-    end
-
-    # A program that never returns: it runs in Julia's event loop and exchanges
-    # messages with its host.
-    @testset "messages between host and program" begin
-        file = joinpath(@__DIR__, "apps", "messages.jl")
-        warmup = """
-            @async (WhiskHost.deliver("abc"); WhiskHost.deliver("publish:abc"); sleep(0.02); WhiskHost.deliver("stop"))
-            messages_serve()
-            """
-        wasm = Whisk.build(file, mktempdir(); exports = ["messages_serve"], warmup)
-        node = Sys.which("node")
-        sent = ["first", "second message", "third", "publish:for the page to load"]
-        served, replies... = split(readchomp(`$node $(joinpath(@__DIR__, "messages.mjs")) $wasm $sent`), '\t')
-        @test served == "4"
-        @test replies[1:3] == reverse.(sent[1:3])
-        # the reply was the URL of the published bytes, which the host loaded
-        @test replies[4] == "for the page to load"
-        @test replies[5] == "the timer ran"
-    end
-
-    # The whole system image with the source of its methods: a module that evaluates
-    # Julia source text it has never seen. New code runs in the interpreter, which makes
-    # its own foreign calls. The build takes about two minutes and 1.5 GB per job.
-    @testset "evaluating source text (untrimmed image)" begin
-        file = joinpath(@__DIR__, "apps", "cell.jl")
-        # The warm-up names code to compile into the image; the cells give the same
-        # results either way. Dates (and what it needs) is linked in as package images,
-        # which Julia's loader restores on `using`; Statistics is loaded from source.
-        wasm = Whisk.build(file, mktempdir(); exports = ["whisk_eval", "malloc", "free"], trim = :no, jobs = 3,
-                           warmup = "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))", packages = ["Dates"])
-        cells = [
-            "1 + 1",
-            "square_plus_one(x) = x^2 + 1; square_plus_one(3)",
-            "struct CellPoint; x::Float64; y::Float64; end; cell_norm(p::CellPoint) = sqrt(p.x^2 + p.y^2); cell_norm(CellPoint(3, 4))",
-            # sorting strings compares them with a `ccall` that only the interpreter sees
-            "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))",
-            "ccall(:strlen, Csize_t, (Cstring,), \"hello\")",
-            "ccall(:pow, Cdouble, (Cdouble, Cdouble), 2.0, 10.0)",
-            "buffer = zeros(UInt8, 32); n = ccall(:snprintf, Cint, (Ptr{UInt8}, Csize_t, Cstring, Cint...), buffer, 32, \"%d-%d\", 7, 42); String(buffer[1:n])",
-            "task = @async (sleep(0.02); 42); fetch(task)",
-            "channel = Channel{Int}(2); @async (for i in 1:5 put!(channel, i^2) end; close(channel)); collect(channel)",
-            "[1 2; 3 4] * [5, 6]",
-            "sqrt(-1)",
-            "undefined_cell_function(1)",
-            # declared with the wrong integer width and without the variable arguments
-            "ccall(:abs, Int, (Int,), -5)",
-            "buffer = zeros(UInt8, 32); n = ccall(:snprintf, Cint, (Ptr{UInt8}, Csize_t, Cstring, Cint), buffer, 32, \"<%d>\", 9); String(buffer[1:n])",
-            # the file system, and standard libraries that are loaded from their source
-            "path = joinpath(mktempdir(), \"note.txt\"); write(path, \"kept\"); read(path, String), filesize(path)",
-            "using LinearAlgebra; norm([3.0, 4.0])",
-            # LAPACK (rounded: the native side uses another BLAS and LAPACK)
-            "A = [4.0 1 2; 1 3 0; 2 0 5]; round.(A \\ [1.0, 2, 3]; digits = 8)",
-            "round(det(A); digits = 8), round.(inv(A) * A; digits = 8) == [1 0 0; 0 1 0; 0 0 1]",
-            "round.(eigvals(Symmetric(A)); digits = 8), round.(svdvals(A); digits = 8)",
-            "norm(cholesky(Symmetric(A)).L * cholesky(Symmetric(A)).L' - A) < 1e-12, norm(qr(A).Q * qr(A).R - A) < 1e-12",
-            "round.(eigvals([0.0 1; -1 0]); digits = 8)",
-            "using Dates; Dates.format(DateTime(2026, 11, 27, 13, 5), \"yyyy-mm-dd HH:MM\"), dayname(Date(2026, 11, 27))",
-            "using Statistics; mean([1, 2, 3]), std([1.0, 2.0, 4.0])",
-            # Dates came from a cache file, and with it from its package image
-            "Base.pkgorigins[Base.PkgId(Dates)].cachepath !== nothing",
-            # pipes between tasks, and standard output redirected into one
-            "pipe = Pipe(); Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true); write(pipe.in, \"through a pipe\"); close(pipe.in); read(pipe.out, String)",
-            "pipe = Pipe(); redirect_stdout(() -> print(\"captured\"), pipe); close(pipe.in); read(pipe.out, String)",
-            # a file mapped into memory
-            "using Mmap; path = joinpath(mktempdir(), \"data.bin\"); write(path, UInt8.(1:100)); mapped = open(Mmap.mmap, path); length(mapped), Int(mapped[1]), Int(mapped[100])",
-            # changes of files and directories
-            "using FileWatching; path = joinpath(mktempdir(), \"watched.txt\"); write(path, \"a\"); task = @async watch_file(path, 5); sleep(0.2); write(path, \"b\"); event = fetch(task); event.changed, event.timedout",
-            "watch_file(path, 0.1).timedout",
-            "directory = mktempdir(); task = @async watch_folder(directory, 5); sleep(0.2); write(joinpath(directory, \"new.txt\"), \"x\"); name, event = fetch(task); unwatch_folder(directory); name, event.renamed",
-        ]
-        node = Sys.which("node")
-        results = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))
-        native = native_module(file)
-        @testset "$cell" for (cell, result) in zip(cells, results)
-            pointer = native_call(native, "whisk_eval", Base.pointer(cell), Int64(sizeof(cell)))
-            @test result == unsafe_string(pointer)
-        end
-    end
-
-    # A real optimizer with its dependencies: BLAS, a C library with a mismatched
-    # `ccall` declaration (AMD), dynamic dispatch, types created at run time, and
-    # enough allocation to collect garbage between solves.
-    @testset "HEMS (Tulip)" begin
-        file = joinpath(pkgdir(Whisk), "examples", "hems", "hems.jl")
-        wasm = Whisk.build(file, mktempdir(); exports = ["hems_wasm"], warmup = "hems_wasm(10, 4, 4, 3, 7, 20)")
-        native = native_module(file)
-        nv = getglobal(native, :NV)
-        inputs = [(capacity, 4, pv, 3, 7, 20) for pv in (0, 4, 8) for capacity in (2, 6, 10, 14)]
-        results = run_exports(wasm, ["hems_wasm:$(join(input, ','))->$(nv + 3)" for input in inputs])
-        @testset "$input" for (input, result) in zip(inputs, results)
-            solved = parse.(Float64, split(result, ','))
-            expected = copy(unsafe_wrap(Array, native_call(native, "hems_wasm", input...), nv + 3))
-            @test solved[1:nv] ≈ expected[1:nv] atol = 1e-7
-            @test solved[nv+1] ≈ expected[nv+1] rtol = 1e-9      # the optimized bill
-            @test solved[nv+2] == expected[nv+2]                 # the baseline bill: no solver involved
-            @test solved[nv+3] < 1e-6                            # ‖Ax − b‖∞
-        end
-    end
+finally
+    rm(scratch; recursive = true, force = true)
 end
