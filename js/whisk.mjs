@@ -904,6 +904,63 @@ export async function instantiate(wasm, options = {}) {
 }
 
 /**
+ * A file that a static host serves compressed and in parts, as `Whisk.publish` writes
+ * it: `url` is that of its list, `<name>.parts.json`. Wherever the loader takes the URL
+ * of a file, it takes this as well:
+ *
+ *   new JuliaWorker(parts('kernel.wasm.parts.json'), { files: parts('kernel.tar.parts.json') })
+ */
+export function parts(url) {
+  return { parts: url };
+}
+
+/**
+ * Download `source`: a URL, or a file in parts (see `parts`), which is put together
+ * and decompressed while it arrives. Resolves to a Response with the media type `type`.
+ *
+ * `progress` (optional) is `{ received, total }`, counted in the bytes that travel:
+ * the sizes of the parts are added to `total` as soon as their list is known, each
+ * chunk that arrives to `received`. `progress.report?.()` is called after every change.
+ */
+export async function download(source, type, progress = { received: 0, total: 0 }) {
+  if (typeof source === 'string') return fetch(source);
+  const listed = await fetch(source.parts);
+  if (!listed.ok) throw new Error(`${source.parts}: ${listed.status} ${listed.statusText}`);
+  const list = await listed.json();
+  progress.total += list.parts.reduce((sum, part) => sum + part.size, 0);
+  progress.report?.();
+  // all parts are requested at once; they are read in order
+  const responses = list.parts.map((part) => fetch(new URL(part.name, new URL(source.parts, globalThis.location?.href))));
+  let next = 0;
+  let reader = null;
+  const joined = new ReadableStream({
+    async pull(controller) {
+      for (;;) {
+        if (reader === null) {
+          if (next === responses.length) return controller.close();
+          const response = await responses[next++];
+          if (!response.ok) throw new Error(`${response.url}: ${response.status} ${response.statusText}`);
+          reader = response.body.getReader();
+        }
+        const { done, value } = await reader.read();
+        if (!done) {
+          progress.received += value.length;
+          progress.report?.();
+          return controller.enqueue(value);
+        }
+        reader = null;
+      }
+    },
+    cancel(reason) {
+      reader?.cancel(reason);
+      responses.slice(next).forEach((response) => response.then((r) => r.body?.cancel(reason), () => {}));
+    },
+  });
+  const body = list.compression ? joined.pipeThrough(new DecompressionStream(list.compression)) : joined;
+  return new Response(body, { headers: { 'Content-Type': type } });
+}
+
+/**
  * A Whisk module running in a Web Worker, so that the calling thread stays responsive.
  *
  *   const julia = new JuliaWorker(wasmBytes);
@@ -918,12 +975,14 @@ export async function instantiate(wasm, options = {}) {
  */
 export class JuliaWorker {
   /**
-   * @param {BufferSource|string} wasm  the module's bytes, or the URL to load it from
-   *        (the worker then compiles it while it downloads)
+   * @param {BufferSource|string|object} wasm  the module's bytes, the URL to load it
+   *        from, or `parts(url)` (the worker then compiles it while it downloads)
    * @param {object} [options]
    * @param {boolean} [options.init]  as for `instantiate`
-   * @param {Uint8Array|string} [options.files]  a tar archive to unpack into the module's
-   *        file system, or its URL
+   * @param {Uint8Array|string|object} [options.files]  a tar archive to unpack into the
+   *        module's file system, its URL, or `parts(url)`
+   * @param {(received: number, total: number) => void} [options.progress]  told how many
+   *        bytes of the files in parts have arrived, and how many there are
    * @param {object} [options.environment]  the module's environment variables
    * @param {(fd: number, text: string) => void} [options.output]  receives what Julia
    *        writes to stdout (1) and stderr (2); by default it goes to the worker's console
@@ -946,13 +1005,20 @@ export class JuliaWorker {
         options.onmessage?.(data.message);
         return;
       }
+      if ('progress' in data) {
+        options.progress?.(data.progress.received, data.progress.total);
+        return;
+      }
       const { resolve, reject } = this.pending.get(data.id);
       this.pending.delete(data.id);
       if ('error' in data) reject(new Error(data.error));
       else resolve(data.value);
     };
     // the worker runs from a blob and cannot resolve relative URLs itself
-    const absolute = (source) => (typeof source === 'string' ? new URL(source, globalThis.location?.href).href : source);
+    const here = globalThis.location?.href;
+    const absolute = (source) =>
+      typeof source === 'string' ? new URL(source, here).href :
+      typeof source?.parts === 'string' ? parts(new URL(source.parts, here).href) : source;
     /** Resolves when the Julia runtime has started; rejects if it could not. */
     this.ready = this.request({
       wasm: absolute(wasm), init: options.init ?? true, files: absolute(options.files),
@@ -1028,9 +1094,19 @@ export function serve() {
   let queue = Promise.resolve();
   const answer = async (data) => {
     if ('wasm' in data) {
+      // what is downloaded, as a URL or in parts; anything else is the bytes themselves
+      const remote = (source) => typeof source === 'string' || typeof source?.parts === 'string';
+      // the page hears about the download at most ten times a second, and at its end
+      const progress = { received: 0, total: 0, told: 0 };
+      progress.report = () => {
+        const now = performance.now();
+        if (now - progress.told < 100 && progress.received < progress.total) return;
+        progress.told = now;
+        self.postMessage({ progress: { received: progress.received, total: progress.total } });
+      };
       const [module, archive] = await Promise.all([
-        typeof data.wasm === 'string' ? WebAssembly.compileStreaming(fetch(data.wasm)) : data.wasm,
-        typeof data.files === 'string' ? fetch(data.files).then((response) => response.arrayBuffer()) : data.files,
+        remote(data.wasm) ? WebAssembly.compileStreaming(download(data.wasm, 'application/wasm', progress)) : data.wasm,
+        remote(data.files) ? download(data.files, 'application/x-tar', progress).then((response) => response.arrayBuffer()) : data.files,
       ]);
       const files = new FileSystem();
       if (archive) files.unpack(new Uint8Array(archive));

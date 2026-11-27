@@ -2,6 +2,7 @@
 # what it computes with the same code run natively.
 
 using Test, Whisk
+using SHA: sha256
 
 """
     run_exports(wasm, calls) -> Vector{String}
@@ -65,7 +66,30 @@ try
             @test symbols["jl_options"] === nothing
         end
 
-        @testset "kernels" begin
+        # A file for a static host: compressed, in parts, and put together by the loader.
+    @testset "files in parts" begin
+        directory = mktempdir(scratch)
+        original = joinpath(directory, "data.bin")
+        # compressible and not: text, then noise
+        write(original, [codeunits(repeat("Julia in the browser. ", 20_000)); rand(UInt8, 300_000)])
+        site = mktempdir(scratch)
+        list = publish(original, site; part_size = 100_000)
+        names = filter(startswith("data.bin.gz."), readdir(site))
+        @test length(names) > 3
+        @test all(name -> filesize(joinpath(site, name)) <= 100_000, names)
+        node = Sys.which("node")
+        fields = split(readchomp(`$node $(joinpath(@__DIR__, "parts.mjs")) $site $(basename(list))`), '\t')
+        @test parse(Int, fields[1]) == filesize(original)
+        @test fields[2] == bytes2hex(open(sha256, original))
+        # the download reported every byte that travelled
+        @test fields[3] == fields[4] == string(sum(name -> filesize(joinpath(site, name)), names))
+        # publishing a smaller file again leaves no parts of the larger one behind
+        write(original, "small")
+        publish(original, site; part_size = 100_000)
+        @test filter(startswith("data.bin.gz."), readdir(site)) == ["data.bin.gz.000"]
+    end
+
+    @testset "kernels" begin
             file = joinpath(@__DIR__, "kernel_userfile.jl")
             names = ["test_k" * lpad(index, 2, '0') for index in 1:12]
             wasm = Whisk.build(file, mktempdir(scratch); exports = names, warmup = join(names .* "()", "; "))

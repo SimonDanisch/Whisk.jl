@@ -52,7 +52,8 @@ include("packages.jl")
 include("link.jl")
 include("files.jl")
 include("build.jl")
+include("hosting.jl")
 
-export build
+export build, publish
 
 end # module Whisk

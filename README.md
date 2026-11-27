@@ -168,12 +168,35 @@ build_book_page("site")        # then serve the directory with any static file s
 
 | | |
 |---|---|
-| module | 834 MB (173 MB gzip), about 330 package images |
-| files | 136 MB (51 MB gzip) |
+| module | 834 MB, about 330 package images |
+| files | 136 MB |
+| the site: both compressed, in parts of 20 MB | 214 MB |
 | first build | 12 minutes (6 of them Julia's precompilation) |
-| Julia started | 2.6 s after the page (Chromium 140, files from localhost) |
+| Julia started | 3.6 s after the page (Chromium 140, files from localhost) |
 | notebook shown | 10 s |
 | the three cells of the example, with the plot | 0.3 s |
+
+## Hosting
+
+A module is one file, and any static file server will do. A large one is better
+served compressed and in parts: hosts limit the size of a file (100 MB in a GitHub
+repository, 25 MB on Cloudflare Pages), and few compress WebAssembly.
+
+```julia
+Whisk.publish("out/kernel.wasm", "site")     # site/kernel.wasm.gz.000, ..., kernel.wasm.parts.json
+Whisk.publish("out/kernel.tar", "site")
+```
+
+```js
+import { JuliaWorker, parts } from './whisk.mjs';
+const julia = new JuliaWorker(parts('kernel.wasm.parts.json'), {
+  files: parts('kernel.tar.parts.json'),
+  progress: (received, total) => show(received / total),
+});
+```
+
+The loader requests the parts side by side, and decompresses and compiles the module
+while they arrive.
 
 ## Running in a worker
 

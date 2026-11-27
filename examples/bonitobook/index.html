@@ -6,7 +6,7 @@
 <script type="module">
 // Hosts the module built by build.jl: starts BonitoBook in it, shows the page it
 // renders, and carries Bonito's messages between that page and the program.
-import { JuliaWorker } from './whisk.mjs';
+import { JuliaWorker, parts } from './whisk.mjs';
 
 const PAGE = 'P'.charCodeAt(0);
 const status = document.getElementById('status');
@@ -19,8 +19,15 @@ window.whisk = {
 };
 const started = performance.now();
 const seconds = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
-const julia = new JuliaWorker('kernel.wasm', {
-  files: 'kernel.tar',
+const megabytes = (bytes) => Math.round(bytes / 2 ** 20);
+// the module and its files are served compressed and in parts (Whisk.publish)
+const julia = new JuliaWorker(parts('kernel.wasm.parts.json'), {
+  files: parts('kernel.tar.parts.json'),
+  progress(received, total) {
+    status.textContent = received < total
+      ? `Loading the Julia runtime: ${megabytes(received)} of ${megabytes(total)} MB`
+      : 'Starting Julia…';
+  },
   onmessage(message) {
     if (message[0] === PAGE) {
       window.whisk.startup = seconds();
