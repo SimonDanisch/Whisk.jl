@@ -25,6 +25,7 @@ using LLVM
 using LLVM.Interop
 using LLD_jll
 import Tar
+import TOML
 
 # The WebAssembly backend is part of Julia's bundled LLVM but, unlike the host
 # backend, is not initialized by default.

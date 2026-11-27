@@ -98,6 +98,52 @@ function stage(root::AbstractString, path::AbstractString, build_depot::Abstract
 end
 
 """
+    stage_environment(directory, project, images)
+
+Write the module's environment into `directory`: the project and the manifest of
+`project`, reduced to what the module can load. That is the packages with an image in
+the module, and the standard libraries, whose sources are in the archive. Whatever else
+the project names is not in the module, and has no business in a file that is
+published with it.
+
+A package under development keeps its path, made absolute: its sources are in the
+module at the path they have on the host (see [`virtual_path`](@ref)). Weak
+dependencies are written with their UUIDs: a manifest may list them by name only
+while it has an entry for each, and the reduced one does not.
+"""
+function stage_environment(directory::AbstractString, project::AbstractString, images::Vector{PackageImage})
+    manifest_file = Base.project_file_manifest_path(project)
+    manifest_file === nothing && return cp(project, joinpath(directory, "Project.toml"))
+    manifest = TOML.parsefile(manifest_file)
+    haskey(manifest, "deps") && get(manifest, "manifest_format", "") >= "2" ||
+        error("the manifest $manifest_file has an old format; `Pkg.resolve()` writes the current one")
+    present = Set(string(image.id.uuid) for image in images)
+    # in a manifest, a standard library has neither a source tree nor a path
+    loadable(entry) = entry["uuid"] in present || !(haskey(entry, "git-tree-sha1") || haskey(entry, "path"))
+    # a name stands for a package only while one entry has it
+    uuids = Dict(name => only(entries)["uuid"] for (name, entries) in manifest["deps"] if length(entries) == 1)
+    function for_module(entry)
+        changes = Dict{String,Any}()
+        haskey(entry, "path") && (changes["path"] = abspath(dirname(manifest_file), entry["path"]))
+        weak = get(entry, "weakdeps", nothing)
+        weak isa AbstractVector && (changes["weakdeps"] = Dict{String,Any}(name => uuids[name] for name in weak))
+        return merge(entry, changes)
+    end
+    packages = Dict{String,Any}()
+    for (name, entries) in manifest["deps"]
+        kept = [for_module(entry) for entry in entries if loadable(entry)]
+        isempty(kept) || (packages[name] = kept)
+    end
+    kept_uuids = Set(entry["uuid"] for entries in values(packages) for entry in entries)
+    dependencies = filter(((name, uuid),) -> uuid in kept_uuids, get(TOML.parsefile(project), "deps", Dict{String,Any}()))
+    open(io -> TOML.print(io, Dict("deps" => dependencies); sorted = true), joinpath(directory, "Project.toml"), "w")
+    reduced = Dict{String,Any}("manifest_format" => manifest["manifest_format"], "deps" => packages)
+    haskey(manifest, "julia_version") && (reduced["julia_version"] = manifest["julia_version"])
+    open(io -> TOML.print(io, reduced; sorted = true), joinpath(directory, "Manifest.toml"), "w")
+    return directory
+end
+
+"""
     stage_artifacts(root, package, jll, build_depot)
 
 Put the artifacts of the package in the directory `package` below `root`: those its
@@ -137,7 +183,8 @@ system, at the paths it looks for them:
 
 * the sources of Julia's standard libraries (without their tests and documentation),
   so that `using` finds the ones that are part of the image and can load the others;
-* the project and manifest of `project` as the module's default environment, so that
+* the project and manifest of `project` as the module's default environment, reduced
+  to the packages that are in the module ([`stage_environment`](@ref)), so that
   `using` finds the packages the module was built with;
 * for each of the package `images` linked into the module, what Julia's loader checks
   before it uses one: the cache file, a placeholder for its library, and the source
@@ -166,10 +213,7 @@ function bundle_files(output::AbstractString; project::Union{Nothing,AbstractStr
         end
         if project !== nothing && isfile(project)
             # the home directory of the module is `/`, its first depot `/.julia`
-            environment = mkpath(joinpath(root, ".julia", "environments", version))
-            cp(project, joinpath(environment, "Project.toml"))
-            manifest = Base.project_file_manifest_path(project)
-            manifest === nothing || cp(manifest, joinpath(environment, "Manifest.toml"))
+            stage_environment(mkpath(joinpath(root, ".julia", "environments", version)), project, images)
         end
         for entry in files
             source = host_path(entry)

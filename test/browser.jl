@@ -2,6 +2,7 @@
 #
 #     include("test/browser.jl")
 #     page = open_page("test/out/book")          # serves the directory, opens index.html
+#     page = open_url("https://example.org/")    # or a page that is already served
 #     wait_for(page, "document.querySelector('canvas') !== null")
 #     evaluate(page, "document.title")
 #     click(page, 800, 40)
@@ -15,7 +16,7 @@
 using ElectronCall
 import Bonito
 
-"A directory served over HTTP and shown in an Electron window."
+"A page shown in an Electron window, and the server of its directory if it is a local one."
 struct BrowserPage
     server::Any
     application::ElectronCall.Application
@@ -33,7 +34,6 @@ end
     open_page(directory; port = 8765, file = "index.html", width = 1400, height = 1000) -> BrowserPage
 
 Serve `directory` on `127.0.0.1:port` and open `file` in a new Electron window.
-WebGL is rendered in software, so that it also works without a GPU.
 """
 function open_page(directory::AbstractString; port::Integer = 8765, file::AbstractString = "index.html",
                    width::Integer = 1400, height::Integer = 1000)
@@ -44,6 +44,16 @@ function open_page(directory::AbstractString; port::Integer = 8765, file::Abstra
         (occursin("..", name) || !isfile(path)) && return Bonito.HTTP.Response(404, "not found")
         return Bonito.HTTP.Response(200, ["Content-Type" => content_type(path)], read(path))
     end
+    return open_url("http://127.0.0.1:$port/$file"; server, width, height)
+end
+
+"""
+    open_url(url; width = 1400, height = 1000) -> BrowserPage
+
+Open the page at `url` in a new Electron window. WebGL is rendered in software, so
+that it also works without a GPU.
+"""
+function open_url(url::AbstractString; server = nothing, width::Integer = 1400, height::Integer = 1000)
     application = ElectronCall.Application(;
         additional_electron_args = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
     # the page's console, that of its workers, and the end of a process are kept in the
@@ -68,7 +78,7 @@ function open_page(directory::AbstractString; port::Integer = 8765, file::Abstra
     run(application, """
     (() => {
         const { BrowserWindow } = require('electron');
-        BrowserWindow.fromId($(window.id)).loadURL($(repr("http://127.0.0.1:$port/$file")));
+        BrowserWindow.fromId($(window.id)).loadURL($(repr(url)));
         return 1;
     })()
     """)
@@ -182,6 +192,6 @@ end
 function Base.close(page::BrowserPage)
     closing = @async (close(page.window); close(page.application))
     timedwait(() -> istaskdone(closing), 10) === :ok || kill(page.application.proc)
-    close(page.server)
+    page.server === nothing || close(page.server)
     return nothing
 end

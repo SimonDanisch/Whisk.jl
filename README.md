@@ -159,7 +159,8 @@ loads, and calling its library raises an error unless the runtime has that libra
 [examples/bonitobook](examples/bonitobook) is
 [BonitoBook](https://github.com/SimonDanisch/BonitoBook.jl) with
 [WGLMakie](https://docs.makie.org) on a static page: the editor, the evaluation of
-the cells and Makie run in the module, and the plot is drawn with WebGL.
+the cells and Makie run in the module, and the plot is drawn with WebGL. It is online
+at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (214 MB, Chromium 137 or newer).
 
 ```julia
 include("examples/bonitobook/build.jl")

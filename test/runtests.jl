@@ -3,6 +3,7 @@
 
 using Test, Whisk
 using SHA: sha256
+import TOML
 
 """
     run_exports(wasm, calls) -> Vector{String}
@@ -66,7 +67,21 @@ try
             @test symbols["jl_options"] === nothing
         end
 
-        # A file for a static host: compressed, in parts, and put together by the loader.
+        # The environment a module is published with names what the module can load and
+    # nothing else of the project it was built in.
+    @testset "the module's environment" begin
+        directory = mktempdir(scratch)
+        Whisk.stage_environment(directory, Base.active_project(), Whisk.PackageImage[])
+        manifest = TOML.parsefile(joinpath(directory, "Manifest.toml"))
+        entries = [entry for entries in values(manifest["deps"]) for entry in entries]
+        # without package images: the standard libraries, which have no source tree
+        @test haskey(manifest["deps"], "Dates")
+        @test !any(entry -> haskey(entry, "path") || haskey(entry, "git-tree-sha1"), entries)
+        uuids = Set(entry["uuid"] for entry in entries)
+        @test all(in(uuids), values(TOML.parsefile(joinpath(directory, "Project.toml"))["deps"]))
+    end
+
+    # A file for a static host: compressed, in parts, and put together by the loader.
     @testset "files in parts" begin
         directory = mktempdir(scratch)
         original = joinpath(directory, "data.bin")
