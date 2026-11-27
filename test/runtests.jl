@@ -221,6 +221,12 @@ try
                 "using FileWatching; path = joinpath(mktempdir(), \"watched.txt\"); write(path, \"a\"); task = @async watch_file(path, 5); sleep(0.2); write(path, \"b\"); event = fetch(task); event.changed, event.timedout",
                 "watch_file(path, 0.1).timedout",
                 "directory = mktempdir(); task = @async watch_folder(directory, 5); sleep(0.2); write(joinpath(directory, \"new.txt\"), \"x\"); name, event = fetch(task); unwatch_folder(directory); name, event.renamed",
+                # integers and floating-point numbers of any size (GMP, MPFR), and what
+                # Base computes with them: comparing a number with an irrational one
+                "big(2)^100, factorial(big(25)), string(big(3)^50 % 1000007)",
+                "setprecision(BigFloat, 128) do; string(sqrt(big(2.0))); end",
+                "1.0 < pi, 4f0 > pi, Float64(pi, RoundUp) > Float64(pi, RoundDown), string(BigFloat(pi; precision = 80))",
+                "parse(BigInt, \"123456789012345678901234567890\") + 1, gcd(big(2)^80, big(6)^40) == big(2)^40",
                 # C functions made of Julia functions: a named one for qsort, a closure, and
                 # the one FileWatching makes to poll a file
                 "compare_numbers(a, b)::Cint = a < b ? -1 : a > b ? 1 : 0; numbers = [1.3, -2.7, 4.4, 3.1]; compare = @cfunction(compare_numbers, Cint, (Ref{Cdouble}, Ref{Cdouble})); ccall(:qsort, Cvoid, (Ptr{Cdouble}, Csize_t, Csize_t, Ptr{Cvoid}), numbers, length(numbers), sizeof(Cdouble), compare); numbers",

@@ -117,7 +117,9 @@ Julia's C sources of the exact release, compiled for wasm64:
 - **Libraries**: wasi-libc (a wasm64 port), compiler-rt, PCRE2, utf8proc, BLIS built
   with the symbol names libblastrampoline exports, LAPACK (OpenBLAS's C translation;
   its call types are made consistent by `unify-lapack.jl`), SuiteSparse's orderings,
-  FreeType.
+  FreeType, GMP and MPFR. Each is one recipe in `build-deps.sh`. A recipe also lists
+  the library's variadic functions, from its headers: a call has to know that a
+  function is variadic, and its wasm type does not say.
 
 One runtime is built per Julia release, because an image only fits the runtime of the
 version that wrote it.

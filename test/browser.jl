@@ -172,6 +172,24 @@ function type_text(page::BrowserPage, text::AbstractString)
     return nothing
 end
 
+"""
+    paste_text(page, text)
+
+Paste `text` into whatever has the keyboard focus. Unlike `type_text` this leaves the
+text as it is: an editor does not complete brackets or quotes in pasted text.
+"""
+function paste_text(page::BrowserPage, text::AbstractString)
+    run(page.application, """
+    (() => {
+        const { BrowserWindow, clipboard } = require('electron');
+        clipboard.writeText($(repr(text)));
+        BrowserWindow.fromId($(page.window.id)).webContents.paste();
+        return 1;
+    })()
+    """)
+    return nothing
+end
+
 "What the page and its workers wrote to the console, one entry per message."
 console(page::BrowserPage) = Vector{String}(run(page.application, "global.pageLog"))
 

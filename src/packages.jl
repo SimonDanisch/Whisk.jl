@@ -86,7 +86,7 @@ Julia does this itself, in a process on that system image; see
 `buildscript/precompile.jl`. The cache files go to `outdir/depot`, a depot in front of
 the usual ones, and the bitcode to `outdir/bitcode`. Both are kept: a package that has
 not changed is not compiled again. Up to `jobs` packages are compiled at the same time
-(the largest ones take a few GB each).
+(the largest ones take a few GB each), fewer on a machine that is short of memory.
 """
 function precompile_packages(packages::AbstractVector{<:AbstractString}, sysimage::AbstractString,
                              outdir::AbstractString; project::Union{Nothing,AbstractString} = Base.active_project(),
@@ -99,8 +99,11 @@ function precompile_packages(packages::AbstractVector{<:AbstractString}, sysimag
     cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage`
     project === nothing || (cmd = `$cmd --project=$project`)
     cmd = `$cmd $(joinpath(@__DIR__, "buildscript", "precompile.jl")) $listing $packages`
+    # each package is precompiled by a process of its own, of a few GB for the largest:
+    # as many side by side as the machine has memory for
+    processes = clamp(available_memory() ÷ (3 * 2^30), 1, jobs)
     cmd = addenv(cmd, "JULIA_DEPOT_PATH" => join(build_depots(depot), Sys.iswindows() ? ';' : ':'),
-                 "WHISK_BITCODE_DIR" => bitcode, "JULIA_NUM_PRECOMPILE_TASKS" => string(jobs))
+                 "WHISK_BITCODE_DIR" => bitcode, "JULIA_NUM_PRECOMPILE_TASKS" => string(processes))
     success(run(ignorestatus(cmd))) && isfile(listing) ||
         error("the packages $(join(packages, ", ")) could not be precompiled against the base image (Julia's messages are above)")
     images = PackageImage[]
@@ -127,20 +130,16 @@ function retarget(image::PackageImage, objdir::AbstractString, runtime::Runtime,
     directory = mkpath(joinpath(objdir, replace(first(splitext(library(image))), '/' => '.')))
     # what the objects were compiled from
     stamp = joinpath(directory, "compiled-from")
-    source = string(image.bitcode, '\n', mtime(image.bitcode), '\n', hash(read(symbol_index(runtime.dir))), '\n', optlevel)
+    source = string(image.bitcode, '\n', mtime(image.bitcode), '\n', binding_inputs(runtime), '\n', optlevel)
     members = read_archive(image.bitcode)
     objects = String[joinpath(directory, replace(member, r"\.bc$" => "", '#' => '_') * ".o") for (member, _) in members]
     isfile(stamp) && read(stamp, String) == source && all(isfile, objects) && return objects
     rm(stamp; force = true)
     bindings = CcallBindings(last.(members), runtime)
     names = ImageSymbols(image)
-    slots = Base.Semaphore(jobs)
-    tasks = map(members, objects) do (_, bitcode), object
-        Threads.@spawn Base.acquire(slots) do
-            write(object, retarget(bitcode, bindings, runtime, target; optlevel, image = names))
-        end
+    side_by_side(collect(zip(members, objects)); jobs) do ((_, bitcode), object)
+        write(object, retarget(bitcode, bindings, runtime, target; optlevel, image = names))
     end
-    foreach(fetch, tasks)
     close(bindings.notes)
     report_ccall_notes(bindings)
     write(stamp, source)

@@ -108,7 +108,7 @@ function base_image(userfile::AbstractString, outdir::AbstractString, objdir::Ab
         native && write(image_stamp, image_inputs(userfile, outdir, runtime; warmup, trim))
     end
 
-    objects_source = string(mtime(archive), '\0', optlevel, '\0', hash(read(symbol_index(runtime.dir))))
+    objects_source = string(mtime(archive), '\0', optlevel, '\0', binding_inputs(runtime))
     objects_stamp = joinpath(outdir, "objects-built-from")
     listing = joinpath(outdir, "base-image-objects")
     if native && isfile(objects_stamp) && read(objects_stamp, String) == objects_source && isfile(listing)
@@ -119,15 +119,11 @@ function base_image(userfile::AbstractString, outdir::AbstractString, objdir::Ab
     members = read_archive(archive)
     bindings = CcallBindings(last.(members), runtime)
     # the modules of an image are independent until they are linked
-    slots = Base.Semaphore(jobs)
-    tasks = map(members) do (member, bitcode)
-        Threads.@spawn Base.acquire(slots) do
-            object = joinpath(objdir, replace(member, r"\.bc$" => "", '#' => '_') * ".o")
-            write(object, retarget(bitcode, bindings, runtime, target; optlevel))
-            object
-        end
-    end
-    objects = String[fetch(task) for task in tasks]
+    objects = String[side_by_side(members; jobs) do (member, bitcode)
+        object = joinpath(objdir, replace(member, r"\.bc$" => "", '#' => '_') * ".o")
+        write(object, retarget(bitcode, bindings, runtime, target; optlevel))
+        object
+    end...]
     close(bindings.notes)
     report_ccall_notes(bindings)
     if native

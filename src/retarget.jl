@@ -98,3 +98,52 @@ function run_passes!(mod::LLVM.Module, tm::LLVM.TargetMachine, pipeline::String)
     end
     return mod
 end
+
+"""
+    available_memory() -> bytes
+
+The memory the machine can still hand out without swapping: `MemAvailable` on Linux,
+elsewhere what Julia reports as free.
+"""
+function available_memory()
+    meminfo = "/proc/meminfo"
+    if isfile(meminfo)
+        for line in eachline(meminfo)
+            startswith(line, "MemAvailable:") && return parse(Int, split(line)[2]) * 1024
+        end
+    end
+    return Int(Sys.free_memory())
+end
+
+"""
+    side_by_side(f, items; jobs, memory = 3 * 2^30) -> Vector
+
+`f(item)` for every item, at most `jobs` of them at the same time; the results in the
+order of the items.
+
+Compiling one module of an image takes more than a gigabyte for minutes. A machine
+that runs out of memory kills whatever is largest, which is usually not the build. So
+a further item is only started while `memory` bytes are available; one always runs.
+"""
+function side_by_side(f, items; jobs::Integer, memory::Integer = 3 * 2^30)
+    slots = Base.Semaphore(jobs)
+    start = ReentrantLock()
+    running = Threads.Atomic{Int}(0)
+    tasks = map(items) do item
+        Threads.@spawn Base.acquire(slots) do
+            lock(start) do
+                while running[] > 0 && available_memory() < memory
+                    sleep(1)
+                end
+                # what the previous one needs only shows up a moment after it started
+                Threads.atomic_add!(running, 1) > 0 && sleep(2)
+            end
+            try
+                f(item)
+            finally
+                Threads.atomic_sub!(running, 1)
+            end
+        end
+    end
+    return map(fetch, tasks)
+end

@@ -21,17 +21,17 @@ signature_letter(type::Symbol) =
     error("no signature letter for the wasm type $type")
 
 """
-    signature_string(name, signature) -> String
+    signature_string(signature, fixed_parameters = nothing) -> String
 
-The type of the C function `name` as the runtime reads it: the letter of its result
-(`v` for none) followed by the letters of its parameters. A variadic function
-([`VARIADIC_C_FUNCTIONS`](@ref)) ends in `.` in place of the pointer parameter its
+The type of a C function as the runtime reads it: the letter of its result (`v` for
+none) followed by the letters of its parameters. A variadic function, one with a
+number of `fixed_parameters`, ends in `.` in place of the pointer parameter its
 variable arguments are passed through.
 """
-function signature_string(name::String, signature::WasmSignature)
+function signature_string(signature::WasmSignature, fixed_parameters::Union{Nothing,Int} = nothing)
     result = isempty(signature.results) ? 'v' : signature_letter(only(signature.results))
     params = signature_letter.(signature.params)
-    haskey(VARIADIC_C_FUNCTIONS, name) && (params = [params[1:VARIADIC_C_FUNCTIONS[name]]; '.'])
+    fixed_parameters === nothing || (params = [params[1:fixed_parameters]; '.'])
     return string(result, params...)
 end
 
@@ -72,7 +72,7 @@ function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget())
             else
                 result = isempty(signature.results) ? LLVM.VoidType() : llvm_type(only(signature.results))
                 type = LLVM.FunctionType(result, LLVM.LLVMType[llvm_type(type) for type in signature.params])
-                letters = signature_string(name, signature)
+                letters = signature_string(signature, get(runtime.variadic, name, nothing))
                 LLVM.Constant[literal(name), LLVM.Function(mod, name, type),
                               get!(() -> literal(letters), signatures, letters)]
             end

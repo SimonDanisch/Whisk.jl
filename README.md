@@ -232,7 +232,7 @@ Not available in a module yet:
 
 - a compiler at run time: new code is interpreted (untrimmed images) or an error
   (trimmed ones)
-- CHOLMOD, GMP/MPFR (`BigInt`, `BigFloat`), libcurl
+- CHOLMOD, libcurl
 - sockets, child processes, more than one thread; pipes exist between tasks of the
   program (`Pipe()`, `redirect_stdout`)
 - `llvmcall` in interpreted code
@@ -264,7 +264,7 @@ julia --project=<env with Clang_jll and LLVM_jll> toolchain.jl   # locate the to
 ./build-compiler-rt.sh      # compiler support routines
 ./fetch-julia-src.sh        # Julia's C sources of the version in JULIA_VERSION
 jlgen/gen.sh                # generated headers
-./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS, FreeType, LAPACK bitcode
+./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS, FreeType, GMP, MPFR, LAPACK bitcode
 julia --project=.. unify-lapack.jl   # LAPACK: consistent call types, then liblapack.a
 ./build64.sh                # the runtime, into dist/<version>/
 ```

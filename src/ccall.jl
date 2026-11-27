@@ -110,21 +110,6 @@ function caches_of(lookup::LLVM.CallInst)
 end
 
 """
-Variadic C functions a `ccall` may name, with their number of fixed parameters.
-
-wasm passes variadic arguments in memory, through one extra pointer parameter, so a
-call must agree with its callee on whether it is variadic and on where the fixed
-parameters end. Native calling conventions are lenient about both, and Julia code
-relies on that in a few places. A function's wasm type does not tell whether it is
-variadic, hence the list.
-"""
-const VARIADIC_C_FUNCTIONS = Dict(
-    "jl_safe_printf" => 1, "ijl_safe_printf" => 1, "jl_printf" => 2, "ijl_printf" => 2,
-    "ijl_errorf" => 1, "ijl_exceptionf" => 2,
-    "printf" => 1, "fprintf" => 2, "sprintf" => 2, "snprintf" => 3, "sscanf" => 2,
-    "open" => 2, "fcntl" => 2, "ioctl" => 2)
-
-"""
     bind_ccalls!(mod, bindings, runtime) -> count
 
 Replace the lazily bound foreign symbols of `mod` by direct references (see the file
@@ -165,7 +150,8 @@ function bind_value!(mod::LLVM.Module, value::LLVM.Instruction, symbol::String,
     target = if signature === nothing
         haskey(globals(mod), symbol) ? globals(mod)[symbol] : GlobalVariable(mod, LLVM.Int8Type(), symbol)
     else
-        calls = [adapt_call!(call, symbol, signature, bindings.notes) for call in calls_through(value)]
+        fixed_parameters = get(runtime.variadic, symbol, nothing)
+        calls = [adapt_call!(call, symbol, signature, bindings.notes; fixed_parameters) for call in calls_through(value)]
         declare_function!(mod, symbol, isempty(calls) ? nothing : LLVM.called_type(first(calls)))
     end
     replace_uses!(value, target)
@@ -203,7 +189,8 @@ has_argument_attribute(call::LLVM.CallInst, index::Integer, name::String) =
         LLVM.API.LLVMGetEnumAttributeKindForName(name, length(name))) != C_NULL
 
 """
-    adapt_call!(call, symbol, signature, notes; coerced_struct_result = true) -> call
+    adapt_call!(call, symbol, signature, notes; fixed_parameters = nothing,
+                coerced_struct_result = true) -> call
 
 Make `call`, a `ccall` of the C function `symbol`, agree with the function's actual
 type `signature`, and return the call that replaces it (or `call` itself if it fits).
@@ -227,8 +214,8 @@ floating point, reads garbage natively; that is an error here. Calls that pass o
 types which are not a single wasm value (vectors, 128-bit integers) are left as they
 are.
 
-A variadic function ([`VARIADIC_C_FUNCTIONS`](@ref)) is called with a variadic type
-after its fixed parameters.
+A variadic function is called with a variadic type after its `fixed_parameters`, the
+number of parameters before the variable ones (see [`Runtime`](@ref), `variadic`).
 
 `coerced_struct_result` says whether an integer result may stand for a small struct.
 It does in a `ccall` compiled for the host (x86-64 returns a struct of 8 bytes as an
@@ -238,7 +225,7 @@ wasm states such a pointer itself, and there the same shape is just a result nob
 uses.
 """
 function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignature, notes::Channel{String};
-                     coerced_struct_result::Bool = true)
+                     fixed_parameters::Union{Nothing,Int} = nothing, coerced_struct_result::Bool = true)
     call_type = LLVM.called_type(call)
     arguments = collect(LLVM.arguments(call))
     result_type = return_type(call_type)
@@ -254,7 +241,7 @@ function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignatu
     mismatch(problem) = error("""
         the ccall of `$symbol` in $(name(caller)) does not match the C function: $problem.
         The call passes ($(join(passed, ','))) and expects $(returns_value ? result_type : "no result"); the function is $signature.""")
-    variadic = haskey(VARIADIC_C_FUNCTIONS, symbol)
+    variadic = fixed_parameters !== nothing
     parameters = signature.params
     # A struct the function writes through a pointer it takes as first argument. The
     # host returned it in registers: as an aggregate, or coerced to one integer.
@@ -273,7 +260,7 @@ function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignatu
         returns_value = false
     end
     returns_value && !by_reference && wasm_type(result_type) === nothing && return call
-    nfixed = variadic ? VARIADIC_C_FUNCTIONS[symbol] : length(parameters)
+    nfixed = variadic ? fixed_parameters : length(parameters)
     variadic && length(arguments) < nfixed &&
         mismatch("it passes $(length(arguments)) arguments where the variadic function has $nfixed fixed ones")
 

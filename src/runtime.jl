@@ -1,4 +1,22 @@
 """
+Variadic functions of the C library and of Julia's runtime that a `ccall` may name,
+with their number of fixed parameters.
+
+wasm passes variadic arguments in memory, through one extra pointer parameter, so a
+call must agree with its callee on whether it is variadic and on where the fixed
+parameters end. Native calling conventions are lenient about both, and Julia code
+relies on that in a few places. A function's wasm type does not tell whether it is
+variadic, so it has to be known from elsewhere: for these functions from this list,
+for the libraries of a runtime from their headers (`variadic.txt` in the runtime
+directory, written by substrate/build-deps.sh).
+"""
+const VARIADIC_C_FUNCTIONS = Dict(
+    "jl_safe_printf" => 1, "ijl_safe_printf" => 1, "jl_printf" => 2, "ijl_printf" => 2,
+    "ijl_errorf" => 1, "ijl_exceptionf" => 2,
+    "printf" => 1, "fprintf" => 2, "sprintf" => 2, "snprintf" => 3, "sscanf" => 2,
+    "open" => 2, "fcntl" => 2, "ioctl" => 2)
+
+"""
     Runtime(version = VERSION)
 
 The prebuilt wasm runtime for one Julia release: Julia's C runtime compiled to wasm64
@@ -14,6 +32,8 @@ struct Runtime
     dir::String
     "what a `ccall` can reach: a function's wasm signature, or `nothing` for a data symbol"
     symbols::Dict{String,Union{Nothing,WasmSignature}}
+    "the variadic functions among them, with their number of fixed parameters"
+    variadic::Dict{String,Int}
 end
 
 function Runtime(version::VersionNumber = VERSION)
@@ -29,10 +49,25 @@ function Runtime(version::VersionNumber = VERSION)
         name, signature = split(line, ' ')
         symbols[name] = signature == "data" ? nothing : parse(WasmSignature, signature)
     end
-    return Runtime(release, dir, symbols)
+    variadic = copy(VARIADIC_C_FUNCTIONS)
+    listing = joinpath(dir, "variadic.txt")
+    if isfile(listing)
+        for line in eachline(listing)
+            name, fixed_parameters = split(line, ' ')
+            variadic[name] = parse(Int, fixed_parameters)
+        end
+    end
+    return Runtime(release, dir, symbols, variadic)
 end
 
 symbol_index(dir::AbstractString) = joinpath(dir, "symbols.txt")
+
+"""
+What decides how the `ccall`s of an image are bound, as one number: the symbols of the
+runtime with their types, and which of them are variadic. Objects compiled against
+one runtime are not reused with another.
+"""
+binding_inputs(runtime::Runtime) = hash((read(symbol_index(runtime.dir)), sort!(collect(runtime.variadic))))
 
 "The archives of a runtime directory in link order: the runtime itself, then the libraries."
 function archives(dir::AbstractString)
