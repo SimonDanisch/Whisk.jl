@@ -513,6 +513,7 @@ const TASK_FINISHED = Symbol('Julia task finished');
  *   wake       ends the current wait early, or null
  *   start      begins a new execution (set once the module is instantiated)
  *   exports    the module's exports (set once the module is instantiated)
+ *   onmessage  receives the messages Julia posts to the host
  */
 function hostImports(host) {
   // A private word of shared memory to sleep on; nobody ever notifies it. Shared memory
@@ -580,16 +581,23 @@ function hostImports(host) {
     return BigInt(index);
   }
 
+  // Julia posts a message to the host (WhiskHost.post): the bytes are copied out of the
+  // module's memory, which Julia may reuse as soon as this returns.
+  function post(pointer, length) {
+    host.onmessage(new Uint8Array(host.exports.memory.buffer, Number(pointer), Number(length)).slice());
+  }
+
   if (!CAN_SUSPEND) {
     return {
       wait,
       trampoline,
+      post,
       switch() {
         throw new Error('Julia switched to another task, which needs JavaScript Promise Integration (WebAssembly.Suspending); this engine does not have it');
       },
     };
   }
-  return { wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo), trampoline };
+  return { wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo), trampoline, post };
 }
 
 // --- call trampolines ---------------------------------------------------------------
@@ -694,6 +702,8 @@ function consoleOutput() {
  * @param {(fd: number, text: string) => void} [options.output]  receives stdout/stderr
  * @param {FileSystem} [options.files]  the module's file system (default: an empty one)
  * @param {object} [options.environment]  the module's environment variables
+ * @param {(message: Uint8Array) => void} [options.onmessage]  receives the messages the
+ *        Julia program posts (`WhiskHost.post`)
  * @param {object} [options.env]  functions for the module's `env` imports (JS callbacks
  *        the Julia program declared)
  * @param {boolean} [options.init=true]  start the Julia runtime now; with `false` it
@@ -703,12 +713,14 @@ function consoleOutput() {
  *   `exports` are the module's functions as plain calls: fastest, but such a call
  *   cannot wait for events or run other Julia tasks (`@async`, `Channel`, a `Timer`
  *   callback). `async` has the same functions returning promises, which can.
- *   `wake(handle)` delivers an event to Julia from outside: it signals the
- *   `Base.AsyncCondition` whose handle address is `handle`, ending a wait of the event
- *   loop.
+ *   `post(bytes)` sends a message to the Julia program (`WhiskHost.messages`); it can
+ *   be called at any time, also while an `async` call is pending, which is how a
+ *   program that never returns is talked to.
+ *   `wake(handle)` signals the `Base.AsyncCondition` whose handle address is `handle`.
  */
 export async function instantiate(wasm, options = {}) {
-  const { output = consoleOutput(), files = new FileSystem(), environment = {}, env = {}, init = true } = options;
+  const { output = consoleOutput(), files = new FileSystem(), environment = {}, env = {}, init = true,
+          onmessage = () => {} } = options;
   const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
   let memory;
   files.mkdir('/tmp');                 // Julia's tempdir(), which it expects to exist
@@ -718,7 +730,7 @@ export async function instantiate(wasm, options = {}) {
     if (imp.module === 'wasi_snapshot_preview1' && !(imp.name in wasi))
       wasi[imp.name] = () => ERRNO.NOSYS;
   }
-  const host = { call: null, suspended: new Map(), wake: null, start: null, exports: null };
+  const host = { call: null, suspended: new Map(), wake: null, start: null, exports: null, onmessage };
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: wasi, whisk: hostImports(host), env,
   });
@@ -739,7 +751,15 @@ export async function instantiate(wasm, options = {}) {
     exports.uv_async_send(handle);
     host.wake?.();
   };
-  return { instance, exports, async: CAN_SUSPEND ? asyncExports(exports, host) : undefined, memory, files, wake };
+  // These exports only queue the message and flag the event loop, so they may run
+  // while the module is suspended in a wait, which is then ended.
+  const post = (bytes) => {
+    const data = exports.whisk_message_buffer(BigInt(bytes.length));
+    new Uint8Array(memory.buffer, Number(data), bytes.length).set(bytes);
+    exports.whisk_message_deliver(data);
+    host.wake?.();
+  };
+  return { instance, exports, async: CAN_SUSPEND ? asyncExports(exports, host) : undefined, memory, files, wake, post };
 }
 
 /**

@@ -108,6 +108,23 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
         @test 40 <= parse(Float64, results[end]) < 400
     end
 
+    # A program that never returns: it runs in Julia's event loop and exchanges
+    # messages with its host.
+    @testset "messages between host and program" begin
+        file = joinpath(@__DIR__, "apps", "messages.jl")
+        warmup = """
+            @async (WhiskHost.deliver("abc"); sleep(0.02); WhiskHost.deliver("stop"))
+            messages_serve()
+            """
+        wasm = Whisk.build(file, mktempdir(); exports = ["messages_serve"], warmup)
+        node = Sys.which("node")
+        sent = ["first", "second message", "third"]
+        served, replies... = split(readchomp(`$node $(joinpath(@__DIR__, "messages.mjs")) $wasm $sent`), '\t')
+        @test served == "3"
+        @test replies[1:3] == reverse.(sent)
+        @test replies[4] == "the timer ran"
+    end
+
     # The whole system image with the source of its methods: a module that evaluates
     # Julia source text it has never seen. New code runs in the interpreter, which makes
     # its own foreign calls. The build takes about two minutes and 1.5 GB per job.

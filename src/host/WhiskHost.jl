@@ -1,0 +1,99 @@
+# WhiskHost — messages between a Julia program in a Whisk module and its host.
+#
+# Include this file in a program that keeps running: a notebook kernel, a user
+# interface. Such a program does not return to the host between events. It is started
+# once, through `julia.async`, and from then on Julia's event loop runs inside that one
+# call; the host and Julia talk by sending each other messages (byte vectors):
+#
+#     include(".../WhiskHost.jl")
+#     Base.@ccallable function serve()::Cint
+#         for message in WhiskHost.messages()       # waits for the host
+#             WhiskHost.post(reply_to(message))
+#         end
+#         return 0
+#     end
+#
+#     const julia = await instantiate(wasm, { onmessage: (bytes) => ... });
+#     julia.async.serve();                          // not awaited: it runs until the page closes
+#     julia.post(bytes);
+#
+# The same code runs in ordinary Julia, where the "host" is whoever calls `deliver` and
+# reads `posted()`. That is what a warm-up run and tests use.
+
+module WhiskHost
+
+"Messages from the host that no one has taken yet."
+const INBOX = Channel{Vector{UInt8}}(Inf)
+"In ordinary Julia: what the program posted to its (absent) host."
+const OUTBOX = Channel{Vector{UInt8}}(Inf)
+"The task that moves messages from the runtime's queue into `INBOX`, once started."
+const LISTENER = Ref{Task}()
+
+"Whether this is a Whisk module: the one Julia runtime without a JIT."
+in_module() = ccall(:jl_get_JIT, Ref{String}, ()) == "none"
+
+"Move the messages the host delivers from the runtime's queue into `INBOX`, forever."
+function listen()
+    condition = Base.AsyncCondition()
+    ccall(:whisk_message_listen, Cvoid, (Ptr{Cvoid},), condition.handle)
+    try
+        while true
+            wait(condition)
+            while true
+                length = Ref{Csize_t}(0)
+                data = ccall(:whisk_message_take, Ptr{UInt8}, (Ref{Csize_t},), length)
+                data == C_NULL && break
+                message = copy(unsafe_wrap(Array, data, length[]))
+                ccall(:whisk_message_free, Cvoid, (Ptr{UInt8},), data)
+                put!(INBOX, message)
+            end
+        end
+    catch err
+        # nobody waits for this task, so its failure would go unseen
+        Base.showerror_nostdio(err, "WhiskHost: the task that receives the host's messages failed")
+        rethrow()
+    end
+end
+
+# The listener only runs in a module, so a warm-up run in ordinary Julia never reaches
+# it. A trimmed image keeps what is reachable from its entry points; this makes the
+# listener one.
+Base.Experimental.entrypoint(listen, ())
+
+"""
+    messages() -> Channel{Vector{UInt8}}
+
+The messages the host sends, in order. Taking from the channel waits for the next one;
+while it waits, other Julia tasks and timers run.
+"""
+function messages()
+    if in_module() && !isassigned(LISTENER)
+        # the function itself is the task's code: a closure around it would be a
+        # further method for a trimmed image to know about
+        LISTENER[] = schedule(Task(listen))
+    end
+    return INBOX
+end
+
+"""
+    post(message)
+
+Send `message` (a byte vector or a string) to the host: it arrives as a `Uint8Array`
+at the `onmessage` function given to the loader.
+"""
+function post(message::Union{Vector{UInt8},String})
+    if in_module()
+        GC.@preserve message ccall(:whisk_message_post, Cvoid, (Ptr{UInt8}, Csize_t), pointer(message), sizeof(message))
+    else
+        put!(OUTBOX, Vector{UInt8}(message))
+    end
+    return nothing
+end
+
+"In ordinary Julia: act as the host and send `message` to the program."
+deliver(message::Union{Vector{UInt8},String}) = (put!(INBOX, Vector{UInt8}(message)); nothing)
+
+"In ordinary Julia: the messages the program posted, as a channel."
+posted() = OUTBOX
+
+end # module WhiskHost

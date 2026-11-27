@@ -143,6 +143,16 @@ export `whisk_fiber_start`. A finished task's stack is unwound by an exception t
 only the loader catches. Plain calls (`julia.exports`) still work as long as nothing
 switches tasks or waits without limit.
 
+### Messages
+
+While a program waits in the event loop it is inside one call that has not returned,
+so the host cannot call its exports, and one pending `julia.async` call is all there
+can be. Host and program exchange byte messages instead (`src/whisk_messages.c`,
+`src/host/WhiskHost.jl`): the host queues a message with two exports that touch only
+the queue and a libuv wake-up flag, which is safe while the module is suspended, and
+then ends the wait; a Julia task moves queued messages into a `Channel`. The other
+direction is the import `whisk.post`.
+
 ### Running code that was not compiled
 
 A trimmed image has no method source; calling a method without compiled code is a

@@ -75,6 +75,25 @@ await julia.async.simulate(1000n);      // may run other tasks, sleep, wait for 
 This uses JavaScript Promise Integration (`WebAssembly.Suspending`). It was run on
 node 26 (V8); Safari does not have it. A task switch costs about 2 µs.
 
+A program that keeps running (a notebook kernel, a user interface) is started once
+and then exchanges messages with the page. `src/host/WhiskHost.jl` is the Julia side:
+
+```julia
+include("WhiskHost.jl")
+Base.@ccallable function serve()::Cint
+    for message in WhiskHost.messages()          # waits; tasks and timers keep running
+        WhiskHost.post(reply_to(message))
+    end
+    return 0
+end
+```
+
+```js
+const julia = await instantiate(wasm, { onmessage: (bytes) => show(bytes) });
+julia.async.serve();          // runs until the page closes
+julia.post(bytes);            // at any time
+```
+
 ## Running code the module was not built with
 
 With `trim = :no` the image is the whole Julia system image, with the source of every
