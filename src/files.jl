@@ -88,7 +88,39 @@ function stage(root::AbstractString, path::AbstractString, build_depot::Abstract
 end
 
 """
-    bundle_files(output; project = Base.active_project(), images = PackageImage[]) -> output
+    stage_artifacts(root, package, jll, build_depot)
+
+Put the artifacts of the package in the directory `package` below `root`: those its
+`Artifacts.toml` names and the host has installed.
+
+A package finds its artifact when it is used and fails if the directory is missing.
+For a data artifact (fonts, images) the files are copied. The artifact of a JLL
+package (`jll`) holds native libraries for the host, which are of no use to a module
+(the library is linked in, or absent), so only the directory is made.
+"""
+function stage_artifacts(root::AbstractString, package::AbstractString, jll::Bool, build_depot::AbstractString)
+    toml = joinpath(package, "Artifacts.toml")
+    isfile(toml) || return nothing
+    for (_, entries) in Base.parsed_toml(toml)
+        # one entry, or one per platform
+        for entry in (entries isa AbstractVector ? entries : [entries])
+            hash = get(entry, "git-tree-sha1", nothing)
+            hash isa String || continue
+            for depot in DEPOT_PATH
+                directory = joinpath(depot, "artifacts", hash)
+                isdir(directory) || continue
+                target = joinpath(root, virtual_path(directory, build_depot))
+                jll ? mkpath(target) : copy_tree(Returns(false), directory, target)
+                break
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    bundle_files(output; project = Base.active_project(), images = PackageImage[], files = String[],
+                 build_depot = "") -> output
 
 Write the tar archive `output` with the files an untrimmed module expects in its file
 system, at the paths it looks for them:
@@ -99,13 +131,20 @@ system, at the paths it looks for them:
   `using` finds the packages the module was built with;
 * for each of the package `images` linked into the module, what Julia's loader checks
   before it uses one: the cache file, a placeholder for its library, and the source
-  files the package was compiled from.
+  files the package was compiled from; and the package's artifacts
+  ([`stage_artifacts`](@ref));
+* `files`: further files and directories of the host, each at the place it has in
+  the module ([`virtual_path`](@ref)): caches and data a package keeps in the depot.
+
+`build_depot` is the depot the package images were precompiled into
+([`precompile_packages`](@ref)).
 
 The host unpacks it into the module's file system before starting Julia:
 `files.unpack(bytes)` with a `FileSystem` of `js/whisk.mjs`.
 """
 function bundle_files(output::AbstractString; project::Union{Nothing,AbstractString} = Base.active_project(),
-                      images::Vector{PackageImage} = PackageImage[])
+                      images::Vector{PackageImage} = PackageImage[], files::AbstractVector{<:AbstractString} = String[],
+                      build_depot::AbstractString = "")
     version = "v$(VERSION.major).$(VERSION.minor)"
     mktempdir() do root
         stdlib = joinpath(root, VIRTUAL_JULIA, "share", "julia", "stdlib", version)
@@ -120,8 +159,11 @@ function bundle_files(output::AbstractString; project::Union{Nothing,AbstractStr
             manifest = Base.project_file_manifest_path(project)
             manifest === nothing || cp(manifest, joinpath(environment, "Manifest.toml"))
         end
+        for path in files
+            target = joinpath(root, virtual_path(path, build_depot))
+            isdir(path) ? copy_tree(Returns(false), path, target) : (mkpath(dirname(target)); cp(path, target; force = true))
+        end
         for image in images
-            build_depot = dirname(dirname(dirname(dirname(image.cachefile))))    # <depot>/compiled/<version>/<Package>
             cache = joinpath(root, virtual_path(image.cachefile, build_depot))
             mkpath(dirname(cache))
             write(cache, cache_file_for_module(image.cachefile))
@@ -130,11 +172,11 @@ function bundle_files(output::AbstractString; project::Union{Nothing,AbstractStr
             for include in includes
                 ispath(include.filename) && stage(root, include.filename, build_depot)
             end
-            # the package's own project file, next to its `src`
-            if !isempty(includes)
-                package_project = joinpath(dirname(dirname(first(includes).filename)), "Project.toml")
-                isfile(package_project) && stage(root, package_project, build_depot)
-            end
+            isempty(includes) && continue
+            # the package's own project file, next to its `src`, and its artifacts
+            package = dirname(dirname(first(includes).filename))
+            isfile(joinpath(package, "Project.toml")) && stage(root, joinpath(package, "Project.toml"), build_depot)
+            stage_artifacts(root, package, endswith(image.id.name, "_jll"), build_depot)
         end
         Tar.create(root, output)
     end

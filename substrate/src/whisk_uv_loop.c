@@ -16,6 +16,7 @@
 #include <time.h>
 #include "uv.h"
 #include "whisk_host.h"
+#include "whisk_uv.h"
 
 // handle flags, numbered as in libuv (jl_uv.c sets UV_HANDLE_CLOSED itself)
 enum { HANDLE_CLOSING = 0x01, HANDLE_CLOSED = 0x02, HANDLE_ACTIVE = 0x04, HANDLE_REF = 0x08 };
@@ -49,7 +50,8 @@ uint64_t uv_now(const uv_loop_t *loop) { return loop->time; }
 
 int uv_loop_alive(const uv_loop_t *loop)
 {
-    return loop->active_handles > 0 || loop->finished_work != NULL || loop->closing != NULL;
+    return loop->active_handles > 0 || loop->finished_work != NULL || loop->closing != NULL ||
+           loop->finished_writes != NULL || loop->finished_shutdowns != NULL;
 }
 
 // --- handles ------------------------------------------------------------------------------
@@ -68,7 +70,7 @@ void whisk_uv_handle_init(uv_loop_t *loop, uv_handle_t *handle, uv_handle_type t
     loop->handles = handle;
 }
 
-static void handle_start(uv_handle_t *handle)
+void whisk_uv_handle_start(uv_handle_t *handle)
 {
     if (handle->flags & HANDLE_ACTIVE)
         return;
@@ -77,7 +79,7 @@ static void handle_start(uv_handle_t *handle)
         handle->loop->active_handles++;
 }
 
-static void handle_stop(uv_handle_t *handle)
+void whisk_uv_handle_stop(uv_handle_t *handle)
 {
     if (!(handle->flags & HANDLE_ACTIVE))
         return;
@@ -129,7 +131,9 @@ void uv_close(uv_handle_t *handle, uv_close_cb close_cb)
     uv_loop_t *loop = handle->loop;
     if (handle->type == UV_TIMER)
         uv_timer_stop((uv_timer_t*)handle);
-    handle_stop(handle);
+    else if (handle->type == UV_NAMED_PIPE)
+        whisk_uv_pipe_closing((uv_pipe_t*)handle);
+    whisk_uv_handle_stop(handle);
     handle->flags |= HANDLE_CLOSING;
     handle->close_cb = close_cb;
     // the callback runs from the loop, never from inside uv_close
@@ -214,7 +218,7 @@ int uv_timer_start(uv_timer_t *handle, uv_timer_cb cb, uint64_t timeout, uint64_
         link = &(*link)->next_timer;
     handle->next_timer = *link;
     *link = handle;
-    handle_start((uv_handle_t*)handle);
+    whisk_uv_handle_start((uv_handle_t*)handle);
     return 0;
 }
 
@@ -227,7 +231,7 @@ int uv_timer_stop(uv_timer_t *handle)
         link = &(*link)->next_timer;
     *link = handle->next_timer;
     handle->next_timer = NULL;
-    handle_stop((uv_handle_t*)handle);
+    whisk_uv_handle_stop((uv_handle_t*)handle);
     return 0;
 }
 
@@ -267,7 +271,7 @@ int uv_async_init(uv_loop_t *loop, uv_async_t *async, uv_async_cb async_cb)
     whisk_uv_handle_init(loop, (uv_handle_t*)async, UV_ASYNC);
     async->async_cb = async_cb;
     async->pending = 0;
-    handle_start((uv_handle_t*)async);
+    whisk_uv_handle_start((uv_handle_t*)async);
     return 0;
 }
 
@@ -337,7 +341,7 @@ int uv_cancel(uv_req_t *req) { (void)req; return UV_EBUSY; }
 static double wait_timeout(const uv_loop_t *loop)
 {
     if (loop->stop_flag != 0 || loop->active_handles == 0 || loop->finished_work != NULL ||
-        loop->closing != NULL || loop->async_pending)
+        loop->closing != NULL || loop->async_pending || whisk_uv_streams_pending(loop))
         return 0;
     if (loop->timers == NULL)
         return -1;
@@ -352,8 +356,9 @@ int uv_run(uv_loop_t *loop, uv_run_mode mode)
     while (alive && loop->stop_flag == 0) {
         uv_update_time(loop);
         run_timers(loop);
-        int can_wait = loop->finished_work == NULL;
+        int can_wait = loop->finished_work == NULL && !whisk_uv_streams_pending(loop);
         run_finished_work(loop);
+        whisk_uv_streams_run(loop);
         double timeout = 0;
         if ((mode == UV_RUN_ONCE && can_wait) || mode == UV_RUN_DEFAULT)
             timeout = wait_timeout(loop);

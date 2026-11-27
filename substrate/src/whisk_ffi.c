@@ -348,15 +348,17 @@ jl_value_t *jl_wasm_foreigncall(jl_value_t **operands, size_t noperands, jl_meth
     uint64_t returned = 0;
     trampoline_for(call_signature, nactual)(target, slots, &returned);
 
-    // a result the call does not use is ignored; one it uses must be there
+    // A result the call does not use is ignored. A result the function does not have
+    // is whatever a register holds natively; here it is zero.
     if (declared[0] != 'v' && declared[0] != actual[0]) {
-        if (declared[0] == CLASS_I64 && actual[0] == CLASS_I32)
+        if (actual[0] == 'v')
+            returned = 0;
+        else if (declared[0] == CLASS_I64 && actual[0] == CLASS_I32)
             returned = (uint64_t)(int64_t)(int32_t)returned;
         else if (declared[0] == CLASS_I32 && actual[0] == CLASS_I64)
             returned = (uint32_t)returned;
         else
-            mismatch(symbol, declared, actual[0] == 'v' ? "it uses the result of a function that returns nothing" :
-                     "the result is an integer where the function returns a floating-point number, or the reverse");
+            mismatch(symbol, declared, "the result is an integer where the function returns a floating-point number, or the reverse");
     }
 
     switch (result_class) {

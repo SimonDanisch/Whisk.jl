@@ -47,17 +47,16 @@ int sigaltstack(const stack_t *ss, stack_t *old_ss) { (void)ss; (void)old_ss; er
 // growing the linear memory, which hands out zero-filled 64 KiB pages that the engine
 // commits lazily: the same contract. Memory cannot be returned to the host, so
 // unmapped regions are kept and handed out again.
+//
+// A file has no pages to share with the linear memory, so mapping one copies it. That
+// is exact for what Mmap.mmap is mostly used for, reading a file as an array. A mapping
+// whose writes have to reach the file is refused.
 #define WASM_PAGE 65536u
 typedef struct region { size_t pages; struct region *next; } region_t;
 static region_t *free_regions;
 
-void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset)
+static void *map_pages(size_t len)
 {
-    (void)addr; (void)prot; (void)offset;
-    if (!(flags & MAP_ANONYMOUS) || (flags & MAP_FIXED) || fd != -1 || len == 0) {
-        errno = ENOTSUP;                 // files cannot be mapped
-        return MAP_FAILED;
-    }
     size_t pages = (len + WASM_PAGE - 1) / WASM_PAGE;
     for (region_t **link = &free_regions; *link != NULL; link = &(*link)->next) {
         region_t *region = *link;
@@ -73,6 +72,39 @@ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset)
         return MAP_FAILED;
     }
     return (void*)(old_pages * (size_t)WASM_PAGE);
+}
+
+void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset)
+{
+    (void)addr;
+    if ((flags & MAP_FIXED) || len == 0) {
+        errno = ENOTSUP;
+        return MAP_FAILED;
+    }
+    if (flags & MAP_ANONYMOUS)
+        return map_pages(len);
+    if ((flags & MAP_SHARED) && (prot & PROT_WRITE)) {
+        errno = ENOTSUP;
+        return MAP_FAILED;
+    }
+    char *memory = map_pages(len);
+    if (memory == MAP_FAILED)
+        return MAP_FAILED;
+    // bytes past the end of the file stay zero, as in the last page of a real mapping
+    size_t copied = 0;
+    while (copied < len) {
+        ssize_t n = pread(fd, memory + copied, len - copied, offset + (off_t)copied);
+        if (n < 0) {
+            int error = errno;
+            munmap(memory, len);
+            errno = error;
+            return MAP_FAILED;
+        }
+        if (n == 0)
+            break;
+        copied += (size_t)n;
+    }
+    return memory;
 }
 int munmap(void *addr, size_t len)
 {
@@ -107,7 +139,18 @@ unsigned geteuid(void) { return 0; }
 // one statically linked module: no loaded objects to enumerate or query
 int dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*), void *data) { (void)callback; (void)data; return 0; }
 int dlinfo(void *handle, int request, void *info) { (void)handle; (void)request; (void)info; return -1; }
-int dup2(int oldfd, int newfd) { (void)oldfd; (void)newfd; errno = ENOSYS; return -1; }
+// A module is not a host on a network; it answers to the conventional name.
+int gethostname(char *name, size_t length)
+{
+    static const char host[] = "localhost";
+    if (length < sizeof(host)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(name, host, sizeof(host));
+    return 0;
+}
+
 // BSD's futimes, which Base calls directly (`touch`); the libc has POSIX's futimens.
 // NULL means "now" for both.
 int futimes(int fd, const struct timeval times[2])

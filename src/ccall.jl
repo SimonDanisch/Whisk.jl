@@ -219,8 +219,8 @@ of the host. Native conventions hide what wasm does not:
 * Surplus arguments are ignored, and missing ones are whatever the register holds.
   Surplus ones are dropped. Missing ones are passed as zero, and the call is noted in
   `notes`, since its declaration is wrong.
-* An unused result is ignored, and so is a declared result that the function does not
-  have, as long as the call does not use it.
+* An unused result is ignored. A declared result that the function does not have is
+  zero, and the call is noted if it uses the result.
 
 A call that expects a result from a function without one, or confuses integers and
 floating point, reads garbage natively; that is an error here. Calls that pass other
@@ -262,10 +262,14 @@ function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignatu
                    length(parameters) == length(arguments) + 1 && first(parameters) === :i64 &&
                    (coerced_struct_result || wasm_type(result_type) === nothing)
     by_reference && (parameters = parameters[2:end])
-    if returns_value && !by_reference && isempty(signature.results)
-        # a result that is declared but never looked at (Fortran subroutines declared
-        # as `int` functions in C) is no result
-        isempty(uses(call)) || mismatch("the function returns nothing")
+    # A result that is declared and that the function does not have. Never looked at
+    # (Fortran subroutines declared as `int` functions in C), it is no result. A call
+    # that uses it reads whatever the register holds natively; it gets zero, and is
+    # noted.
+    missing_result = returns_value && !by_reference && isempty(signature.results)
+    if missing_result
+        wasm_type(result_type) === nothing && mismatch("the function returns nothing")
+        isempty(uses(call)) || put!(notes, "`$symbol` returns nothing and is called for a result")
         returns_value = false
     end
     returns_value && !by_reference && wasm_type(result_type) === nothing && return call
@@ -320,6 +324,7 @@ function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignatu
                   nothing
     end
     result === nothing || replace_uses!(call, result)
+    missing_result && replace_uses!(call, LLVM.null(result_type))
     erase!(call)
     return replacement
 end

@@ -1,5 +1,5 @@
 // whisk_uv_unsupported.c — the part of libuv a wasm module has no counterpart for:
-// terminals, pipes, sockets, name resolution and child processes.
+// terminals, sockets, name resolution and child processes.
 //
 // Julia's stdio setup (init.c) and jl_uv.c name these functions, so they exist. Each
 // reports UV_ENOSYS and leaves no handle behind, with one exception noted at uv_spawn.
@@ -12,8 +12,6 @@
 int uv_tty_init(uv_loop_t *loop, uv_tty_t *handle, uv_os_fd_t fd, int readable) { (void)loop; (void)handle; (void)fd; (void)readable; return UV_ENOSYS; }
 int uv_tty_set_mode(uv_tty_t *handle, uv_tty_mode_t mode) { (void)handle; (void)mode; return UV_ENOSYS; }
 int uv_tty_reset_mode(void) { return 0; }    // no terminal mode was ever changed
-int uv_pipe_init(uv_loop_t *loop, uv_pipe_t *handle, int ipc) { (void)loop; (void)handle; (void)ipc; return UV_ENOSYS; }
-int uv_pipe_open(uv_pipe_t *handle, uv_os_fd_t file) { (void)handle; (void)file; return UV_ENOSYS; }
 int uv_tcp_init(uv_loop_t *loop, uv_tcp_t *handle) { (void)loop; (void)handle; return UV_ENOSYS; }
 int uv_tcp_open(uv_tcp_t *handle, uv_os_sock_t sock) { (void)handle; (void)sock; return UV_ENOSYS; }
 int uv_tcp_bind(uv_tcp_t *handle, const struct sockaddr *addr, unsigned int flags) { (void)handle; (void)addr; (void)flags; return UV_ENOSYS; }
@@ -27,13 +25,6 @@ int uv_udp_send(uv_udp_send_t *req, uv_udp_t *handle, const uv_buf_t bufs[], uns
     (void)req; (void)handle; (void)bufs; (void)nbufs; (void)addr; (void)send_cb;
     return UV_ENOSYS;
 }
-int uv_write(uv_write_t *req, uv_stream_t *handle, const uv_buf_t bufs[], unsigned int nbufs, uv_write_cb cb)
-{
-    (void)req; (void)handle; (void)bufs; (void)nbufs; (void)cb;
-    return UV_ENOSYS;
-}
-int uv_is_readable(const uv_stream_t *handle) { (void)handle; return 0; }
-int uv_is_writable(const uv_stream_t *handle) { (void)handle; return 0; }
 int uv_getaddrinfo(uv_loop_t *loop, uv_getaddrinfo_t *req, uv_getaddrinfo_cb getaddrinfo_cb,
                    const char *node, const char *service, const struct addrinfo *hints)
 {

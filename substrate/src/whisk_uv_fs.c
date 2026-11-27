@@ -18,6 +18,7 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include "uv.h"
+#include "whisk_uv.h"
 
 int uv_translate_sys_error(int sys_errno)
 {
@@ -156,6 +157,11 @@ int uv_fs_write(uv_loop_t *loop, uv_fs_t *req, uv_file file, const uv_buf_t bufs
     FS_BEGIN(req, loop, NULL, cb);
     ssize_t total = 0;
     for (unsigned int i = 0; i < nbufs; i++) {
+        // stdout and stderr may have been redirected (dup2 in whisk_uv_pipe.c)
+        if (whisk_uv_redirected_write(&file, bufs[i].base, bufs[i].len)) {
+            total += (ssize_t)bufs[i].len;
+            continue;
+        }
         ssize_t n = offset < 0 ? write(file, bufs[i].base, bufs[i].len)
                                : pwrite(file, bufs[i].base, bufs[i].len, offset + total);
         if (n < 0)

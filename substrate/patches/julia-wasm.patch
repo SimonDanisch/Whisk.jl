@@ -184,7 +184,32 @@ diff -ruN julia-src.orig/src/threading.c julia-src/src/threading.c
 diff -ruN julia-src.orig/src/toplevel.c julia-src/src/toplevel.c
 --- a/src/toplevel.c
 +++ b/src/toplevel.c
-@@ -393,7 +393,10 @@
+@@ -71,6 +71,16 @@
+         ct->world_age = last_age;
+     }
+     JL_CATCH {
++#if defined(__wasm__)
++        // wasm: an initializer may need what a module does not have (a native library
++        // that is not linked in, the network, a terminal). The failure is reported
++        // and the Julia module stays loaded; using what was not set up fails where
++        // it is used.
++        ct->world_age = last_age;
++        jl_printf(JL_STDERR, "WARNING: module %s could not be initialized: ", jl_symbol_name(m->name));
++        jl_static_show(JL_STDERR, jl_current_exception(ct));
++        jl_printf(JL_STDERR, "\n");
++#else
+         if (jl_initerror_type == NULL) {
+             jl_rethrow();
+         }
+@@ -78,6 +88,7 @@
+             jl_rethrow_other(jl_new_struct(jl_initerror_type, m->name,
+                                            jl_current_exception(ct)));
+         }
++#endif
+     }
+ }
+ 
+@@ -393,7 +404,10 @@
          return;
      }
      else if (head == jl_foreigncall_sym) {

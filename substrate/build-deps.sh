@@ -6,8 +6,9 @@
 #   SuiteSparse  the fill-reducing orderings AMD, CAMD, COLAMD and CCOLAMD
 #   BLIS         BLAS and CBLAS (Julia's own BLAS, OpenBLAS, has no wasm target)
 #   LAPACK       the reference LAPACK, in the C translation OpenBLAS ships
-# Output: <sysroot>/lib/wasm64-wasip1/lib{pcre2-8,utf8proc,suitesparse,blis,lapack}.a and
-# the utf8proc header.
+#   FreeType     font loading and glyph rendering (FreeType2_jll)
+# Output: <sysroot>/lib/wasm64-wasip1/lib{pcre2-8,utf8proc,suitesparse,blis,lapack,freetype}.a
+# and the utf8proc header.
 # Modules only contain what they call: the linker drops the rest.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,6 +22,7 @@ UTF8PROC_VERSION=2.10.0
 SUITESPARSE_VERSION=7.8.3
 BLIS_VERSION=2.1
 OPENBLAS_VERSION=0.3.29
+FREETYPE_VERSION=2.15.0
 mkdir -p "$SRC"
 
 cc() {
@@ -130,3 +132,24 @@ ls "$L"/SRC/*.c "$L"/INSTALL/{dlamch,slamch,ilaver,droundup_lwork,sroundup_lwork
   | xargs -P "$(nproc)" -I{} sh -c '"$0" -O2 -w -DLAPACK_ILP64 -include "$1" -emit-llvm -c "$3" -o "$2/$(basename "${3%.c}").bc"' \
       "$BLAS/cc" "$BLAS/blas64_names.h" "$O" {}
 echo "$O: $(ls "$O"/*.bc | wc -l) bitcode modules; now run unify-lapack.jl"
+
+# --- FreeType -----------------------------------------------------------------------
+# Its own configuration-free build: one source file per module, with the default
+# options (the bundled zlib for compressed fonts; no libpng, bzip2, HarfBuzz or
+# Brotli). The rasterizer uses setjmp, hence the wasm setjmp option.
+FT_TAG="VER-${FREETYPE_VERSION//./-}"
+T="$SRC/freetype-$FT_TAG"
+if [ ! -d "$T" ]; then
+  curl -fsSL "https://github.com/freetype/freetype/archive/refs/tags/$FT_TAG.tar.gz" | tar -xz -C "$SRC"
+fi
+O="$SRC/freetype-obj"; rm -rf "$O"; mkdir -p "$O"
+for f in base/ftsystem base/ftinit base/ftdebug base/ftbase base/ftbbox base/ftglyph base/ftbdf base/ftbitmap \
+         base/ftcid base/ftfstype base/ftgasp base/ftgxval base/ftmm base/ftotval base/ftpatent base/ftpfr \
+         base/ftstroke base/ftsynth base/fttype1 base/ftwinfnt bdf/bdf cff/cff cid/type1cid hvf/hvf pcf/pcf \
+         pfr/pfr sfnt/sfnt truetype/truetype type1/type1 type42/type42 winfonts/winfnt raster/raster sdf/sdf \
+         smooth/smooth svg/svg autofit/autofit cache/ftcache gzip/ftgzip lzw/ftlzw bzip2/ftbzip2 \
+         gxvalid/gxvalid otvalid/otvalid psaux/psaux pshinter/pshinter psnames/psnames; do
+  cc -mllvm -wasm-enable-sjlj -DFT2_BUILD_LIBRARY -I"$T/include" -c "$T/src/$f.c" -o "$O/$(basename "$f").o" &
+done
+wait
+archive "$LIB/libfreetype.a" "$O"

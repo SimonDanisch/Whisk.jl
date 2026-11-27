@@ -1,6 +1,6 @@
 """
     build(userfile, outdir; exports = String[], warmup = "", trim = :unsafe, optlevel = 3,
-          debuginfo = false, jobs = Threads.nthreads(), packages = String[],
+          debuginfo = false, jobs = Threads.nthreads(), packages = String[], files = String[],
           project = Base.active_project(), target = WasmTarget(), runtime = Runtime()) -> wasm
 
 Compile the Julia program in `userfile` to `outdir/<name>.wasm`.
@@ -28,11 +28,16 @@ images: each is compiled on its own, by Julia's precompilation, and loaded by `u
 in the module (see [`precompile_packages`](@ref)). The program in `userfile` is the
 base image they are compiled against, so it cannot use them itself. Code that does
 goes into a package, or is run from source in the module.
+
+`files` are further files and directories of the host for the module's file system
+(`trim = :no`): caches and data that packages keep in the depot, see
+[`bundle_files`](@ref).
 """
 function build(userfile::AbstractString, outdir::AbstractString;
                exports::AbstractVector{<:AbstractString} = String[], warmup::AbstractString = "",
                trim::Symbol = :unsafe, optlevel::Integer = 3, debuginfo::Bool = false,
                jobs::Integer = Threads.nthreads(), packages::AbstractVector{<:AbstractString} = String[],
+               files::AbstractVector{<:AbstractString} = String[],
                project::Union{Nothing,AbstractString} = Base.active_project(),
                target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
     isempty(packages) || trim === :no ||
@@ -42,16 +47,33 @@ function build(userfile::AbstractString, outdir::AbstractString;
                          warmup, trim, optlevel, jobs, project, native = !isempty(packages))
     images = PackageImage[]
     if !isempty(packages)
-        sysimage = link_sysimage(native_objects(outdir), joinpath(outdir, "sysimage." * Libc.Libdl.dlext))
+        sysimage = joinpath(outdir, "sysimage." * Libc.Libdl.dlext)
+        # the system image the cache files were made with stays as it is while the
+        # base image has not changed
+        mtime(sysimage) >= mtime(native_objects(outdir)) || link_sysimage(native_objects(outdir), sysimage)
         images = precompile_packages(packages, sysimage, outdir; project, jobs = min(jobs, 4))
         for image in images
             append!(objects, retarget(image, objdir, runtime, target; optlevel, jobs))
         end
     end
     wasm = joinpath(outdir, first(splitext(basename(userfile))) * ".wasm")
-    trim === :no && bundle_files(first(splitext(wasm)) * ".tar"; project, images)
+    trim === :no && bundle_files(first(splitext(wasm)) * ".tar"; project, images, files,
+                                 build_depot = joinpath(outdir, "depot"))
     # an untrimmed image keeps the source of its methods, so what is not compiled can be interpreted
     return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no, images)
+end
+
+"""
+Everything the image of `userfile` is made from, as one string: the program, the
+warm-up, the Julia version, the scripts that run in the compiling process, and whether
+the libraries their initializer handling asks about are part of the runtime
+(buildscript/platform.jl).
+"""
+function image_inputs(userfile::AbstractString, runtime::Runtime; warmup::AbstractString, trim::Symbol)
+    scripts = (read(joinpath(@__DIR__, "buildscript", name), String)
+               for name in ("buildscript.jl", "roots.jl", "platform.jl", "bitcode.jl", "compiled.jl", "observe.jl"))
+    libraries = join((haskey(runtime.symbols, symbol) for symbol in ("__gmpz_init", "mpfr_init2")), ' ')
+    return string(hash((read(userfile, String), warmup, trim, VERSION, libraries, scripts...)))
 end
 
 """
@@ -59,27 +81,36 @@ Emit the image of the program `userfile` and compile it to wasm objects in `objd
 returns their paths.
 
 With `native` (a base image for package images) the image is also written as native
-code, and the work is skipped if nothing it depends on has changed since the last
-build in `outdir`. That matters beyond the time it takes: every new base image makes
-all package images compiled against the previous one stale.
+code, and both steps are skipped while what they depend on has not changed since the
+last build in `outdir`. That matters beyond the time it takes: every new base image
+makes all package images compiled against the previous one stale. The image depends on
+the program and the build scripts; the objects also on the runtime's symbols, which
+decide how `ccall`s are bound.
 """
 function base_image(userfile::AbstractString, outdir::AbstractString, objdir::AbstractString, runtime::Runtime,
                     target::WasmTarget; warmup::AbstractString, trim::Symbol, optlevel::Integer, jobs::Integer,
                     project::Union{Nothing,AbstractString}, native::Bool)
-    stamp = joinpath(outdir, "base-image-built-from")
+    archive = joinpath(outdir, "image.bc.a")
+    image_source = image_inputs(userfile, runtime; warmup, trim)
+    image_stamp = joinpath(outdir, "image-built-from")
+    if !(native && isfile(image_stamp) && read(image_stamp, String) == image_source &&
+         isfile(archive) && isfile(native_objects(outdir)))
+        rm(image_stamp; force = true)
+        roots = isempty(warmup) ? "" :
+                trim === :no ? observe_compilation(userfile, outdir, warmup; project) :
+                observe_dispatch(userfile, outdir, warmup; trim, project)
+        emit_image(userfile, outdir, runtime; trim, roots, project, native)
+        native && write(image_stamp, image_source)
+    end
+
+    objects_source = string(mtime(archive), '\0', optlevel, '\0', hash(read(symbol_index(runtime.dir))))
+    objects_stamp = joinpath(outdir, "objects-built-from")
     listing = joinpath(outdir, "base-image-objects")
-    scripts = joinpath(@__DIR__, "buildscript")
-    source = string(read(userfile, String), '\0', warmup, '\0', trim, '\0', optlevel, '\0', VERSION, '\0',
-                    mtime(symbol_index(runtime.dir)), '\0', join((mtime(joinpath(scripts, name)) for name in readdir(scripts)), ' '))
-    if native && isfile(stamp) && read(stamp, String) == source && isfile(listing) && isfile(native_objects(outdir))
+    if native && isfile(objects_stamp) && read(objects_stamp, String) == objects_source && isfile(listing)
         objects = readlines(listing)
         all(isfile, objects) && return objects
     end
-    rm(stamp; force = true)
-    roots = isempty(warmup) ? "" :
-            trim === :no ? observe_compilation(userfile, outdir, warmup; project) :
-            observe_dispatch(userfile, outdir, warmup; trim, project)
-    archive = emit_image(userfile, outdir, runtime; trim, roots, project, native)
+    rm(objects_stamp; force = true)
     members = read_archive(archive)
     bindings = CcallBindings(last.(members), runtime)
     # the modules of an image are independent until they are linked
@@ -93,11 +124,17 @@ function base_image(userfile::AbstractString, outdir::AbstractString, objdir::Ab
     end
     objects = String[fetch(task) for task in tasks]
     close(bindings.notes)
-    notes = unique!(sort!(collect(bindings.notes)))
-    isempty(notes) || @warn "Some ccalls pass fewer arguments than their C function takes; zeros are passed for the rest." notes
+    report_ccall_notes(bindings)
     if native
         write(listing, join(objects, '\n'))
-        write(stamp, source)
+        write(objects_stamp, objects_source)
     end
     return objects
+end
+
+"Tell about the `ccall`s of an image whose declaration is wrong in a way that was papered over."
+function report_ccall_notes(bindings::CcallBindings)
+    notes = unique!(sort!(collect(bindings.notes)))
+    isempty(notes) || @warn "Some ccalls do not match their C function: missing arguments and results are zero." notes
+    return nothing
 end

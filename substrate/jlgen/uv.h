@@ -152,6 +152,8 @@ struct uv_loop_s {
     uv_handle_t *closing;       // handles whose close callback is pending
     uv_timer_t *timers;         // started timers
     struct uv_work_s *finished_work;
+    struct uv_write_s *finished_writes;     // stream requests whose callback is due
+    struct uv_shutdown_s *finished_shutdowns;
     unsigned int active_handles; // active and referenced
     _Atomic(int) async_pending;  // some async handle was sent
 };
@@ -272,7 +274,7 @@ typedef enum {
     UV_DIRENT_SOCKET, UV_DIRENT_CHAR, UV_DIRENT_BLOCK
 } uv_dirent_type_t;
 typedef struct { const char *name; uv_dirent_type_t type; } uv_dirent_t;
-typedef struct { char *base; size_t len; } uv_buf_t;
+typedef struct uv_buf_s { char *base; size_t len; } uv_buf_t;
 
 typedef struct uv_fs_s uv_fs_t;
 typedef void (*uv_fs_cb)(uv_fs_t *req);
@@ -321,38 +323,62 @@ int uv_fs_symlink(uv_loop_t *loop, uv_fs_t *req, const char *path, const char *n
 int uv_fs_readlink(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb);
 int uv_fs_realpath(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb);
 
-// --- what a wasm module does not have: streams, sockets, terminals, processes -----------
-// The types exist because Julia's stdio setup and jl_uv.c are written against them; the
-// functions report UV_ENOSYS, and no such handle ever becomes active.
+// --- streams ------------------------------------------------------------------------------
+// The one kind of stream a module has is the pipe inside the process: what one Julia
+// task writes, another reads (redirected output, `Pipe()`). A written byte is readable
+// on the loop's next turn. `uv_pipe` makes one and returns a descriptor for each end;
+// the descriptors are numbers of this library, not of the operating system.
 #define WHISK_UV_STREAM_FIELDS                                                    \
     WHISK_UV_HANDLE_FIELDS                                                        \
     size_t write_queue_size;                                                      \
     uv_shutdown_t *shutdown_req;                                                  \
     uv__io_t io_watcher;
 struct uv_stream_s { WHISK_UV_STREAM_FIELDS };
+typedef struct uv_write_s uv_write_t;
+typedef void (*uv_alloc_cb)(uv_handle_t *handle, size_t suggested_size, struct uv_buf_s *buf);
+typedef void (*uv_read_cb)(uv_stream_t *stream, ssize_t nread, const struct uv_buf_s *buf);
+typedef void (*uv_write_cb)(uv_write_t *req, int status);
+typedef void (*uv_shutdown_cb)(uv_shutdown_t *req, int status);
+typedef struct uv_pipe_s {
+    WHISK_UV_STREAM_FIELDS
+    struct whisk_pipe_s *pipe;  // the pipe this handle is an end of, once opened
+    uv_alloc_cb alloc_cb;       // set while reading
+    uv_read_cb read_cb;
+} uv_pipe_t;
+int uv_pipe(uv_file fds[2], int read_flags, int write_flags);
+int uv_pipe_init(uv_loop_t *loop, uv_pipe_t *handle, int ipc);
+int uv_pipe_open(uv_pipe_t *handle, uv_os_fd_t file);
+int uv_read_start(uv_stream_t *stream, uv_alloc_cb alloc_cb, uv_read_cb read_cb);
+int uv_read_stop(uv_stream_t *stream);
+int uv_write(uv_write_t *req, uv_stream_t *handle, const struct uv_buf_s bufs[], unsigned int nbufs,
+             uv_write_cb cb);
+int uv_shutdown(uv_shutdown_t *req, uv_stream_t *handle, uv_shutdown_cb cb);
+int uv_is_readable(const uv_stream_t *handle);
+int uv_is_writable(const uv_stream_t *handle);
+
+// --- what a wasm module does not have: sockets, terminals, processes ----------------------
+// The types exist because Julia's stdio setup and jl_uv.c are written against them; the
+// functions report UV_ENOSYS, and no such handle ever becomes active.
 typedef struct uv_tty_s { WHISK_UV_STREAM_FIELDS } uv_tty_t;
-typedef struct uv_pipe_s { WHISK_UV_STREAM_FIELDS } uv_pipe_t;
 typedef struct uv_tcp_s { WHISK_UV_STREAM_FIELDS } uv_tcp_t;
 typedef struct uv_udp_s { WHISK_UV_HANDLE_FIELDS uv__io_t io_watcher; } uv_udp_t;
 typedef struct uv_poll_s { WHISK_UV_HANDLE_FIELDS uv__io_t io_watcher; } uv_poll_t;
 typedef void (*uv_exit_cb)(uv_process_t *process, int64_t exit_status, int term_signal);
 struct uv_process_s { WHISK_UV_HANDLE_FIELDS uv_exit_cb exit_cb; int pid; };
 
-typedef struct uv_write_s uv_write_t;
 typedef struct uv_connect_s uv_connect_t;
 typedef struct uv_udp_send_s uv_udp_send_t;
 typedef struct uv_getaddrinfo_s uv_getaddrinfo_t;
 typedef struct uv_getnameinfo_s uv_getnameinfo_t;
-typedef void (*uv_write_cb)(uv_write_t *req, int status);
 typedef void (*uv_connect_cb)(uv_connect_t *req, int status);
-typedef void (*uv_shutdown_cb)(uv_shutdown_t *req, int status);
 typedef void (*uv_udp_send_cb)(uv_udp_send_t *req, int status);
 typedef void (*uv_getaddrinfo_cb)(uv_getaddrinfo_t *req, int status, struct addrinfo *res);
 typedef void (*uv_getnameinfo_cb)(uv_getnameinfo_t *req, int status, const char *hostname,
                                   const char *service);
-struct uv_write_s { WHISK_UV_REQ_FIELDS uv_stream_t *handle; uv_write_cb cb; };
+// `next_done` chains requests whose callback the loop has yet to call
+struct uv_write_s { WHISK_UV_REQ_FIELDS uv_stream_t *handle; uv_write_cb cb; int status; uv_write_t *next_done; };
 struct uv_connect_s { WHISK_UV_REQ_FIELDS uv_stream_t *handle; uv_connect_cb cb; };
-struct uv_shutdown_s { WHISK_UV_REQ_FIELDS uv_stream_t *handle; uv_shutdown_cb cb; };
+struct uv_shutdown_s { WHISK_UV_REQ_FIELDS uv_stream_t *handle; uv_shutdown_cb cb; uv_shutdown_t *next_done; };
 struct uv_udp_send_s { WHISK_UV_REQ_FIELDS uv_udp_t *handle; uv_udp_send_cb cb; };
 struct uv_getaddrinfo_s { WHISK_UV_REQ_FIELDS uv_loop_t *loop; };
 struct uv_getnameinfo_s { WHISK_UV_REQ_FIELDS uv_loop_t *loop; };
@@ -361,8 +387,6 @@ typedef enum { UV_TTY_MODE_NORMAL = 0, UV_TTY_MODE_RAW, UV_TTY_MODE_IO } uv_tty_
 int uv_tty_init(uv_loop_t *loop, uv_tty_t *handle, uv_os_fd_t fd, int readable);
 int uv_tty_set_mode(uv_tty_t *handle, uv_tty_mode_t mode);
 int uv_tty_reset_mode(void);
-int uv_pipe_init(uv_loop_t *loop, uv_pipe_t *handle, int ipc);
-int uv_pipe_open(uv_pipe_t *handle, uv_os_fd_t file);
 int uv_tcp_init(uv_loop_t *loop, uv_tcp_t *handle);
 int uv_tcp_open(uv_tcp_t *handle, uv_os_sock_t sock);
 int uv_tcp_bind(uv_tcp_t *handle, const struct sockaddr *addr, unsigned int flags);
@@ -372,10 +396,6 @@ int uv_tcp_connect(uv_connect_t *req, uv_tcp_t *handle, const struct sockaddr *a
 int uv_udp_bind(uv_udp_t *handle, const struct sockaddr *addr, unsigned int flags);
 int uv_udp_send(uv_udp_send_t *req, uv_udp_t *handle, const uv_buf_t bufs[], unsigned int nbufs,
                 const struct sockaddr *addr, uv_udp_send_cb send_cb);
-int uv_write(uv_write_t *req, uv_stream_t *handle, const uv_buf_t bufs[], unsigned int nbufs,
-             uv_write_cb cb);
-int uv_is_readable(const uv_stream_t *handle);
-int uv_is_writable(const uv_stream_t *handle);
 int uv_getaddrinfo(uv_loop_t *loop, uv_getaddrinfo_t *req, uv_getaddrinfo_cb getaddrinfo_cb,
                    const char *node, const char *service, const struct addrinfo *hints);
 int uv_getnameinfo(uv_loop_t *loop, uv_getnameinfo_t *req, uv_getnameinfo_cb getnameinfo_cb,

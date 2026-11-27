@@ -89,10 +89,17 @@ JL_DLLEXPORT jl_libhandle jl_dlopen(const char *filename, unsigned flags) JL_NOT
 }
 JL_DLLEXPORT int jl_dlclose(jl_libhandle handle) JL_NOTSAFEPOINT { (void)handle; return 0; }
 
+// Opening a library by name (Libdl.dlopen, and with it every JLL package when it is
+// loaded). A module that can find its symbols by name contains all the native code it
+// will ever have, so any library "is" the module: the open succeeds, and what the
+// library was wanted for is settled when a symbol is looked up in it. A module
+// without a symbol table has nothing to offer by name.
+extern const size_t whisk_symbol_count __attribute__((weak));
+
 JL_DLLEXPORT jl_libhandle jl_load_dynamic_library(const char *fname, unsigned flags, int throw_err)
 {
     (void)flags;
-    if (fname == NULL)
+    if (fname == NULL || &whisk_symbol_count != NULL)
         return SELF;
     if (throw_err)
         jl_errorf("could not load library \"%s\": a wasm module cannot load libraries at run time", fname);
@@ -102,7 +109,6 @@ JL_DLLEXPORT jl_libhandle jl_load_dynamic_library(const char *fname, unsigned fl
 // --- the module's symbols by name ----------------------------------------------------
 // sorted by name; defined only in modules linked with a symbol table
 extern const whisk_symbol_t whisk_symbols[] __attribute__((weak));
-extern const size_t whisk_symbol_count __attribute__((weak));
 
 static const whisk_symbol_t *find_exact(const char *name)
 {

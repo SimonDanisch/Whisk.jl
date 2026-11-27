@@ -127,7 +127,7 @@ function retarget(image::PackageImage, objdir::AbstractString, runtime::Runtime,
     directory = mkpath(joinpath(objdir, replace(first(splitext(library(image))), '/' => '.')))
     # what the objects were compiled from
     stamp = joinpath(directory, "compiled-from")
-    source = string(image.bitcode, '\n', mtime(image.bitcode), '\n', mtime(symbol_index(runtime.dir)), '\n', optlevel)
+    source = string(image.bitcode, '\n', mtime(image.bitcode), '\n', hash(read(symbol_index(runtime.dir))), '\n', optlevel)
     members = read_archive(image.bitcode)
     objects = String[joinpath(directory, replace(member, r"\.bc$" => "", '#' => '_') * ".o") for (member, _) in members]
     isfile(stamp) && read(stamp, String) == source && all(isfile, objects) && return objects
@@ -142,6 +142,7 @@ function retarget(image::PackageImage, objdir::AbstractString, runtime::Runtime,
     end
     foreach(fetch, tasks)
     close(bindings.notes)
+    report_ccall_notes(bindings)
     write(stamp, source)
     return objects
 end
