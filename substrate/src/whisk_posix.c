@@ -31,6 +31,12 @@ int getrlimit(int resource, struct rlimit *rlim)
 }
 int setrlimit(int resource, const struct rlimit *rlim) { (void)resource; (void)rlim; errno = ENOSYS; return -1; }
 int dladdr(const void *addr, Dl_info *info) { (void)addr; (void)info; return 0; }
+// wasi-libc declares the dynamic loader's functions but has none: there is nothing to
+// open, and no symbol can be found by name.
+void *dlopen(const char *file, int mode) { (void)file; (void)mode; return NULL; }
+int dlclose(void *handle) { (void)handle; return 0; }
+void *dlsym(void *restrict handle, const char *restrict name) { (void)handle; (void)name; return NULL; }
+char *dlerror(void) { return "a wasm module cannot load libraries at run time"; }
 int sigaltstack(const stack_t *ss, stack_t *old_ss) { (void)ss; (void)old_ss; errno = ENOSYS; return -1; }
 
 // --- memory mapping ---------------------------------------------------------------

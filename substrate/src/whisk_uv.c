@@ -82,6 +82,7 @@ int uv_cpumask_size(void) { return UV_ENOSYS; }
 uint64_t uv_get_total_memory(void) { return (uint64_t)4 << 30; }
 uint64_t uv_get_constrained_memory(void) { return 0; }
 
+// There is no file system yet: the working directory is its root and cannot change.
 int uv_cwd(char *buffer, size_t *size)
 {
     if (*size < 2)
@@ -89,6 +90,10 @@ int uv_cwd(char *buffer, size_t *size)
     buffer[0] = '/'; buffer[1] = '\0';
     *size = 1;
     return 0;
+}
+int uv_chdir(const char *dir)
+{
+    return (dir[0] == '/' && dir[1] == '\0') ? 0 : UV__ERR(ENOENT);
 }
 // libuv: $HOME if set, otherwise the password database. There are no users on wasm;
 // the fallback is the root of whatever file system the host provides.

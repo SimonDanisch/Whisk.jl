@@ -33,6 +33,9 @@ function build(userfile::AbstractString, outdir::AbstractString;
         end
     end
     objects = String[fetch(task) for task in tasks]
+    close(bindings.notes)
+    notes = unique!(sort!(collect(bindings.notes)))
+    isempty(notes) || @warn "Some ccalls pass fewer arguments than their C function takes; zeros are passed for the rest." notes
     wasm = joinpath(outdir, first(splitext(basename(userfile))) * ".wasm")
     return link(objects, wasm, runtime; exports, debuginfo)
 end

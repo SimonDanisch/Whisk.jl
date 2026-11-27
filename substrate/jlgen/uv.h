@@ -107,6 +107,7 @@ int uv_cpumask_size(void);
 uint64_t uv_get_total_memory(void);
 uint64_t uv_get_constrained_memory(void);
 int uv_cwd(char *buffer, size_t *size);
+int uv_chdir(const char *dir);
 int uv_os_homedir(char *buffer, size_t *size);   // $HOME, else the root directory
 
 // There is no event loop: uv_run reports "no pending events" at once.

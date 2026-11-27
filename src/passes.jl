@@ -110,6 +110,42 @@ function lower_setjmp!(mod::LLVM.Module)
     return count
 end
 
+"""
+    freeze_float16!(mod) -> count
+
+Freeze `Float16` values as `Float32`.
+
+LLVM 18's WebAssembly backend cannot select a `freeze` of a `half` (it stops with "Do
+not know how to promote this operator's result"), and a form that freezes the bits as
+an integer is folded back into exactly that. Widening to `float` and narrowing again
+is exact for every `Float16` value, except that a signaling NaN comes back quiet.
+"""
+function freeze_float16!(mod::LLVM.Module)
+    half = LLVM.HalfType()
+    count = 0
+    for f in functions(mod), block in blocks(f), instruction in collect(instructions(block))
+        instruction isa LLVM.FreezeInst || continue
+        type = value_type(instruction)
+        wide = if type == half
+            LLVM.FloatType()
+        elseif type isa LLVM.VectorType && eltype(type) == half
+            LLVM.VectorType(LLVM.FloatType(), length(type))
+        else
+            continue
+        end
+        replacement = @dispose builder = IRBuilder() begin
+            position!(builder, instruction)
+            widened = fpext!(builder, operands(instruction)[1], wide)
+            frozen = LLVM.Instruction(LLVM.API.LLVMBuildFreeze(builder, widened, ""))
+            fptrunc!(builder, frozen, type)
+        end
+        replace_uses!(instruction, replacement)
+        erase!(instruction)
+        count += 1
+    end
+    return count
+end
+
 has_parameter_attribute(f::LLVM.Function, index::Integer, name::String) =
     LLVM.API.LLVMGetEnumAttributeAtIndex(f, index,
         LLVM.API.LLVMGetEnumAttributeKindForName(name, length(name))) != C_NULL

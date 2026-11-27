@@ -73,7 +73,8 @@ compile, as written by [`observe_dispatch`](@ref): the targets of dynamic calls,
 the compiler cannot find from the entry points.
 
 `trim` is `:safe` (reject code with unresolved dynamic calls), `:unsafe` (keep going;
-such a call fails at run time unless its target was compiled anyway) or `:no`.
+such a call fails at run time unless its target was compiled anyway) or `:no`: the
+whole system image, with all method tables and the methods' source.
 """
 function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::Runtime;
                     trim::Symbol = :unsafe, roots::AbstractString = "",
@@ -85,8 +86,10 @@ function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::R
     julia = joinpath(Sys.BINDIR, Base.julia_exename())
     sysimage = unsafe_string(Base.JLOptions().image_file)
     cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage
-           --output-unopt-bc $archive --output-incremental=no --strip-ir --strip-metadata`
-    trim === :no || (cmd = `$cmd --experimental --trim=$trim`)
+           --output-unopt-bc $archive --output-incremental=no`
+    # A trimmed image is closed: nothing can be compiled or interpreted in it later, so
+    # the methods' source and metadata are left out. An untrimmed one keeps them.
+    trim === :no || (cmd = `$cmd --strip-ir --strip-metadata --experimental --trim=$trim`)
     project === nothing || (cmd = `$cmd --project=$project`)
     # Whisk's build program wraps juliac's (buildscript/buildscript.jl) and takes
     # juliac's arguments (source file, output kind, compile ccallables), the roots, and

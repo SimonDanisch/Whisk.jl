@@ -21,6 +21,10 @@ static void whisk_load_options(void)
     jl_options.nthreads_per_pool = one_thread;
     // wasm delivers no signals; installing handlers would be meaningless
     jl_options.handle_signals = JL_OPTIONS_HANDLE_SIGNALS_OFF;
+    // The equivalent of `--compile=min`: there is no compiler in the module, so code
+    // that has no compiled version in the image runs in Julia's interpreter, without
+    // first being inferred for a compiler that is not there.
+    jl_options.compile_enabled = JL_OPTIONS_COMPILE_MIN;
 }
 
 // Where the runtime library lives on disk (loader_lib.c). Nowhere; the virtual

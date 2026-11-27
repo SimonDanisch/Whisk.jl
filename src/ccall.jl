@@ -34,6 +34,8 @@ struct CcallBindings
     caches::Dict{String,String}
     "name of a symbol-name string global → the string"
     names::Dict{String,String}
+    "calls found to pass fewer arguments than their C function takes"
+    notes::Channel{String}
 end
 
 function CcallBindings(modules::Vector{Vector{UInt8}}, runtime::Runtime)
@@ -53,7 +55,7 @@ function CcallBindings(modules::Vector{Vector{UInt8}}, runtime::Runtime)
                 caches[name(cache)] = symbol
             end
         end
-        return CcallBindings(caches, names)
+        return CcallBindings(caches, names, Channel{String}(Inf))
     end
 end
 
@@ -130,7 +132,7 @@ function bind_ccalls!(mod::LLVM.Module, bindings::CcallBindings, runtime::Runtim
         for use in collect(uses(cache))
             instruction = user(use)
             if instruction isa LLVM.LoadInst
-                bind_value!(mod, instruction, symbol, runtime)
+                bind_value!(mod, instruction, symbol, bindings, runtime)
                 count += 1
             elseif instruction isa LLVM.StoreInst && operands(instruction)[2] == cache
                 erase!(instruction)
@@ -140,19 +142,20 @@ function bind_ccalls!(mod::LLVM.Module, bindings::CcallBindings, runtime::Runtim
     for lookup in lookup_calls(mod)
         symbol = get(bindings.names, name(operands(lookup)[2]), nothing)
         symbol !== nothing && haskey(runtime.symbols, symbol) || continue
-        bind_value!(mod, lookup, symbol, runtime)
+        bind_value!(mod, lookup, symbol, bindings, runtime)
         count += 1
     end
     return count
 end
 
 "Replace `value`, an instruction yielding the address of `symbol`, by the symbol."
-function bind_value!(mod::LLVM.Module, value::LLVM.Instruction, symbol::String, runtime::Runtime)
+function bind_value!(mod::LLVM.Module, value::LLVM.Instruction, symbol::String,
+                     bindings::CcallBindings, runtime::Runtime)
     signature = runtime.symbols[symbol]
     target = if signature === nothing
         haskey(globals(mod), symbol) ? globals(mod)[symbol] : GlobalVariable(mod, LLVM.Int8Type(), symbol)
     else
-        calls = [adapt_call!(call, symbol, signature) for call in calls_through(value)]
+        calls = [adapt_call!(call, symbol, signature, bindings.notes) for call in calls_through(value)]
         declare_function!(mod, symbol, isempty(calls) ? nothing : LLVM.called_type(first(calls)))
     end
     replace_uses!(value, target)
@@ -190,69 +193,137 @@ has_argument_attribute(call::LLVM.CallInst, index::Integer, name::String) =
         LLVM.API.LLVMGetEnumAttributeKindForName(name, length(name))) != C_NULL
 
 """
-    adapt_call!(call, symbol, signature) -> call
+    adapt_call!(call, symbol, signature, notes) -> call
 
 Make `call`, a `ccall` of the C function `symbol`, agree with the function's actual
 type `signature`, and return the call that replaces it (or `call` itself if it fits).
 
-A `ccall` states the C types by hand, and native calling conventions hide small
-errors: an integer of the wrong width arrives truncated or extended, surplus arguments
-and an unused result are ignored. Those cases get the conversion the native call
-performs implicitly, with integers sign-extended unless the argument is marked
-unsigned. A call that passes too few arguments, expects a result from a function
-without one, or confuses integers and floating point reads garbage natively; that is an
-error here. Calls involving types that are not passed as a single wasm value are left
-as they are.
+A `ccall` states the C types by hand, and it is compiled for the calling convention
+of the host. Native conventions hide what wasm does not:
+
+* An integer of the wrong width arrives truncated or extended. The conversion is made
+  explicit, sign-extending unless the argument is marked unsigned.
+* A small struct is passed and returned in registers on the host. On wasm it is passed
+  by pointer, and returned through a pointer passed as first argument. The call gets a
+  stack slot for each.
+* Surplus arguments are ignored, and missing ones are whatever the register holds.
+  Surplus ones are dropped. Missing ones are passed as zero, and the call is noted in
+  `notes`, since its declaration is wrong.
+* An unused result is ignored.
+
+A call that expects a result from a function without one, or confuses integers and
+floating point, reads garbage natively; that is an error here. Calls that pass other
+types which are not a single wasm value (vectors, 128-bit integers) are left as they
+are.
 
 A variadic function ([`VARIADIC_C_FUNCTIONS`](@ref)) is called with a variadic type
 after its fixed parameters.
 """
-function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignature)
+function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignature, notes::Channel{String})
     call_type = LLVM.called_type(call)
     arguments = collect(LLVM.arguments(call))
     result_type = return_type(call_type)
+    returns_value = !(result_type isa LLVM.VoidType)
     passed = Union{Nothing,Symbol}[wasm_type(value_type(argument)) for argument in arguments]
-    any(isnothing, passed) && return call
-    result_type isa LLVM.VoidType || wasm_type(result_type) !== nothing || return call
-
-    mismatch(problem) = error("""
-        the ccall of `$symbol` in $(name(LLVM.parent(LLVM.parent(call)))) does not match the C function: $problem.
-        The call passes ($(join(passed, ','))) and expects $(result_type isa LLVM.VoidType ? "no result" : wasm_type(result_type)); the function is $signature.""")
-    variadic = haskey(VARIADIC_C_FUNCTIONS, symbol)
-    nfixed = variadic ? VARIADIC_C_FUNCTIONS[symbol] : length(signature.params)
-    length(arguments) >= nfixed || mismatch("it passes $(length(arguments)) arguments where $nfixed are required")
+    # structs the host passes in registers; everything else without a wasm type is not handled
+    in_memory = Bool[passed[index] === nothing && is_register_struct(value_type(arguments[index]))
+                     for index in eachindex(arguments)]
+    any(index -> passed[index] === nothing && !in_memory[index], eachindex(arguments)) && return call
     length(signature.results) <= 1 || return call
 
-    wanted_parameters = LLVM.LLVMType[
-        passed[index] == signature.params[index] ? value_type(arguments[index]) : llvm_type(signature.params[index])
-        for index in 1:nfixed]
-    wanted_result = if isempty(signature.results)
-        result_type isa LLVM.VoidType || mismatch("the function returns nothing")
-        result_type
-    elseif result_type isa LLVM.VoidType || wasm_type(result_type) != only(signature.results)
-        llvm_type(only(signature.results))
-    else
-        result_type
+    caller = LLVM.parent(LLVM.parent(call))
+    mismatch(problem) = error("""
+        the ccall of `$symbol` in $(name(caller)) does not match the C function: $problem.
+        The call passes ($(join(passed, ','))) and expects $(returns_value ? result_type : "no result"); the function is $signature.""")
+    variadic = haskey(VARIADIC_C_FUNCTIONS, symbol)
+    parameters = signature.params
+    # a result the function writes through a pointer it takes as first argument
+    by_reference = !variadic && returns_value && isempty(signature.results) &&
+                   length(parameters) == length(arguments) + 1 && first(parameters) === :i64
+    by_reference && (parameters = parameters[2:end])
+    if returns_value && !by_reference
+        isempty(signature.results) && mismatch("the function returns nothing")
+        wasm_type(result_type) === nothing && return call
     end
-    wanted_type = LLVM.FunctionType(wanted_result, wanted_parameters; vararg = variadic)
-    wanted_type == call_type && (variadic || length(arguments) == nfixed) && return call
+    nfixed = variadic ? VARIADIC_C_FUNCTIONS[symbol] : length(parameters)
+    variadic && length(arguments) < nfixed &&
+        mismatch("it passes $(length(arguments)) arguments where the variadic function has $nfixed fixed ones")
 
+    pointer = LLVM.PointerType(LLVM.Int8Type())
+    if any(in_memory)
+        # a struct takes the place of one pointer parameter; anything else is a mismatch
+        # this cannot resolve, and the linker reports it
+        variadic || length(arguments) == nfixed || return call
+        all(index -> !in_memory[index] || (index <= nfixed && parameters[index] === :i64), eachindex(arguments)) ||
+            return call
+    end
+    wanted_parameters = LLVM.LLVMType[
+        index <= length(arguments) && in_memory[index] ? pointer :
+        index <= length(arguments) && passed[index] == parameters[index] ?
+            value_type(arguments[index]) : llvm_type(parameters[index])
+        for index in 1:nfixed]
+    wanted_result = if by_reference || isempty(signature.results)
+        LLVM.VoidType()
+    elseif returns_value && wasm_type(result_type) == only(signature.results)
+        result_type
+    else
+        llvm_type(only(signature.results))
+    end
+    wanted_type = LLVM.FunctionType(wanted_result, by_reference ? [pointer; wanted_parameters] : wanted_parameters;
+                                    vararg = variadic)
+    wanted_type == call_type && (variadic || length(arguments) == nfixed) && return call
+    # surplus arguments are common and harmless (Fortran's hidden string lengths, which a
+    # C implementation of BLAS does not take); missing ones mean a wrong declaration
+    variadic || length(arguments) >= nfixed ||
+        put!(notes, "`$symbol` is called with $(length(arguments)) arguments and takes $nfixed")
+
+    slot = by_reference ? stack_slot!(caller, result_type) : nothing
     replacement, result = @dispose builder = IRBuilder() begin
         position!(builder, call)
         converted = LLVM.Value[
-            convert_value!(builder, arguments[index], wanted_parameters[index];
-                           signed = !has_argument_attribute(call, index, "zeroext"), mismatch)
+            index > length(arguments) ? LLVM.null(wanted_parameters[index]) :
+            in_memory[index] ? spill!(builder, caller, arguments[index]) :
+                convert_value!(builder, arguments[index], wanted_parameters[index];
+                               signed = !has_argument_attribute(call, index, "zeroext"), mismatch)
             for index in 1:nfixed]
         variadic && append!(converted, arguments[nfixed+1:end])
+        by_reference && pushfirst!(converted, slot)
         new_call = call!(builder, wanted_type, LLVM.called_operand(call), converted,
                          collect(LLVM.operand_bundles(call)))
         LLVM.callconv!(new_call, LLVM.callconv(call))
-        new_call, result_type isa LLVM.VoidType ? nothing :
-                  convert_value!(builder, new_call, result_type; signed = true, mismatch)
+        new_call, by_reference ? load!(builder, result_type, slot) :
+                  returns_value ? convert_value!(builder, new_call, result_type; signed = true, mismatch) :
+                  nothing
     end
     result === nothing || replace_uses!(call, result)
     erase!(call)
     return replacement
+end
+
+"""
+Whether the host passes a value of `type` to C in registers although it is a struct:
+Julia's `ccall` hands such a value over as an aggregate of the register parts.
+"""
+is_register_struct(type::LLVM.StructType) = length(elements(type)) >= 2
+is_register_struct(type::LLVM.ArrayType) = length(type) >= 2
+is_register_struct(::LLVM.LLVMType) = false
+
+"A stack slot in `f` for a value of `type` that crosses to C through a pointer."
+function stack_slot!(f::LLVM.Function, type::LLVM.LLVMType)
+    @dispose builder = IRBuilder() begin
+        position!(builder, first(instructions(first(blocks(f)))))
+        slot = alloca!(builder, type)
+        # C may assume the strictest alignment a struct can have
+        alignment!(slot, 16)
+        slot
+    end
+end
+
+"Store `value` in a stack slot of `f` and return the slot's address."
+function spill!(builder::IRBuilder, f::LLVM.Function, value::LLVM.Value)
+    slot = stack_slot!(f, value_type(value))
+    store!(builder, value, slot)
+    return slot
 end
 
 function llvm_type(type::Symbol)

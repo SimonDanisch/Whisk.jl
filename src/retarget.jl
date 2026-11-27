@@ -47,39 +47,47 @@ function retarget(bitcode::Vector{UInt8}, bindings::CcallBindings, runtime::Runt
     @dispose ctx = Context() begin
         tm = machine(target)
         mod = parse(LLVM.Module, bitcode)
-        triple!(mod, target.triple)
-        datalayout!(mod, julia_datalayout(tm))
-        strip_host_attributes!(mod)
-        retarget_multiversioning!(mod, target)
-        drop_host_cpu_hints!(mod)
-        bind_ccalls!(mod, bindings, runtime)
-
-        # Julia's optimization pipeline (the one `julia --output-o` runs), with
-        # `dump_native` so that it also builds the image's function and global tables.
-        # Left out here and done below: intrinsic lowering, because its last stage has
-        # no wasm case, and vectorization, because the wasm backend cannot cost vectors
-        # of GC-tracked pointers.
-        run_passes!(mod, tm,
-            "julia<level=$optlevel;dump_native;no_lower_intrinsics;no_enable_vector_pipeline;no_cleanup>")
-
-        # Julia's intrinsic lowering, in pipeline.cpp's order, with LowerPTLS replaced
-        # by the wasm version.
-        run_passes!(mod, tm, "function(LowerExcHandlers),RemoveNI," *
-            "function(LateLowerGCFrame,FinalLowerGC,dse,gvn,sccp,dce)")
-        lower_ptls!(mod)
-        run_passes!(mod, tm, "RemoveJuliaAddrspaces," *
-            "function(instcombine<no-verify-fixpoint>,simplifycfg)")
-
-        # all pointers are plain now: vectorize for wasm SIMD, then Julia's cleanup stage
-        run_passes!(mod, tm, "function(loop-vectorize,slp-vectorizer,instcombine<no-verify-fixpoint>," *
-            "div-rem-pairs,DemoteFloat16,gvn,simplifycfg,adce)")
-
-        lower_setjmp!(mod)
-        widen_invoke_wrappers!(mod)
-        privatize_image_symbols!(mod)
-        verify(mod)
+        retarget!(mod, tm, bindings, runtime, target; optlevel)
         return convert(Vector{UInt8}, emit(tm, mod, LLVM.API.LLVMObjectFile))
     end
+end
+
+"The IR half of [`retarget`](@ref): turn Julia's host bitcode `mod` into IR for `tm`."
+function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBindings, runtime::Runtime,
+                   target::WasmTarget; optlevel::Integer = 3)
+    triple!(mod, target.triple)
+    datalayout!(mod, julia_datalayout(tm))
+    strip_host_attributes!(mod)
+    retarget_multiversioning!(mod, target)
+    drop_host_cpu_hints!(mod)
+    bind_ccalls!(mod, bindings, runtime)
+
+    # Julia's optimization pipeline (the one `julia --output-o` runs), with
+    # `dump_native` so that it also builds the image's function and global tables.
+    # Left out here and done below: intrinsic lowering, because its last stage has
+    # no wasm case, and vectorization, because the wasm backend cannot cost vectors
+    # of GC-tracked pointers.
+    run_passes!(mod, tm,
+        "julia<level=$optlevel;dump_native;no_lower_intrinsics;no_enable_vector_pipeline;no_cleanup>")
+
+    # Julia's intrinsic lowering, in pipeline.cpp's order, with LowerPTLS replaced
+    # by the wasm version.
+    run_passes!(mod, tm, "function(LowerExcHandlers),RemoveNI," *
+        "function(LateLowerGCFrame,FinalLowerGC,dse,gvn,sccp,dce)")
+    lower_ptls!(mod)
+    run_passes!(mod, tm, "RemoveJuliaAddrspaces," *
+        "function(instcombine<no-verify-fixpoint>,simplifycfg)")
+
+    # all pointers are plain now: vectorize for wasm SIMD, then Julia's cleanup stage
+    run_passes!(mod, tm, "function(loop-vectorize,slp-vectorizer,instcombine<no-verify-fixpoint>," *
+        "div-rem-pairs,DemoteFloat16,gvn,simplifycfg,adce)")
+
+    freeze_float16!(mod)
+    lower_setjmp!(mod)
+    widen_invoke_wrappers!(mod)
+    privatize_image_symbols!(mod)
+    verify(mod)
+    return mod
 end
 
 function run_passes!(mod::LLVM.Module, tm::LLVM.TargetMachine, pipeline::String)

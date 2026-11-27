@@ -40,20 +40,20 @@ cat > "$OUT/cflags.rsp" <<EOF
 -DJL_BUILD_UNAME=\"Linux\" -DJL_BUILD_ARCH=\"x86_64\"
 -DJL_SYSTEM_IMAGE_PATH=\"/dev/null\"
 -include stdint.h -include limits.h
--I$HERE/jlgen -I$HERE/jlgen/gen -I$JULIA_SRC -I$JULIA_SRC/support
+-I$HERE/jlgen -I$HERE/jlgen/gen -I$JULIA_SRC -I$JULIA_SRC/support -I$JULIA_SRC/flisp
 $OPT -fno-strict-aliasing
 -Wno-macro-redefined -Wno-nullability-completeness -Wno-address-of-packed-member
 -ferror-limit=8
 EOF
 
 # Julia runtime core. Not compiled (the platform layer in src/ stands in): jl_uv,
-# signal handling, dlload, ast (the flisp front end), precompile, and everything
-# C++ (codegen, JIT, debuginfo, processor detection, the inference engine, APInt-C).
+# signal handling, dlload, precompile, and everything C++ (codegen, JIT, debuginfo,
+# processor detection, the inference engine, APInt-C).
 CORE="jltypes subtype datatype typemap builtins rtutils symbol array genericmemory
  simplevector smallintset module method interpreter gc-stock gc-common gc-pages
  gc-stacks gc-debug gc-page-profiler safepoint task gf toplevel ircode
  runtime_intrinsics opaque_closure mtarraylist codegen-stubs threading jloptions
- staticdata crc32c timing jlapi stackwalk scheduler init sys"
+ staticdata crc32c timing jlapi stackwalk scheduler init sys ast"
 
 JOBS="$OUT/jobs.txt"; : > "$JOBS"
 for f in $CORE; do
@@ -64,6 +64,12 @@ SUPPORT="hashing timefuncs ptrhash operators utf8 ios htable bitvector int2str
  libsupportinit arraylist strtod rle"
 for f in $SUPPORT; do
   echo "$JULIA_SRC/support/$f.c $OUT/sup_$f.o" >> "$JOBS"
+done
+# flisp, the interpreter Julia's front end runs on: flisp/Makefile SRCS (the other
+# files of that directory are included by flisp.c)
+FLISP="flisp builtins string equalhash table iostream julia_extensions"
+for f in $FLISP; do
+  echo "$JULIA_SRC/flisp/$f.c $OUT/flisp_$f.o" >> "$JOBS"
 done
 for src in "$HERE"/jlgen/gen/*.c "$HERE"/src/*.c; do
   [ -f "$src" ] && echo "$src $OUT/$(basename "$src" .c).o" >> "$JOBS"

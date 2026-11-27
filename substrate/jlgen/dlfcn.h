@@ -1,5 +1,5 @@
 // <dlfcn.h> for wasm: adds dladdr, which wasi-libc lacks (staticdata.c asks for the
-// load address of a shared-library image; src/wasm_posix.c reports "not found").
+// load address of a shared-library image; src/whisk_posix.c reports "not found").
 #ifndef WHISK_DLFCN_H
 #define WHISK_DLFCN_H
 #include_next <dlfcn.h>

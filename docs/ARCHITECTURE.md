@@ -64,6 +64,7 @@ Whisk's own passes cover the places where native code generation assumes the hos
 | `lower_ptls!` | Julia's `LowerPTLS` emits host thread-local access; here the task pointer is loaded through the image's `jl_tls_offset` slot |
 | `lower_setjmp!` | `LowerExcHandlers` names the host's `setjmp` variant; the wasm backend implements `setjmp` on wasm exception handling |
 | `widen_invoke_wrappers!` | the runtime calls `invoke` pointers with four arguments, `jfptr` wrappers take three; wasm checks call types |
+| `freeze_float16!` | LLVM 18's wasm backend cannot select `freeze` on `half` |
 | `privatize_image_symbols!` | hidden image symbols would collide with the runtime's when linked statically |
 
 ### `ccall`
