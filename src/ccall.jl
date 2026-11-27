@@ -39,24 +39,34 @@ struct CcallBindings
 end
 
 function CcallBindings(modules::Vector{Vector{UInt8}}, runtime::Runtime)
+    # One module at a time, each in an LLVM context of its own that is freed again: an
+    # image is too large to hold parsed as a whole. First the strings, which a lookup
+    # in another module may name; then the lookups.
     names = Dict{String,String}()
-    @dispose ctx = Context() begin
-        parsed = [parse(LLVM.Module, bitcode) for bitcode in modules]
-        for mod in parsed, gv in globals(mod)
-            LLVM.isdeclaration(gv) && continue
-            text = constant_string(initializer(gv))
-            text === nothing || (names[name(gv)] = text)
-        end
-        caches = Dict{String,String}()
-        for mod in parsed, lookup in lookup_calls(mod)
-            symbol = get(names, name(operands(lookup)[2]), nothing)
-            symbol !== nothing && haskey(runtime.symbols, symbol) || continue
-            for cache in caches_of(lookup)
-                caches[name(cache)] = symbol
+    for bitcode in modules
+        @dispose ctx = Context() begin
+            mod = parse(LLVM.Module, bitcode)
+            for gv in globals(mod)
+                LLVM.isdeclaration(gv) && continue
+                text = constant_string(initializer(gv))
+                text === nothing || (names[name(gv)] = text)
             end
         end
-        return CcallBindings(caches, names, Channel{String}(Inf))
     end
+    caches = Dict{String,String}()
+    for bitcode in modules
+        @dispose ctx = Context() begin
+            mod = parse(LLVM.Module, bitcode)
+            for lookup in lookup_calls(mod)
+                symbol = get(names, name(operands(lookup)[2]), nothing)
+                symbol !== nothing && haskey(runtime.symbols, symbol) || continue
+                for cache in caches_of(lookup)
+                    caches[name(cache)] = symbol
+                end
+            end
+        end
+    end
+    return CcallBindings(caches, names, Channel{String}(Inf))
 end
 
 "The contents of a constant C string, or `nothing` for any other constant."

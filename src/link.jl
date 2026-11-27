@@ -1,8 +1,8 @@
 # Step 3: link the image objects with the wasm runtime.
 
 """
-    link(objects, output, runtime; exports = String[], interpreter = false, debuginfo = false,
-         stack_size = 8 << 20) -> output
+    link(objects, output, runtime; exports = String[], interpreter = false, images = PackageImage[],
+         debuginfo = false, stack_size = 8 << 20) -> output
 
 Link wasm objects and the runtime into one module with Julia's bundled `lld`.
 
@@ -17,19 +17,29 @@ it keeps every function of the runtime and its libraries, findable by name (see
 [`symbol_table`](@ref)), and exports its function table so that the host can add the
 call trampolines the interpreter asks for.
 
+`images` are the package images whose objects are among `objects`; the module gets a
+table of them, through which Julia's loader finds each one ([`image_table`](@ref)).
+
 Function names are always kept, so stack traces of the module are readable. The
 DWARF line tables and type descriptions are only kept with `debuginfo`; they add
 about a quarter to the size of a module.
 """
 function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
               exports::AbstractVector{<:AbstractString} = String[], interpreter::Bool = false,
-              debuginfo::Bool = false, stack_size::Integer = 8 << 20)
+              images::Vector{PackageImage} = PackageImage[], debuginfo::Bool = false,
+              stack_size::Integer = 8 << 20)
     inputs = link_inputs(runtime)
     open_world = String[]
+    generated = mktempdir()
     if interpreter
-        symbols = joinpath(mktempdir(), "symbols.o")
+        symbols = joinpath(generated, "symbols.o")
         write(symbols, symbol_table(runtime))
         open_world = [inputs.interpreter, symbols, "--export-table", "--growable-table"]
+    end
+    if !isempty(images)
+        table = joinpath(generated, "images.o")
+        write(table, image_table(images))
+        push!(open_world, table)
     end
     # `ijl_init_with_image_handle` is the runtime's name for jl_init_with_image_handle
     exported = vcat(["_initialize", "ijl_init_with_image_handle"], exports)

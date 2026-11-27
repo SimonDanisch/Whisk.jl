@@ -130,10 +130,11 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
     # its own foreign calls. The build takes about two minutes and 1.5 GB per job.
     @testset "evaluating source text (untrimmed image)" begin
         file = joinpath(@__DIR__, "apps", "cell.jl")
-        # the warm-up names code to compile into the image; the cells give the same
-        # results either way
+        # The warm-up names code to compile into the image; the cells give the same
+        # results either way. Dates (and what it needs) is linked in as package images,
+        # which Julia's loader restores on `using`; Statistics is loaded from source.
         wasm = Whisk.build(file, mktempdir(); exports = ["whisk_eval", "malloc", "free"], trim = :no, jobs = 3,
-                           warmup = "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))")
+                           warmup = "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))", packages = ["Dates"])
         cells = [
             "1 + 1",
             "square_plus_one(x) = x^2 + 1; square_plus_one(3)",
@@ -162,6 +163,8 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
             "round.(eigvals([0.0 1; -1 0]); digits = 8)",
             "using Dates; Dates.format(DateTime(2026, 11, 27, 13, 5), \"yyyy-mm-dd HH:MM\"), dayname(Date(2026, 11, 27))",
             "using Statistics; mean([1, 2, 3]), std([1.0, 2.0, 4.0])",
+            # Dates came from a cache file, and with it from its package image
+            "Base.pkgorigins[Base.PkgId(Dates)].cachepath !== nothing",
         ]
         node = Sys.which("node")
         results = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))

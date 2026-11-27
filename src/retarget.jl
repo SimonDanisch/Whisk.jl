@@ -33,28 +33,29 @@ function julia_datalayout(tm::LLVM.TargetMachine)
 end
 
 """
-    retarget(bitcode, bindings, runtime, target = WasmTarget(); optlevel = 3) -> Vector{UInt8}
+    retarget(bitcode, bindings, runtime, target = WasmTarget(); optlevel = 3, image = ImageSymbols()) -> Vector{UInt8}
 
-Compile one module of a Julia image (as emitted by `emit_image`) to a wasm object.
-`bindings` are the image's `ccall` bindings ([`CcallBindings`](@ref)).
+Compile one module of a Julia image (as emitted by `emit_image`, or by precompiling a
+package) to a wasm object. `bindings` are the image's `ccall` bindings
+([`CcallBindings`](@ref)), `image` the names of its symbols ([`ImageSymbols`](@ref)).
 
 The module goes through Julia's own pipeline with the wasm target machine, so the
 optimizations, GC frame lowering and image tables are exactly Julia's; see the
 comments on the individual stages.
 """
 function retarget(bitcode::Vector{UInt8}, bindings::CcallBindings, runtime::Runtime,
-                  target::WasmTarget = WasmTarget(); optlevel::Integer = 3)
+                  target::WasmTarget = WasmTarget(); optlevel::Integer = 3, image::ImageSymbols = ImageSymbols())
     @dispose ctx = Context() begin
         tm = machine(target)
         mod = parse(LLVM.Module, bitcode)
-        retarget!(mod, tm, bindings, runtime, target; optlevel)
+        retarget!(mod, tm, bindings, runtime, target; optlevel, image)
         return convert(Vector{UInt8}, emit(tm, mod, LLVM.API.LLVMObjectFile))
     end
 end
 
 "The IR half of [`retarget`](@ref): turn Julia's host bitcode `mod` into IR for `tm`."
 function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBindings, runtime::Runtime,
-                   target::WasmTarget; optlevel::Integer = 3)
+                   target::WasmTarget; optlevel::Integer = 3, image::ImageSymbols = ImageSymbols())
     triple!(mod, target.triple)
     datalayout!(mod, julia_datalayout(tm))
     strip_host_attributes!(mod)
@@ -85,7 +86,7 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
     freeze_float16!(mod)
     lower_setjmp!(mod)
     widen_invoke_wrappers!(mod)
-    privatize_image_symbols!(mod)
+    privatize_image_symbols!(mod, image)
     verify(mod)
     return mod
 end

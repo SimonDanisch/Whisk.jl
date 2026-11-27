@@ -1,0 +1,190 @@
+# Packages as images of their own.
+#
+# One image holding Julia, Makie and everything else cannot be compiled on an ordinary
+# machine: Julia generates the code of a whole image in one piece. Julia's own answer is
+# the package image: every package is compiled separately, against the images of what
+# it depends on, and loaded on `using`. Whisk uses exactly that, with stock Julia doing
+# the compiling:
+#
+# 1. The base image (Julia itself and the program's entry points) is emitted as bitcode
+#    for wasm and as native code, by one compile. The native half is linked into a
+#    system image for the host ([`link_sysimage`](@ref)).
+# 2. The packages are precompiled by a Julia process that runs on that system image
+#    ([`precompile_packages`](@ref)): the stock mechanism, which the image makes write
+#    each package image as bitcode too (buildscript/bitcode.jl).
+# 3. Every package image is retargeted like the base image, and all of them are linked
+#    into the module. A wasm module cannot load code, so "loading" a package image
+#    there means restoring its heap from data that is already in memory.
+#
+# The module then loads a package the way Julia always does: `using Makie` finds the
+# cache file in the (in-memory) depot and restores the package image it belongs to.
+
+"""
+    link_sysimage(objects, output) -> output
+
+Link the native object files of an image ([`native_objects`](@ref)) into the system
+image `output` for the host, with the linker that ships with Julia (the one it links
+package images with).
+"""
+function link_sysimage(objects::AbstractString, output::AbstractString)
+    Base.Linking.link_image(objects, output)
+    return output
+end
+
+"""
+    PackageImage(id, cachefile, bitcode)
+
+A package image for the module: package `id` as stock Julia precompiled it against the
+base image. `cachefile` is its cache file (`.ji`) in the build's depot, with the native
+package image next to it; `bitcode` is the same package image as an archive of LLVM
+bitcode.
+"""
+struct PackageImage
+    id::Base.PkgId
+    cachefile::String
+    bitcode::String
+end
+
+"""
+The end of the path Julia opens the image's library under: `<Package>/<name>.so`. The
+runtime finds a linked image by it (`jl_dlopen` in substrate/src/whisk_dl.c).
+"""
+library(image::PackageImage) =
+    string(basename(dirname(image.cachefile)), '/', first(splitext(basename(image.cachefile))), '.', Libc.Libdl.dlext)
+
+"The names of the image's symbols in the module."
+ImageSymbols(image::PackageImage) =
+    ImageSymbols(string("jlimage.", replace(first(splitext(library(image))), '/' => '.'), '.'), true)
+
+"""
+    build_depots(depot) -> Vector{String}
+
+The depots of the process that precompiles packages: `depot` for what it writes, then
+the depots of the running Julia, with the ones that belong to the Julia installation
+before the user's.
+
+A cache file names the source files it was compiled from relative to the first depot
+they are in, and the module finds them again in its own depot of the same kind. The
+order matters where the installation itself lies inside the user's depot, as it does
+with juliaup (`~/.julia/juliaup/...`): the standard library must count as part of the
+installation.
+"""
+function build_depots(depot::AbstractString)
+    installation = abspath(Sys.BINDIR, "..")
+    bundled = filter(path -> startswith(path, installation), DEPOT_PATH)
+    return String[depot; bundled; setdiff(DEPOT_PATH, bundled)]
+end
+
+"""
+    precompile_packages(packages, sysimage, outdir; project = Base.active_project(), jobs = 4) -> images
+
+Precompile `packages` and what they depend on against the native system image
+`sysimage` of a base image, and return their [`PackageImage`](@ref)s in the order
+Julia loads them.
+
+Julia does this itself, in a process on that system image; see
+`buildscript/precompile.jl`. The cache files go to `outdir/depot`, a depot in front of
+the usual ones, and the bitcode to `outdir/bitcode`. Both are kept: a package that has
+not changed is not compiled again. Up to `jobs` packages are compiled at the same time
+(the largest ones take a few GB each).
+"""
+function precompile_packages(packages::AbstractVector{<:AbstractString}, sysimage::AbstractString,
+                             outdir::AbstractString; project::Union{Nothing,AbstractString} = Base.active_project(),
+                             jobs::Integer = 4)
+    depot = mkpath(joinpath(outdir, "depot"))
+    bitcode = mkpath(joinpath(outdir, "bitcode"))
+    listing = joinpath(outdir, "package-images.tsv")
+    rm(listing; force = true)
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage`
+    project === nothing || (cmd = `$cmd --project=$project`)
+    cmd = `$cmd $(joinpath(@__DIR__, "buildscript", "precompile.jl")) $listing $packages`
+    cmd = addenv(cmd, "JULIA_DEPOT_PATH" => join(build_depots(depot), Sys.iswindows() ? ';' : ':'),
+                 "WHISK_BITCODE_DIR" => bitcode, "JULIA_NUM_PRECOMPILE_TASKS" => string(jobs))
+    success(run(ignorestatus(cmd))) && isfile(listing) ||
+        error("the packages $(join(packages, ", ")) could not be precompiled against the base image (Julia's messages are above)")
+    images = PackageImage[]
+    for line in eachline(listing)
+        name, uuid, cachefile = split(line, '\t')
+        id = Base.PkgId(Base.UUID(uuid), String(name))
+        archive = joinpath(bitcode, string(name, '-', uuid, ".bc.a"))
+        isfile(archive) || error("""
+            $name was loaded from $cachefile, which was not compiled by this build:
+            there is no bitcode for it in $bitcode.""")
+        push!(images, PackageImage(id, String(cachefile), archive))
+    end
+    return images
+end
+
+"""
+    retarget(image::PackageImage, objdir, runtime, target = WasmTarget(); optlevel = 3, jobs = Threads.nthreads()) -> objects
+
+Compile a package image to wasm objects in `objdir` and return their paths. The
+objects are kept: an image whose bitcode has not changed since is not compiled again.
+"""
+function retarget(image::PackageImage, objdir::AbstractString, runtime::Runtime, target::WasmTarget = WasmTarget();
+                  optlevel::Integer = 3, jobs::Integer = Threads.nthreads())
+    directory = mkpath(joinpath(objdir, replace(first(splitext(library(image))), '/' => '.')))
+    # what the objects were compiled from
+    stamp = joinpath(directory, "compiled-from")
+    source = string(image.bitcode, '\n', mtime(image.bitcode), '\n', mtime(symbol_index(runtime.dir)), '\n', optlevel)
+    members = read_archive(image.bitcode)
+    objects = String[joinpath(directory, replace(member, r"\.bc$" => "", '#' => '_') * ".o") for (member, _) in members]
+    isfile(stamp) && read(stamp, String) == source && all(isfile, objects) && return objects
+    rm(stamp; force = true)
+    bindings = CcallBindings(last.(members), runtime)
+    names = ImageSymbols(image)
+    slots = Base.Semaphore(jobs)
+    tasks = map(members, objects) do (_, bitcode), object
+        Threads.@spawn Base.acquire(slots) do
+            write(object, retarget(bitcode, bindings, runtime, target; optlevel, image = names))
+        end
+    end
+    foreach(fetch, tasks)
+    close(bindings.notes)
+    write(stamp, source)
+    return objects
+end
+
+"""
+    image_table(images, target = WasmTarget()) -> Vector{UInt8}
+
+A wasm object defining `whisk_images`, the runtime's table of the package images
+linked into the module (substrate/src/whisk_dl.c), and `whisk_image_count`: for each
+image the end of its library's path and the addresses of the four symbols Julia's
+loader asks a package image for.
+"""
+function image_table(images::Vector{PackageImage}, target::WasmTarget = WasmTarget())
+    @dispose ctx = Context() begin
+        tm = machine(target)
+        mod = LLVM.Module("whisk_images")
+        triple!(mod, target.triple)
+        datalayout!(mod, string(DataLayout(tm)))
+        pointer = LLVM.PointerType(LLVM.Int8Type())
+        entries = LLVM.Constant[]
+        for image in images
+            text = ConstantDataArray(LLVM.Int8Type(), UInt8[codeunits(library(image)); 0x00])
+            name = GlobalVariable(mod, value_type(text), "")
+            initializer!(name, text)
+            constant!(name, true)
+            linkage!(name, LLVM.API.LLVMPrivateLinkage)
+            prefix = ImageSymbols(image).prefix
+            fields = LLVM.Constant[name]
+            for symbol in IMAGE_LOADER_SYMBOLS
+                # the first is a function (it returns an address), the others are data
+                push!(fields, symbol == first(IMAGE_LOADER_SYMBOLS) ?
+                    LLVM.Function(mod, prefix * symbol, LLVM.FunctionType(pointer)) :
+                    GlobalVariable(mod, LLVM.Int8Type(), prefix * symbol))
+            end
+            push!(entries, ConstantStruct(fields))
+        end
+        table = ConstantArray(value_type(first(entries)), entries)
+        symbols = GlobalVariable(mod, value_type(table), "whisk_images")
+        initializer!(symbols, table)
+        constant!(symbols, true)
+        count = GlobalVariable(mod, LLVM.Int64Type(), "whisk_image_count")
+        initializer!(count, ConstantInt(LLVM.Int64Type(), length(entries)))
+        constant!(count, true)
+        return convert(Vector{UInt8}, emit(tm, mod, LLVM.API.LLVMObjectFile))
+    end
+end

@@ -242,21 +242,49 @@ function lower_ptls!(mod::LLVM.Module)
 end
 
 """
-    privatize_image_symbols!(mod)
+    ImageSymbols(prefix, loader_symbols)
 
-Give every symbol with hidden visibility an image-specific name.
+How the symbols of one image are named in the module it is linked into.
+
+Every image, the system image and each package image, names its tables and entry
+points the same. Natively each is a shared library with a symbol table of its own;
+linked statically they share one namespace, so the symbols of each image get a
+`prefix`. With `loader_symbols` that includes the four symbols the runtime finds an
+image by ([`IMAGE_LOADER_SYMBOLS`](@ref)): true for package images, which the runtime
+looks up through a table of images. The system image keeps those names, because the
+runtime refers to it directly.
+"""
+struct ImageSymbols
+    prefix::String
+    loader_symbols::Bool
+end
+
+"The names of the system image."
+ImageSymbols() = ImageSymbols("jlimage.", false)
+
+"The symbols Julia's loader asks an image's library for (staticdata.c, `get_image_buf`)."
+const IMAGE_LOADER_SYMBOLS = ("get_jl_RTLD_DEFAULT_handle_addr", "jl_system_image_size",
+                              "jl_system_image_data", "jl_image_pointers")
+
+"""
+    privatize_image_symbols!(mod, image)
+
+Give the symbols of the image `mod` belongs to their image-specific names
+([`ImageSymbols`](@ref)).
 
 Julia marks the symbols an image uses only internally (its tables, its copy of
 `jl_small_typeof`, the `jl_tls_offset` slot, functions shared between code shards) as
 hidden: natively they are private to the image's shared library. Linking statically
 puts them into one namespace with the runtime, which defines some of the same names
-for its own copies. Renaming them consistently across all of the image's modules keeps
-the two apart.
+for its own copies, and with the other images. Renaming them consistently across all
+of an image's modules keeps them apart.
 """
-function privatize_image_symbols!(mod::LLVM.Module)
+function privatize_image_symbols!(mod::LLVM.Module, image::ImageSymbols)
     for value in Iterators.flatten((collect(globals(mod)), collect(functions(mod))))
-        visibility(value) == LLVM.API.LLVMHiddenVisibility || continue
-        name!(value, "jlimage." * name(value))
+        symbol = name(value)
+        visibility(value) == LLVM.API.LLVMHiddenVisibility ||
+            (image.loader_symbols && symbol in IMAGE_LOADER_SYMBOLS) || continue
+        name!(value, image.prefix * symbol)
     end
     return mod
 end

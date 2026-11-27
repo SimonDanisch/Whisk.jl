@@ -10,6 +10,10 @@
 #include "julia.h"
 #include "julia_internal.h"
 
+// An image with the source of its methods also has all the bindings of its modules,
+// through which the collector reaches every image object (see whisk_image_roots.c).
+const char whisk_image_keeps_bindings = 1;
+
 // after whisk_loader.c has set the defaults (priority 101)
 __attribute__((constructor(102)))
 static void whisk_use_interpreter(void)

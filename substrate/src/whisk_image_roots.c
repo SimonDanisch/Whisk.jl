@@ -77,8 +77,13 @@ static void mark_image_objects(int full) JL_NOTSAFEPOINT
     }
 }
 
+// Defined by whisk_interpreter.c, which is linked with images that are not trimmed.
+// Those keep their bindings, and so do the package images loaded on top of them.
+extern const char whisk_image_keeps_bindings __attribute__((weak));
+
 __attribute__((constructor))
 static void whisk_register_image_roots(void)
 {
-    jl_gc_set_cb_root_scanner(mark_image_objects, 1);
+    if (&whisk_image_keeps_bindings == NULL)
+        jl_gc_set_cb_root_scanner(mark_image_objects, 1);
 }

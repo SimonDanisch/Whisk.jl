@@ -88,8 +88,12 @@ function observe_compilation(userfile::AbstractString, outdir::AbstractString, w
     return roots
 end
 
+"Where `emit_image` writes the image's native object files, if asked for them."
+native_objects(outdir::AbstractString) = joinpath(outdir, "image.o.a")
+
 """
-    emit_image(userfile, outdir, runtime; trim = :unsafe, roots = "", project = Base.active_project()) -> archive
+    emit_image(userfile, outdir, runtime; trim = :unsafe, roots = "", native = false,
+               project = Base.active_project()) -> archive
 
 Compile `userfile` ahead of time with the running Julia binary and return the path of
 the resulting bitcode archive.
@@ -106,12 +110,16 @@ compile. For a trimmed image they are the targets of dynamic calls, which the co
 cannot find from the entry points ([`observe_dispatch`](@ref)); for an untrimmed one,
 whatever should run as compiled code ([`observe_compilation`](@ref)).
 
+With `native` the image is also written as native object files
+([`native_objects`](@ref)), to be linked into a system image for the host
+([`link_sysimage`](@ref)).
+
 `trim` is `:safe` (reject code with unresolved dynamic calls), `:unsafe` (keep going;
 such a call fails at run time unless its target was compiled anyway) or `:no`: the
 whole system image, with all method tables and the methods' source.
 """
 function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::Runtime;
-                    trim::Symbol = :unsafe, roots::AbstractString = "",
+                    trim::Symbol = :unsafe, roots::AbstractString = "", native::Bool = false,
                     project::Union{Nothing,AbstractString} = Base.active_project())
     trim in (:safe, :unsafe, :no) || throw(ArgumentError("trim must be :safe, :unsafe or :no, got $(repr(trim))"))
     mkpath(outdir)
@@ -121,6 +129,9 @@ function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::R
     sysimage = unsafe_string(Base.JLOptions().image_file)
     cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage
            --output-unopt-bc $archive --output-incremental=no`
+    # the same image as native code, written by the same compile so that both forms
+    # describe the same serialized heap
+    native && (cmd = `$cmd --output-o $(native_objects(outdir))`)
     # A trimmed image is closed: nothing can be compiled or interpreted in it later, so
     # the methods' source and metadata are left out. An untrimmed one keeps them.
     trim === :no || (cmd = `$cmd --strip-ir --strip-metadata --experimental --trim=$trim`)

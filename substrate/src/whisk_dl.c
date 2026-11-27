@@ -31,10 +31,61 @@ void *jl_find_dynamic_library_by_addr(void *symbol, int throw_err)
     return SELF;
 }
 
+// --- package images -----------------------------------------------------------------
+// Julia loads a package image by opening its shared library and asking it for four
+// symbols (staticdata.c, jl_restore_package_image_from_file and get_image_buf). The
+// package images of a module are linked into it, each with a prefix on its symbols,
+// and Whisk generates this table of them (src/packages.jl). "Opening" the library of
+// a linked image gives its entry as the handle.
+typedef struct {
+    const char *library;       // the end of the library's path: "<Package>/<name>.so"
+    void *get_jl_RTLD_DEFAULT_handle_addr;
+    void *jl_system_image_size;
+    void *jl_system_image_data;
+    void *jl_image_pointers;
+} whisk_image_t;
+extern const whisk_image_t whisk_images[] __attribute__((weak));
+extern const size_t whisk_image_count __attribute__((weak));
+
+static const whisk_image_t *find_image(const char *filename) JL_NOTSAFEPOINT
+{
+    if (&whisk_image_count == NULL)
+        return NULL;
+    size_t length = strlen(filename);
+    for (size_t i = 0; i < whisk_image_count; i++) {
+        size_t suffix = strlen(whisk_images[i].library);
+        if (suffix <= length && strcmp(filename + length - suffix, whisk_images[i].library) == 0 &&
+            (suffix == length || filename[length - suffix - 1] == '/'))
+            return &whisk_images[i];
+    }
+    return NULL;
+}
+
+static int is_image(jl_libhandle handle) JL_NOTSAFEPOINT
+{
+    return &whisk_image_count != NULL && (const whisk_image_t*)handle >= whisk_images &&
+           (const whisk_image_t*)handle < whisk_images + whisk_image_count;
+}
+
+static void *image_symbol(const whisk_image_t *image, const char *symbol) JL_NOTSAFEPOINT
+{
+    if (strcmp(symbol, "get_jl_RTLD_DEFAULT_handle_addr") == 0)
+        return image->get_jl_RTLD_DEFAULT_handle_addr;
+    if (strcmp(symbol, "jl_system_image_size") == 0)
+        return image->jl_system_image_size;
+    if (strcmp(symbol, "jl_system_image_data") == 0)
+        return image->jl_system_image_data;
+    if (strcmp(symbol, "jl_image_pointers") == 0)
+        return image->jl_image_pointers;
+    return NULL;
+}
+
 JL_DLLEXPORT jl_libhandle jl_dlopen(const char *filename, unsigned flags) JL_NOTSAFEPOINT
 {
     (void)flags;
-    return filename == NULL ? SELF : NULL;
+    if (filename == NULL)
+        return SELF;
+    return (jl_libhandle)find_image(filename);
 }
 JL_DLLEXPORT int jl_dlclose(jl_libhandle handle) JL_NOTSAFEPOINT { (void)handle; return 0; }
 
@@ -141,7 +192,8 @@ JL_DLLEXPORT int jl_dlsym(jl_libhandle handle, const char *symbol, void **value,
         *value = (void*)&get_jl_RTLD_DEFAULT_handle_addr;
         return 1;
     }
-    *value = handle == SELF ? find_address(symbol) : NULL;
+    *value = handle == SELF ? find_address(symbol) :
+             is_image(handle) ? image_symbol((const whisk_image_t*)handle, symbol) : NULL;
     if (*value != NULL)
         return 1;
     if (throw_err)

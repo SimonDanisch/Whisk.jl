@@ -22,7 +22,10 @@ const output = encoded ? (fd, text) => process.stderr.write(text) : undefined;
 const files = new FileSystem();
 const archive = wasmPath.replace(/\.wasm$/, '.tar');
 if (existsSync(archive)) files.unpack(new Uint8Array(readFileSync(archive)));
-const julia = await instantiate(module, { output, files });
+// JULIA_DEBUG is passed on to the module (JULIA_DEBUG=loading shows why a package is
+// or is not loaded from its package image)
+const environment = process.env.JULIA_DEBUG ? { JULIA_DEBUG: process.env.JULIA_DEBUG } : {};
+const julia = await instantiate(module, { output, files, environment });
 log(`started in ${(performance.now() - start).toFixed(0)} ms, memory ${(julia.memory.buffer.byteLength / 2 ** 20).toFixed(0)} MB`);
 
 const encoder = new TextEncoder();

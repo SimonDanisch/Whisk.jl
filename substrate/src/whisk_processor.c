@@ -16,9 +16,10 @@
 // same layout as processor.h, which only defines it for C++
 static const uint32_t sysimg_tag_mask = 0x80000000u;
 
-jl_image_t jl_init_processor_sysimg(jl_image_buf_t image, const char *cpu_target)
+// The tables of one image, the system image or a package image: both are laid out the
+// same way.
+static jl_image_t read_image_tables(jl_image_buf_t image)
 {
-    (void)cpu_target;
     jl_image_t res = {0};
     if (image.kind != JL_IMAGE_KIND_SO)
         return res;
@@ -83,11 +84,17 @@ jl_image_t jl_init_processor_sysimg(jl_image_buf_t image, const char *cpu_target
     return res;
 }
 
-// package images are loaded from shared libraries, which do not exist here
+jl_image_t jl_init_processor_sysimg(jl_image_buf_t image, const char *cpu_target)
+{
+    (void)cpu_target;
+    return read_image_tables(image);
+}
+
+// A package image is linked into the module like the system image (whisk_dl.c finds
+// it); what Julia loads is its data.
 jl_image_t jl_init_processor_pkgimg(jl_image_buf_t image)
 {
-    (void)image;
-    jl_error("loading a package image is not supported in this wasm runtime");
+    return read_image_tables(image);
 }
 
 // --- the CPU, as reported to Julia (processor_fallback.cpp's interface) -----------------
@@ -105,11 +112,15 @@ JL_DLLEXPORT void jl_dump_host_cpu(void)
 JL_DLLEXPORT int jl_test_cpu_feature(jl_cpu_feature_t feature) { (void)feature; return 0; }
 // wasm has fused multiply-add only as part of relaxed SIMD, which is not enabled
 JL_DLLEXPORT jl_value_t *jl_cpu_has_fma(int bits) { (void)bits; return jl_false; }
-// package images cannot be loaded (see jl_init_processor_pkgimg), so none is compatible
+// Whether a package image was compiled for a CPU this one can run, natively a
+// comparison of its targets with the host's. The answer is nothing for "yes". A cache
+// file describes the native package image it was written with; the code that runs here
+// is that image's wasm twin, which is linked into the module or absent, never
+// incompatible.
 JL_DLLEXPORT jl_value_t *jl_check_pkgimage_clones(char *data)
 {
     (void)data;
-    return jl_cstr_to_string("package images are not supported in this wasm runtime");
+    return jl_nothing;
 }
 
 // The targets this image was compiled for, in the serialization Base reads back
