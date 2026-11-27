@@ -16,6 +16,10 @@ only what the compiler can prove reachable. See [`emit_image`](@ref) for `trim` 
 
 At most `jobs` modules of the image are compiled at the same time. A code shard of an
 untrimmed image (`trim = :no`) takes about 1.5 GB while it is compiled.
+
+With `trim = :no` the module can load and run code it was not built with. It then
+expects a file system with Julia's standard library in it, and `build` also writes
+`outdir/<name>.tar` to fill it from (see [`bundle_files`](@ref)).
 """
 function build(userfile::AbstractString, outdir::AbstractString;
                exports::AbstractVector{<:AbstractString} = String[], warmup::AbstractString = "",
@@ -42,6 +46,7 @@ function build(userfile::AbstractString, outdir::AbstractString;
     notes = unique!(sort!(collect(bindings.notes)))
     isempty(notes) || @warn "Some ccalls pass fewer arguments than their C function takes; zeros are passed for the rest." notes
     wasm = joinpath(outdir, first(splitext(basename(userfile))) * ".wasm")
+    trim === :no && bundle_files(first(splitext(wasm)) * ".tar"; project)
     # an untrimmed image keeps the source of its methods, so what is not compiled can be interpreted
     return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no)
 end

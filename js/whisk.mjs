@@ -710,6 +710,7 @@ export async function instantiate(wasm, options = {}) {
   const { output = consoleOutput(), files = new FileSystem(), environment = {}, env = {}, init = true } = options;
   const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
   let memory;
+  files.mkdir('/tmp');                 // Julia's tempdir(), which it expects to exist
   const wasi = wasiImports(() => memory, output, files, environment);
   // Any other WASI call the module imports (sockets, polling) is not available.
   for (const imp of WebAssembly.Module.imports(module)) {

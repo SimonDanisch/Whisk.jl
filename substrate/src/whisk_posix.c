@@ -10,6 +10,8 @@
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <ucontext.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -106,3 +108,15 @@ unsigned geteuid(void) { return 0; }
 int dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*), void *data) { (void)callback; (void)data; return 0; }
 int dlinfo(void *handle, int request, void *info) { (void)handle; (void)request; (void)info; return -1; }
 int dup2(int oldfd, int newfd) { (void)oldfd; (void)newfd; errno = ENOSYS; return -1; }
+// BSD's futimes, which Base calls directly (`touch`); the libc has POSIX's futimens.
+// NULL means "now" for both.
+int futimes(int fd, const struct timeval times[2])
+{
+    if (times == NULL)
+        return futimens(fd, NULL);
+    struct timespec converted[2] = {
+        { times[0].tv_sec, times[0].tv_usec * 1000 },
+        { times[1].tv_sec, times[1].tv_usec * 1000 },
+    };
+    return futimens(fd, converted);
+}

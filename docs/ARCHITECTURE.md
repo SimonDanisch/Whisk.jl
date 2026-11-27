@@ -90,11 +90,13 @@ module. Function names are kept for stack traces; DWARF only with `debuginfo = t
 
 Julia's C sources of the exact release, compiled for wasm64:
 
-- **Stock sources** with `patches/julia-wasm.patch` (11 hunks in 7 files, all behind
+- **Stock sources** with `patches/julia-wasm.patch` (14 hunks in 9 files, all behind
   `__wasm__` or fixing declarations). Julia's own switches do most of the work:
   `JL_DISABLE_LIBUNWIND`, `JL_HAVE_UCONTEXT`, and the fallbacks of `codegen-stubs.c`.
 - **Stand-in headers** (`jlgen/`) for libraries that are not linked: libuv, signals,
-  `dlfcn`, and so on.
+  `dlfcn`, and so on. `jlgen/host_constants.jl` writes the numbers Base has baked in
+  from the host (libuv's error codes, handle sizes, `open` flags), which the wasm
+  side has to speak whatever its own libc uses.
 - **Platform layer** (`src/whisk_*.c`): what the operating system, libuv, the JIT and
   the dynamic linker provide natively. Notable parts:
   - `whisk_processor.c`: reads the image's tables (a C port of `parse_sysimg`) and
@@ -106,11 +108,66 @@ Julia's C sources of the exact release, compiled for wasm64:
     never visited; the write barrier then never fires for them, and what they point
     to gets freed. This affects native `--trim` images as well.
   - `whisk_lbt.c`: libblastrampoline's management API for a statically linked BLAS.
+  - `whisk_uv*.c`: a minimal libuv, see below.
+  - `whisk_fiber.c`, `whisk_stack.s`: task switching, see below.
+  - `whisk_ffi.c`, `whisk_dl.c`: foreign calls of interpreted code, see below.
 - **Libraries**: wasi-libc (a wasm64 port), compiler-rt, PCRE2, utf8proc, BLIS built
   with the symbol names libblastrampoline exports, SuiteSparse's orderings.
 
 One runtime is built per Julia release, because an image only fits the runtime of the
 version that wrote it.
+
+### The event loop
+
+Julia's `jl_uv.c` is compiled unchanged against a libuv that has only what a wasm
+module can have (`jlgen/uv.h`, `src/whisk_uv*.c`): the loop with timers and wake-ups
+(`uv_async_send`), synchronous file operations over WASI, locks for one thread, and a
+few queries. Sockets, pipes, terminals and processes report `UV_ENOSYS`; stdio is a
+plain file, so Julia writes it synchronously.
+
+libuv blocks in the kernel when it has nothing to do. A wasm module cannot block; the
+loop calls the host import `whisk.wait(timeout)` instead, and the host resumes the
+module when the timeout has passed or it delivered an event.
+
+### Tasks
+
+Julia switches tasks through the `ucontext` API (its `JL_HAVE_UCONTEXT` backend). A
+task's stack has two parts on wasm. The C stack in linear memory is switched by
+setting the `__stack_pointer` global. The wasm stack proper belongs to the engine;
+`swapcontext` asks the host to suspend it and continue another one (`whisk.switch`).
+
+`js/whisk.mjs` implements both imports with JavaScript Promise Integration: a call
+made through `julia.async` runs on a suspendable stack, an import that returns a
+promise suspends it, and each further Julia task is its own suspendable call of the
+export `whisk_fiber_start`. A finished task's stack is unwound by an exception that
+only the loader catches. Plain calls (`julia.exports`) still work as long as nothing
+switches tasks or waits without limit.
+
+### Running code that was not compiled
+
+A trimmed image has no method source; calling a method without compiled code is a
+`MissingCodeError`. An untrimmed image (`trim = :no`) keeps the source, and `link`
+adds three things to its module:
+
+- `interpreter.o` sets `--compile=min`: what has no compiled code is interpreted.
+  Parsing is JuliaSyntax (Julia code in the image); lowering is flisp, which the
+  runtime contains with the bytecode of the installed Julia.
+- A symbol table (`src/symboltable.jl`): every function and data symbol of the
+  runtime's archives with its address and wasm type, so that `ccall(:name, ...)`,
+  `dlsym` and `cglobal` find by name what the linker would otherwise have dropped.
+- The exported, growable function table.
+
+The interpreter has no `ccall` natively, because Julia always compiles them. A patch
+of three hunks makes it evaluate the operands and call `jl_wasm_foreigncall`
+(`src/whisk_ffi.c`), which classifies the values by the C ABI for wasm, makes the call
+agree with the function's actual type from the symbol table (the run-time counterpart
+of `bind_ccalls!`), and calls through a trampoline. A wasm call states its callee's
+type statically, so the host builds one small wasm module per signature and puts its
+function into the table; nothing of the host is on the stack during the call.
+
+Packages are loaded from source (`--compiled-modules=no`), from the module's
+in-memory file system (`FileSystem` in `js/whisk.mjs`, filled from the archive that
+`bundle_files` writes).
 
 ## Versions and hosts
 
@@ -126,5 +183,10 @@ Open points:
   `setjmp` variant, `ccall` types of platform-dependent C types.
 - 128-bit integers in structs: the host and the wasm data layout may disagree on
   their alignment under LLVM 18.
-- Tasks need a second stack (wasm stack switching); switching currently stops the
-  program with a message.
+- Tasks need JavaScript Promise Integration, which Safari lacks. The alternative
+  there would be rewriting the module with Asyncify.
+- Interpreted code is slow, and generic library code specialized on a new function
+  or type is interpreted too. A JIT needs Julia's code generator and LLVM in wasm,
+  emitting position-independent side modules.
+- The runtime's libuv error codes and `open` flags are those of a Linux host
+  (`jlgen/host_constants.jl`); an image built on another host needs its own.

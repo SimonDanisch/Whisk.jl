@@ -11,9 +11,11 @@
 // (an untrimmed image) is linked with one: the table `whisk_symbols`, which Whisk
 // generates from the index of the runtime's archives (src/symboltable.jl). Any other
 // module answers that there is no such symbol.
+#include <stdlib.h>
 #include <string.h>
 #include "julia.h"
 #include "julia_internal.h"
+#include "whisk_symbols.h"
 
 // The module itself is the one "library": this handle stands for it (the main
 // program, libjulia and libjulia-internal are all the same wasm module).
@@ -47,12 +49,11 @@ JL_DLLEXPORT jl_libhandle jl_load_dynamic_library(const char *fname, unsigned fl
 }
 
 // --- the module's symbols by name ----------------------------------------------------
-typedef struct { const char *name; void *address; } whisk_symbol_t;
 // sorted by name; defined only in modules linked with a symbol table
 extern const whisk_symbol_t whisk_symbols[] __attribute__((weak));
 extern const size_t whisk_symbol_count __attribute__((weak));
 
-static void *find_exact(const char *name)
+static const whisk_symbol_t *find_exact(const char *name)
 {
     if (&whisk_symbol_count == NULL)
         return NULL;
@@ -61,7 +62,7 @@ static void *find_exact(const char *name)
         size_t middle = low + (high - low) / 2;
         int order = strcmp(name, whisk_symbols[middle].name);
         if (order == 0)
-            return whisk_symbols[middle].address;
+            return &whisk_symbols[middle];
         if (order < 0)
             high = middle;
         else
@@ -73,18 +74,60 @@ static void *find_exact(const char *name)
 // Julia code names the runtime's functions `jl_x`. Natively those are small exports of
 // the loader library that jump to `ijl_x` in libjulia-internal, which is the name the
 // functions are defined under here (jl_exported_funcs.inc).
-static void *find_symbol(const char *name)
+const whisk_symbol_t *whisk_find_symbol(const char *name)
 {
-    void *address = find_exact(name);
-    if (address == NULL && strncmp(name, "jl_", 3) == 0) {
+    const whisk_symbol_t *symbol = find_exact(name);
+    if (symbol == NULL && strncmp(name, "jl_", 3) == 0) {
         char internal[256];
         if (strlen(name) + 2 <= sizeof(internal)) {
             internal[0] = 'i';
             strcpy(internal + 1, name);
-            address = find_exact(internal);
+            symbol = find_exact(internal);
         }
     }
-    return address;
+    return symbol;
+}
+
+static int by_address(const void *a, const void *b)
+{
+    uintptr_t x = (uintptr_t)(*(const whisk_symbol_t *const*)a)->address;
+    uintptr_t y = (uintptr_t)(*(const whisk_symbol_t *const*)b)->address;
+    return x < y ? -1 : x > y;
+}
+
+// Functions and data have separate address ranges (table indices and memory), which
+// overlap as numbers; only functions are looked up by address.
+const whisk_symbol_t *whisk_symbol_at(void *address)
+{
+    static const whisk_symbol_t **functions;   // sorted by address, built on first use
+    static size_t nfunctions;
+    if (&whisk_symbol_count == NULL)
+        return NULL;
+    if (functions == NULL) {
+        functions = (const whisk_symbol_t**)malloc_s(whisk_symbol_count * sizeof(*functions));
+        for (size_t i = 0; i < whisk_symbol_count; i++) {
+            if (whisk_symbols[i].signature != NULL)
+                functions[nfunctions++] = &whisk_symbols[i];
+        }
+        qsort(functions, nfunctions, sizeof(*functions), by_address);
+    }
+    size_t low = 0, high = nfunctions;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (functions[middle]->address == address)
+            return functions[middle];
+        if ((uintptr_t)address < (uintptr_t)functions[middle]->address)
+            high = middle;
+        else
+            low = middle + 1;
+    }
+    return NULL;
+}
+
+static void *find_address(const char *name)
+{
+    const whisk_symbol_t *symbol = whisk_find_symbol(name);
+    return symbol == NULL ? NULL : symbol->address;
 }
 
 // The one symbol Julia looks up by name in every module: the system image's check that
@@ -98,7 +141,7 @@ JL_DLLEXPORT int jl_dlsym(jl_libhandle handle, const char *symbol, void **value,
         *value = (void*)&get_jl_RTLD_DEFAULT_handle_addr;
         return 1;
     }
-    *value = handle == SELF ? find_symbol(symbol) : NULL;
+    *value = handle == SELF ? find_address(symbol) : NULL;
     if (*value != NULL)
         return 1;
     if (throw_err)
@@ -122,7 +165,7 @@ JL_DLLEXPORT void *jl_get_library_(const char *f_lib, int throw_err)
 JL_DLLEXPORT void *jl_load_and_lookup(const char *f_lib, const char *f_name, _Atomic(void*) *hnd)
 {
     (void)hnd;
-    void *address = find_symbol(f_name);
+    void *address = find_address(f_name);
     if (address != NULL)
         return address;
     int in_module = f_lib == NULL || f_lib == JL_EXE_LIBNAME || f_lib == JL_LIBJULIA_INTERNAL_DL_LIBNAME ||

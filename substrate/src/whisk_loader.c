@@ -23,6 +23,11 @@ static void whisk_load_options(void)
     jl_options.nthreads_per_pool = one_thread;
     // wasm delivers no signals; installing handlers would be meaningless
     jl_options.handle_signals = JL_OPTIONS_HANDLE_SIGNALS_OFF;
+    // The equivalent of `--compiled-modules=no --pkgimages=no`: a package that is not
+    // part of the image is loaded from its source. Julia would otherwise start a
+    // second `julia` process to precompile it, and there are no processes.
+    jl_options.use_compiled_modules = JL_OPTIONS_USE_COMPILED_MODULES_NO;
+    jl_options.use_pkgimages = JL_OPTIONS_USE_PKGIMAGES_NO;
 }
 
 // Where the runtime library lives on disk (loader_lib.c). Nowhere; the virtual

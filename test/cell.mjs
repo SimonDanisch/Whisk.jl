@@ -3,8 +3,11 @@
 // Prints each result as a REPL would, with the time the evaluation took. With
 // `--encoded` it prints one line per cell instead, the result percent-encoded
 // (encodeURIComponent), which is what the tests read.
-import { readFileSync } from 'node:fs';
-import { instantiate } from '../js/whisk.mjs';
+//
+// The module's file system is filled from the archive next to the module
+// (`cell.tar`, written by `Whisk.build`), if there is one.
+import { existsSync, readFileSync } from 'node:fs';
+import { instantiate, FileSystem } from '../js/whisk.mjs';
 
 const options = process.argv.slice(2);
 const encoded = options[0] === '--encoded';
@@ -16,7 +19,10 @@ log(`compiled in ${(performance.now() - start).toFixed(0)} ms`);
 start = performance.now();
 // with --encoded, what Julia prints goes to stderr so that stdout holds the results only
 const output = encoded ? (fd, text) => process.stderr.write(text) : undefined;
-const julia = await instantiate(module, { output });
+const files = new FileSystem();
+const archive = wasmPath.replace(/\.wasm$/, '.tar');
+if (existsSync(archive)) files.unpack(new Uint8Array(readFileSync(archive)));
+const julia = await instantiate(module, { output, files });
 log(`started in ${(performance.now() - start).toFixed(0)} ms, memory ${(julia.memory.buffer.byteLength / 2 ** 20).toFixed(0)} MB`);
 
 const encoder = new TextEncoder();

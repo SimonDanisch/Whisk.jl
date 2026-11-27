@@ -60,6 +60,52 @@ is converted, anything that cannot be made to fit is an error at build time. A `
 of a function the runtime does not have compiles, and raises an error naming the
 function if it is executed.
 
+## Tasks and events
+
+Julia tasks (`@async`, `Channel`, `Timer`, `sleep`) each run on a wasm stack of their
+own, and Julia's event loop waits in the host's. Both need a call that can stop in the
+middle, which a plain call into a wasm module cannot. `julia.async` has every export as
+a function that returns a promise and may do so:
+
+```js
+julia.exports.add(3n, 4n);              // plain call: fastest, cannot switch tasks or wait
+await julia.async.simulate(1000n);      // may run other tasks, sleep, wait for timers
+```
+
+This uses JavaScript Promise Integration (`WebAssembly.Suspending`). It was run on
+node 26 (V8); Safari does not have it. A task switch costs about 2 µs.
+
+## Running code the module was not built with
+
+With `trim = :no` the image is the whole Julia system image, with the source of every
+method. Such a module parses and evaluates Julia code at run time:
+
+```julia
+Whisk.build("cell.jl", "out"; exports = ["whisk_eval"], trim = :no)   # out/cell.wasm, out/cell.tar
+```
+
+[test/apps/cell.jl](test/apps/cell.jl) is a complete example: a function that
+evaluates source text and returns what a REPL would print.
+
+- Code that was compiled into the image runs at full speed. New code runs in Julia's
+  interpreter, which is slow (microseconds per statement): fine for glue, not for
+  number crunching. There is no JIT yet.
+- `ccall` works in interpreted code too: the module keeps every function of the
+  runtime findable by name.
+- The module has a file system, in memory. `build` writes an archive with the sources
+  of the standard libraries and the project's environment, which the host unpacks
+  into it; `using Dates` then loads the library from source.
+
+```js
+import { instantiate, FileSystem } from './js/whisk.mjs';
+const files = new FileSystem();
+files.unpack(new Uint8Array(await (await fetch('cell.tar')).arrayBuffer()));
+const julia = await instantiate(wasmBytes, { files });
+```
+
+The module is about 190 MB (40 MB gzip), starts in a quarter of a second and takes
+two minutes to build.
+
 ## Running in a worker
 
 ```js
@@ -91,12 +137,15 @@ design has no host-specific parts, but nothing else has been run yet.
 
 Not available in a module yet:
 
-- tasks (`@async`, `Channel`, `Threads.@spawn`): the runtime stops with a message
-- `eval`, parsing and compilation at run time
-- LAPACK, CHOLMOD, GMP/MPFR (`BigInt`, `BigFloat`), libcurl, the file system
-- anything but one thread
+- a compiler at run time: new code is interpreted (untrimmed images) or an error
+  (trimmed ones)
+- LAPACK, CHOLMOD, GMP/MPFR (`BigInt`, `BigFloat`), libcurl
+- sockets, pipes, child processes, more than one thread
+- `@cfunction` and `llvmcall` in interpreted code
+- engines without JavaScript Promise Integration (Safari) can only make plain calls
 
 A module needs a WebAssembly engine with memory64, exception handling and SIMD.
+The tests run on node 26.
 
 ## Tests
 

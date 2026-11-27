@@ -128,6 +128,14 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
             "[1 2; 3 4] * [5, 6]",
             "sqrt(-1)",
             "undefined_cell_function(1)",
+            # declared with the wrong integer width and without the variable arguments
+            "ccall(:abs, Int, (Int,), -5)",
+            "buffer = zeros(UInt8, 32); n = ccall(:snprintf, Cint, (Ptr{UInt8}, Csize_t, Cstring, Cint), buffer, 32, \"<%d>\", 9); String(buffer[1:n])",
+            # the file system, and standard libraries that are loaded from their source
+            "path = joinpath(mktempdir(), \"note.txt\"); write(path, \"kept\"); read(path, String), filesize(path)",
+            "using LinearAlgebra; norm([3.0, 4.0])",
+            "using Dates; Dates.format(DateTime(2026, 11, 27, 13, 5), \"yyyy-mm-dd HH:MM\"), dayname(Date(2026, 11, 27))",
+            "using Statistics; mean([1, 2, 3]), std([1.0, 2.0, 4.0])",
         ]
         node = Sys.which("node")
         results = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))
