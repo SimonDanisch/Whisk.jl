@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Bonito in the browser</title>
+<p id="status" style="font: 15px system-ui, sans-serif; margin: 2rem">Loading the Julia runtime…</p>
+<script type="module">
+// Hosts a module built from app.jl: starts the program, shows the page it renders, and
+// carries Bonito's messages between that page and the program.
+import { JuliaWorker } from './whisk.mjs';
+
+const PAGE = 'P'.charCodeAt(0);
+// what the connection's JavaScript (setup_connection in app.jl) talks to; `early`
+// holds Bonito messages that arrive before that JavaScript has run
+window.whisk = {
+  post(bytes) { julia.post(bytes); return true; },
+  early: [],
+  receive(bytes) { this.early.push(bytes); },
+};
+const started = performance.now();
+const julia = new JuliaWorker('app.wasm', {
+  files: 'app.tar',
+  onmessage(message) {
+    if (message[0] === PAGE) {
+      window.whisk.startup = `${((performance.now() - started) / 1000).toFixed(1)} s`;
+      // the page Bonito rendered replaces this document; `window.whisk` stays
+      document.open();
+      document.write(new TextDecoder().decode(message.subarray(1)));
+      document.close();
+    } else {
+      window.whisk.receive(message.subarray(1));
+    }
+  },
+});
+try {
+  await julia.ready;
+  // runs until the page is closed
+  await julia.call('bonito_serve');
+} catch (error) {
+  document.getElementById('status').textContent = `The Julia program stopped: ${error}`;
+}
+</script>
+</html>

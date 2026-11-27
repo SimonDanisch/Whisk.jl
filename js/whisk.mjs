@@ -786,6 +786,8 @@ export class JuliaWorker {
    * @param {object} [options.environment]  the module's environment variables
    * @param {(fd: number, text: string) => void} [options.output]  receives what Julia
    *        writes to stdout (1) and stderr (2); by default it goes to the worker's console
+   * @param {(message: Uint8Array) => void} [options.onmessage]  receives the messages
+   *        the Julia program posts (`WhiskHost.post`)
    */
   constructor(wasm, options = {}) {
     // The worker loads this very file, from wherever it was loaded (a URL or a blob).
@@ -797,6 +799,10 @@ export class JuliaWorker {
     this.worker.onmessage = ({ data }) => {
       if ('output' in data) {
         options.output(data.output.fd, data.output.text);
+        return;
+      }
+      if ('message' in data) {
+        options.onmessage?.(data.message);
         return;
       }
       const { resolve, reject } = this.pending.get(data.id);
@@ -834,6 +840,15 @@ export class JuliaWorker {
   call(name, args = [], result = undefined) {
     const read = result && (result === 'string' ? result : { array: result.array.name, length: result.length });
     return this.request({ name, args, read });
+  }
+
+  /**
+   * Send a message to the Julia program (`WhiskHost.messages`). Unlike a call it does
+   * not wait for the program to return from anything: it reaches a program that is
+   * running in its event loop.
+   */
+  post(bytes) {
+    this.worker.postMessage({ post: bytes });
   }
 
   /**
@@ -879,7 +894,8 @@ export function serve() {
       const files = new FileSystem();
       if (archive) files.unpack(new Uint8Array(archive));
       const output = data.forwardOutput ? (fd, text) => self.postMessage({ output: { fd, text } }) : undefined;
-      julia = await instantiate(module, { init: data.init, files, environment: data.environment, output });
+      const onmessage = (message) => self.postMessage({ message }, [message.buffer]);
+      julia = await instantiate(module, { init: data.init, files, environment: data.environment, output, onmessage });
       return { value: true };
     }
     const strings = [];
@@ -903,6 +919,11 @@ export function serve() {
     return { value: copy, transfer: [copy.buffer] };
   };
   self.onmessage = ({ data }) => {
+    if ('post' in data) {
+      // not queued behind the running call: the program it is meant for is that call
+      julia.post(data.post);
+      return;
+    }
     queue = queue.then(async () => {
       try {
         const { value, transfer = [] } = await answer(data);

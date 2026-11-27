@@ -94,6 +94,10 @@ julia.async.serve();          // runs until the page closes
 julia.post(bytes);            // at any time
 ```
 
+[examples/bonito](examples/bonito) uses this to run a [Bonito](https://github.com/SimonDanisch/Bonito.jl)
+app without a server: the app's Julia side is in the module, and Bonito's connection
+to its page is this message channel in place of a websocket.
+
 ## Running code the module was not built with
 
 With `trim = :no` the image is the whole Julia system image, with the source of every
