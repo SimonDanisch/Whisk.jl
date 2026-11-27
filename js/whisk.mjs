@@ -11,8 +11,8 @@
 //   await julia.call('my_ccallable', [3n, 4n]);
 //
 // The module is a WASI "reactor" compiled for wasm64 (memory64): pointers and Julia
-// `Int`s cross the boundary as BigInt. The only host services it needs are the few
-// WASI calls implemented below: output, time, randomness and a clean exit.
+// `Int`s cross the boundary as BigInt. The host services it needs are the few WASI calls
+// implemented below (output, time, randomness, a clean exit) and a way to wait.
 
 const WASI_ERRNO_SUCCESS = 0;
 const WASI_ERRNO_BADF = 8;
@@ -94,6 +94,115 @@ function wasiImports(getMemory, output) {
   };
 }
 
+/** Whether the engine can suspend a wasm call (JavaScript Promise Integration). */
+const CAN_SUSPEND = typeof WebAssembly.Suspending === 'function';
+
+/** Thrown through the wasm stack of a Julia task that has finished, to unwind it. */
+const TASK_FINISHED = Symbol('Julia task finished');
+
+/**
+ * The imports of the module `whisk`: what the runtime asks of its host beyond WASI
+ * (substrate/src/whisk_host.h), namely waiting for events and switching between Julia
+ * tasks.
+ *
+ * Both need the module's call to stop in the middle and continue later. That is only
+ * possible for a call made through `julia.async` (a "promising" export): the engine
+ * suspends its wasm stack while a promise returned here is pending. `host` is the state
+ * shared with `instantiate`:
+ *   call       the pending `julia.async` call ({ reject }), or null
+ *   suspended  name of a suspended execution → the function that continues it
+ *   wake       ends the current wait early, or null
+ *   start      begins a new execution (set once the module is instantiated)
+ */
+function hostImports(host) {
+  // a private word of shared memory to sleep on; nobody ever notifies it
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+
+  // Julia's event loop has nothing to do for `timeout` milliseconds (negative: until
+  // the host has an event for it).
+  function wait(timeout) {
+    if (host.call) {
+      return new Promise((resolve) => {
+        const timer = timeout >= 0 ? setTimeout(() => host.wake(), timeout) : undefined;
+        host.wake = () => {
+          clearTimeout(timer);
+          host.wake = null;
+          resolve();
+        };
+      });
+    }
+    // A plain call cannot give control back to the host, so it sleeps right here,
+    // which a wait without limit would do forever.
+    if (timeout < 0)
+      throw new Error('Julia is waiting for an event, which can only arrive in a call made through julia.async');
+    try {
+      Atomics.wait(sleeper, 0, 0, timeout);
+    } catch {
+      // a browser's main thread may not block in Atomics.wait
+      for (const end = performance.now() + timeout; performance.now() < end;);
+    }
+  }
+
+  // Julia switches tasks: the calling execution stops under the name `self` (0n: it
+  // is finished) and another one continues, either the suspended one named `target` or
+  // a new one calling the function `entry` on the stack at `stackPointer`.
+  function switchTo(self, target, entry, stackPointer) {
+    if (!host.call)
+      throw new Error('Julia switched to another task, which is only possible in a call made through julia.async');
+    const continued = self === 0n ? undefined : new Promise((resolve) => host.suspended.set(self, resolve));
+    // The other execution continues in a microtask of its own, after this one has
+    // stopped. Starting it from here would nest it inside this call.
+    if (entry !== 0n) {
+      queueMicrotask(() => host.start(entry, stackPointer));
+    } else {
+      const resume = host.suspended.get(target);
+      host.suspended.delete(target);
+      resume();
+    }
+    if (self === 0n) throw TASK_FINISHED;
+    return continued;
+  }
+
+  if (!CAN_SUSPEND) {
+    return {
+      wait,
+      switch() {
+        throw new Error('Julia switched to another task, which needs JavaScript Promise Integration (WebAssembly.Suspending); this engine does not have it');
+      },
+    };
+  }
+  return { wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo) };
+}
+
+/**
+ * The exports of the module as functions that return promises: `julia.async`. A call
+ * made this way may wait for events and run other Julia tasks before it returns. One
+ * such call can be pending at a time.
+ */
+function asyncExports(exports, host) {
+  const wrap = (name) => {
+    const promising = WebAssembly.promising(exports[name]);
+    return (...args) => {
+      if (host.call) throw new Error(`Julia is still running an earlier call; await it before calling ${name}`);
+      return new Promise((resolve, reject) => {
+        const settle = (finish) => (value) => {
+          host.call = null;
+          finish(value);
+        };
+        // an error in any Julia task fails the call (see `start` in instantiate)
+        host.call = { reject: settle(reject) };
+        promising(...args).then(settle(resolve), settle(reject));
+      });
+    };
+  };
+  return new Proxy({}, {
+    get(wrapped, name) {
+      if (!(name in wrapped) && typeof exports[name] === 'function') wrapped[name] = wrap(name);
+      return wrapped[name];
+    },
+  });
+}
+
 /** Buffer output per stream and hand complete lines to console.log / console.error. */
 function consoleOutput() {
   const pending = { 1: '', 2: '' };
@@ -114,7 +223,14 @@ function consoleOutput() {
  *        the Julia program declared)
  * @param {boolean} [options.init=true]  start the Julia runtime now; with `false` it
  *        starts on the first call of an exported Julia function
- * @returns {Promise<{instance: WebAssembly.Instance, exports: object, memory: WebAssembly.Memory}>}
+ * @returns {Promise<{instance: WebAssembly.Instance, exports: object, async: object,
+ *        memory: WebAssembly.Memory, wake: Function}>}
+ *   `exports` are the module's functions as plain calls: fastest, but such a call
+ *   cannot wait for events or run other Julia tasks (`@async`, `Channel`, a `Timer`
+ *   callback). `async` has the same functions returning promises, which can.
+ *   `wake(handle)` delivers an event to Julia from outside: it signals the
+ *   `Base.AsyncCondition` whose handle address is `handle`, ending a wait of the event
+ *   loop.
  */
 export async function instantiate(wasm, options = {}) {
   const { output = consoleOutput(), env = {}, init = true } = options;
@@ -126,11 +242,27 @@ export async function instantiate(wasm, options = {}) {
     if (imp.module === 'wasi_snapshot_preview1' && !(imp.name in wasi))
       wasi[imp.name] = () => WASI_ERRNO_NOSYS;
   }
-  const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi, env });
-  memory = instance.exports.memory;
-  instance.exports._initialize();
-  if (init) instance.exports.ijl_init_with_image_handle(0n);
-  return { instance, exports: instance.exports, memory };
+  const host = { call: null, suspended: new Map(), wake: null, start: null };
+  const instance = await WebAssembly.instantiate(module, {
+    wasi_snapshot_preview1: wasi, whisk: hostImports(host), env,
+  });
+  const { exports } = instance;
+  memory = exports.memory;
+  if (CAN_SUSPEND) {
+    const start = WebAssembly.promising(exports.whisk_fiber_start);
+    // A task's execution ends by being unwound (TASK_FINISHED). Anything else it
+    // throws is an error of the whole call: a trap, or Julia's exit().
+    host.start = (entry, stackPointer) => start(entry, stackPointer).catch((error) => {
+      if (error !== TASK_FINISHED) host.call?.reject(error);
+    });
+  }
+  exports._initialize();
+  if (init) exports.ijl_init_with_image_handle(0n);
+  const wake = (handle) => {
+    exports.uv_async_send(handle);
+    host.wake?.();
+  };
+  return { instance, exports, async: CAN_SUSPEND ? asyncExports(exports, host) : undefined, memory, wake };
 }
 
 /**

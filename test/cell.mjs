@@ -14,17 +14,17 @@ console.log(`started in ${(performance.now() - start).toFixed(0)} ms, memory ${(
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-function evaluate(code) {
+async function evaluate(code) {
   const bytes = encoder.encode(code);
   const address = julia.exports.malloc(BigInt(bytes.length));
   new Uint8Array(julia.memory.buffer, Number(address), bytes.length).set(bytes);
-  const result = Number(julia.exports.whisk_eval(address, BigInt(bytes.length)));
+  const result = Number(await julia.async.whisk_eval(address, BigInt(bytes.length)));
   julia.exports.free(address);
   const memory = new Uint8Array(julia.memory.buffer);
   return decoder.decode(memory.subarray(result, memory.indexOf(0, result)));
 }
 for (const code of cells) {
   start = performance.now();
-  const result = evaluate(code);
+  const result = await evaluate(code);
   console.log(`julia> ${code}\n${result}\n        [${(performance.now() - start).toFixed(1)} ms]`);
 }

@@ -1,7 +1,7 @@
 """
     build(userfile, outdir; exports = String[], warmup = "", trim = :unsafe, optlevel = 3,
-          debuginfo = false, project = Base.active_project(), target = WasmTarget(),
-          runtime = Runtime()) -> wasm
+          debuginfo = false, jobs = Threads.nthreads(), project = Base.active_project(),
+          target = WasmTarget(), runtime = Runtime()) -> wasm
 
 Compile the Julia program in `userfile` to `outdir/<name>.wasm`.
 
@@ -13,10 +13,14 @@ with representative arguments. Every method it reaches by dynamic dispatch is co
 into the module as well (see [`observe_dispatch`](@ref)); without it the module holds
 only what the compiler can prove reachable. See [`emit_image`](@ref) for `trim` and
 `project`, and [`link`](@ref) for `debuginfo`.
+
+At most `jobs` modules of the image are compiled at the same time. A code shard of an
+untrimmed image (`trim = :no`) takes about 1.5 GB while it is compiled.
 """
 function build(userfile::AbstractString, outdir::AbstractString;
                exports::AbstractVector{<:AbstractString} = String[], warmup::AbstractString = "",
                trim::Symbol = :unsafe, optlevel::Integer = 3, debuginfo::Bool = false,
+               jobs::Integer = Threads.nthreads(),
                project::Union{Nothing,AbstractString} = Base.active_project(),
                target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
     roots = isempty(warmup) ? "" : observe_dispatch(userfile, outdir, warmup; trim, project)
@@ -25,8 +29,9 @@ function build(userfile::AbstractString, outdir::AbstractString;
     bindings = CcallBindings(last.(members), runtime)
     objdir = mkpath(joinpath(outdir, "obj"))
     # the modules of an image are independent until they are linked
+    slots = Base.Semaphore(jobs)
     tasks = map(members) do (member, bitcode)
-        Threads.@spawn begin
+        Threads.@spawn Base.acquire(slots) do
             object = joinpath(objdir, replace(member, r"\.bc$" => "", '#' => '_') * ".o")
             write(object, retarget(bitcode, bindings, runtime, target; optlevel))
             object
@@ -37,5 +42,6 @@ function build(userfile::AbstractString, outdir::AbstractString;
     notes = unique!(sort!(collect(bindings.notes)))
     isempty(notes) || @warn "Some ccalls pass fewer arguments than their C function takes; zeros are passed for the rest." notes
     wasm = joinpath(outdir, first(splitext(basename(userfile))) * ".wasm")
-    return link(objects, wasm, runtime; exports, debuginfo)
+    # an untrimmed image keeps the source of its methods, so what is not compiled can be interpreted
+    return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no)
 end

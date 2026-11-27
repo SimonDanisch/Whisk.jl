@@ -66,11 +66,14 @@ function index_runtime(dir::AbstractString)
 end
 
 """
-What every module links: the startup object, the runtime (taken whole, like the
-shared library it is natively; the linker still drops unreachable functions), and
-the libraries searched for what those and the program's `ccall`s need.
+What a module links: the startup object, the runtime (taken whole, like the shared
+library it is natively; the linker still drops unreachable functions), the libraries
+searched for what those and the program's `ccall`s need, and `interpreter`, the object
+that makes the runtime interpret code without a compiled version (for images that
+keep their methods' source).
 """
 function link_inputs(rt::Runtime)
     runtime, libraries... = archives(rt.dir)
-    return (startfile = joinpath(rt.dir, "crt1-reactor.o"), runtime, libraries = collect(libraries))
+    return (startfile = joinpath(rt.dir, "crt1-reactor.o"), runtime, libraries = collect(libraries),
+            interpreter = joinpath(rt.dir, "interpreter.o"))
 end

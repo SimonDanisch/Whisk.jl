@@ -9,12 +9,14 @@ using Test, Whisk
 Call exported functions of the module `wasm` under node, one after the other in one
 instance, and return what each returned. A call is written as for `test/run.mjs`:
 `"name"`, `"name:1,2"`, or `"name:1,2->N"` for the `N` Float64 values at the returned
-address. With `lazy` the first call starts the Julia runtime.
+address. With `lazy` the first call starts the Julia runtime. With `async` the calls
+are made through `julia.async`, which lets them switch Julia tasks and wait for events.
 """
-function run_exports(wasm::AbstractString, calls::Vector{String}; lazy::Bool = false)
+function run_exports(wasm::AbstractString, calls::Vector{String}; lazy::Bool = false, async::Bool = false)
     node = Sys.which("node")
     node === nothing && error("the tests run compiled modules under node, which is not on the PATH")
-    lines = readlines(`$node $(joinpath(@__DIR__, "run.mjs")) $(lazy ? ["--lazy"] : String[]) $wasm $calls`)
+    mode = lazy ? ["--lazy"] : async ? ["--async"] : String[]
+    lines = readlines(`$node $(joinpath(@__DIR__, "run.mjs")) $mode $wasm $calls`)
     return String[split(line, '\t')[2] for line in lines]
 end
 
@@ -69,6 +71,24 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
         file = joinpath(@__DIR__, "apps", "gc.jl")
         wasm = Whisk.build(file, mktempdir(); exports = ["gc_list"])
         @test run_exports(wasm, ["gc_list:1000"]; lazy = true) == ["1000"]
+    end
+
+    # Julia tasks each run on a wasm stack of their own, and the event loop waits in
+    # the host: both need calls that can be suspended (`julia.async`).
+    @testset "tasks and the event loop" begin
+        file = joinpath(@__DIR__, "apps", "tasks.jl")
+        calls = ["tasks_channel:1000", "tasks_many:300", "tasks_error", "tasks_channel:7", "tasks_sleep:40"]
+        names = unique(first.(split.(calls, ':')))
+        wasm = Whisk.build(file, mktempdir(); exports = names,
+                           warmup = "tasks_channel(10); tasks_many(3); tasks_sleep(5); tasks_error()")
+        native = native_module(file)
+        results = run_exports(wasm, calls; async = true)
+        @testset "$call" for (call, result) in zip(calls[1:end-1], results)
+            name, arguments... = split(call, r"[:,]")
+            @test parse(Float64, result) == native_call(native, name, parse.(Int, arguments)...)
+        end
+        # the timer fired, and the sleep took its time but not much more
+        @test 40 <= parse(Float64, results[end]) < 400
     end
 
     # A real optimizer with its dependencies: BLAS, a C library with a mismatched

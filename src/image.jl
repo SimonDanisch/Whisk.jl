@@ -38,20 +38,26 @@ function observe_dispatch(userfile::AbstractString, outdir::AbstractString, warm
                           project::Union{Nothing,AbstractString} = Base.active_project())
     mkpath(outdir)
     warmupfile = joinpath(outdir, "warmup.jl")
-    trace = joinpath(outdir, "dispatch-trace.jl")
+    trace = joinpath(outdir, "dispatch-trace.txt")
     roots = joinpath(outdir, "dispatch-roots.jl")
     write(warmupfile, warmup)
-    write(trace, "")
     rm(roots; force = true)
     julia = joinpath(Sys.BINDIR, Base.julia_exename())
     sysimage = unsafe_string(Base.JLOptions().image_file)
-    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage --trace-dispatch=$trace`
+    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage`
     project === nothing || (cmd = `$cmd --project=$project`)
     program = joinpath(@__DIR__, "buildscript", "observe.jl")
     patches = trim === :no ? String[] : juliac_trim_patches()
-    cmd = `$cmd $program $(abspath(userfile)) $warmupfile $trace $roots $patches`
-    success(run(ignorestatus(cmd))) && isfile(roots) ||
-        error("the warm-up run of $userfile failed (its messages are above)")
+    cmd = `$cmd $program $(abspath(userfile)) $warmupfile $patches`
+    # The observer writes the trace to its standard error, between whatever the program
+    # itself prints there.
+    process = run(pipeline(ignorestatus(cmd); stderr = trace))
+    statements = String[]
+    for line in eachline(trace)
+        startswith(line, "precompile(") ? push!(statements, line) : println(stderr, line)
+    end
+    success(process) || error("the warm-up run of $userfile failed (its messages are above)")
+    write(roots, join(statements, '\n'), '\n')
     return roots
 end
 

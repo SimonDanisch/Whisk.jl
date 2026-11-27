@@ -10,6 +10,10 @@
 #                            Natively the loader binds jl_X to codegen-stubs.c's
 #                            jl_X_fallback when libjulia-codegen is missing; here that
 #                            binding is made at compile time.
+#   host_constants.h, uv_errno_cases.inc — the numbers Base has baked in from the host
+#                            (libuv's types, error codes and struct sizes, `open`
+#                            flags); written by host_constants.jl, run with the Julia
+#                            that builds the images
 #   julia_flisp.boot.inc   — the bytecode of Julia's front end (parser and lowering,
 #                            written in femtolisp). Building Julia produces it by
 #                            bootstrapping flisp on the host; the installed Julia
@@ -68,9 +72,14 @@ rm -f "$G/data_globals.c.tmp"
 } | update "$G/codegen_fallback_names.h"
 rm -f "$G/common_symbols.c" "$G/ast_subset.c"
 
+source "$HERE/../toolchain.env"
+HOSTGEN="$(mktemp -d)"
+"$WHISK_JULIA_LIB/../../bin/julia" --startup-file=no "$HERE/host_constants.jl" "$HOSTGEN"
+for f in host_constants.h uv_errno_cases.inc; do update "$G/$f" < "$HOSTGEN/$f"; done
+rm -rf "$HOSTGEN"
+
 # flisp_system_image: its address and size from the symbol table, its bytes from the
 # read-only data section it lies in
-source "$HERE/../toolchain.env"
 INTERNAL="$WHISK_JULIA_LIB/libjulia-internal.so"
 read -r ADDR SIZE < <(nm -S "$INTERNAL" | awk '$4 == "flisp_system_image" {print $1, $2}')
 [ -n "${ADDR:-}" ] || { echo "flisp_system_image not found in $INTERNAL" >&2; exit 1; }

@@ -1,7 +1,7 @@
 // whisk_posix.c — POSIX calls the Julia runtime makes that WASI has no equivalent of.
 // Each one reports the honest answer for a wasm module ("not supported", "none").
 // Declarations: the stand-in headers in jlgen/ (stdlib.h, dlfcn.h, sys/resource.h,
-// ucontext.h).
+// signal.h).
 #include <errno.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -106,19 +106,3 @@ unsigned geteuid(void) { return 0; }
 int dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*), void *data) { (void)callback; (void)data; return 0; }
 int dlinfo(void *handle, int request, void *info) { (void)handle; (void)request; (void)info; return -1; }
 int dup2(int oldfd, int newfd) { (void)oldfd; (void)newfd; errno = ENOSYS; return -1; }
-
-// --- task switching ---------------------------------------------------------------
-// Julia switches tasks through the ucontext API (task.c, JL_HAVE_UCONTEXT). Running a
-// second stack needs wasm stack switching, which this build does not use yet: a task
-// can be created, but switching to it stops the program with a clear message instead
-// of corrupting the one stack there is.
-static _Noreturn void no_task_switch(void)
-{
-    fputs("fatal: switching Julia tasks is not supported in this wasm runtime yet "
-          "(no second stack). Code using @async/Threads.@spawn/Channel/yield cannot run.\n", stderr);
-    abort();
-}
-int getcontext(ucontext_t *ucp) { ucp->whisk_fiber = NULL; return 0; }
-void makecontext(ucontext_t *ucp, void (*func)(void), int argc, ...) { (void)argc; ucp->whisk_fiber = (void*)func; }
-int setcontext(const ucontext_t *ucp) { (void)ucp; no_task_switch(); }
-int swapcontext(ucontext_t *oucp, const ucontext_t *ucp) { (void)oucp; (void)ucp; no_task_switch(); }

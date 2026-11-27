@@ -8,6 +8,7 @@
 // processor.cpp::parse_sysimg performs for native images. Everything else in that
 // function is reproduced here field by field.
 #include <stdlib.h>
+#include <string.h>
 #include "julia.h"
 #include "julia_internal.h"
 #include "processor.h"
@@ -109,6 +110,31 @@ JL_DLLEXPORT jl_value_t *jl_check_pkgimage_clones(char *data)
 {
     (void)data;
     return jl_cstr_to_string("package images are not supported in this wasm runtime");
+}
+
+// The targets this image was compiled for, in the serialization Base reads back
+// (loading.jl, parse_image_target): a count, then per target its flags, the number of
+// feature words with the enabled and disabled feature bits, the CPU name and the
+// extra features, each string preceded by its length. There is one target with no
+// feature bits.
+JL_DLLEXPORT jl_value_t *jl_reflect_clone_targets(void)
+{
+    const uint32_t name_length = sizeof(WHISK_CPU_NAME) - 1;
+    const uint32_t header[] = { 1 /* targets */, 0 /* flags */, 0 /* feature words */, name_length };
+    const uint32_t extra_features_length = 0;
+    size_t size = sizeof(header) + name_length + sizeof(extra_features_length);
+    jl_value_t *array = (jl_value_t*)jl_alloc_array_1d(jl_array_uint8_type, size);
+    uint8_t *out = jl_array_data(array, uint8_t);
+    memcpy(out, header, sizeof(header));
+    memcpy(out + sizeof(header), WHISK_CPU_NAME, name_length);
+    memcpy(out + sizeof(header) + name_length, &extra_features_length, sizeof(extra_features_length));
+    return array;
+}
+// no feature has a bit, so none has a name
+JL_DLLEXPORT void jl_reflect_feature_names(const void **feature_names, size_t *nfeatures)
+{
+    *feature_names = NULL;
+    *nfeatures = 0;
 }
 
 // The floating point environment cannot be changed on wasm: subnormals are always

@@ -31,6 +31,10 @@ mkdir -p "$OUT"
 #                           libsetjmp.a supplies __wasm_setjmp/__wasm_longjmp.
 # JL_BUILD_UNAME/ARCH       name the HOST that serialized the image: an incremental
 #                           image's header check compares these strings.
+# JL_STACK_SIZE             the C stack of a task in linear memory. It holds only what
+#                           has its address taken (the rest is on the engine's stack),
+#                           and linear memory is never given back, so it is 2 MB
+#                           rather than the 8 MB of native 64-bit builds.
 cat > "$OUT/cflags.rsp" <<EOF
 --target=wasm64-wasip1 --sysroot=$SYSROOT
 -mllvm -wasm-enable-sjlj
@@ -39,6 +43,7 @@ cat > "$OUT/cflags.rsp" <<EOF
 -DJL_LIBRARY_EXPORTS_INTERNAL -DJL_DISABLE_LIBUNWIND -DUTF8PROC_STATIC $NDEBUG_FLAG
 -DJL_BUILD_UNAME=\"Linux\" -DJL_BUILD_ARCH=\"x86_64\"
 -DJL_SYSTEM_IMAGE_PATH=\"/dev/null\"
+-DJL_STACK_SIZE=2097152
 -include stdint.h -include limits.h
 -I$HERE/jlgen -I$HERE/jlgen/gen -I$JULIA_SRC -I$JULIA_SRC/support -I$JULIA_SRC/flisp
 $OPT -fno-strict-aliasing
@@ -46,10 +51,10 @@ $OPT -fno-strict-aliasing
 -ferror-limit=8
 EOF
 
-# Julia runtime core. Not compiled (the platform layer in src/ stands in): jl_uv,
+# Julia runtime core. Not compiled (the platform layer in src/ stands in):
 # signal handling, dlload, precompile, and everything C++ (codegen, JIT, debuginfo,
 # processor detection, the inference engine, APInt-C).
-CORE="jltypes subtype datatype typemap builtins rtutils symbol array genericmemory
+CORE="jl_uv jltypes subtype datatype typemap builtins rtutils symbol array genericmemory
  simplevector smallintset module method interpreter gc-stock gc-common gc-pages
  gc-stacks gc-debug gc-page-profiler safepoint task gf toplevel ircode
  runtime_intrinsics opaque_closure mtarraylist codegen-stubs threading jloptions
@@ -71,8 +76,8 @@ FLISP="flisp builtins string equalhash table iostream julia_extensions"
 for f in $FLISP; do
   echo "$JULIA_SRC/flisp/$f.c $OUT/flisp_$f.o" >> "$JOBS"
 done
-for src in "$HERE"/jlgen/gen/*.c "$HERE"/src/*.c; do
-  [ -f "$src" ] && echo "$src $OUT/$(basename "$src" .c).o" >> "$JOBS"
+for src in "$HERE"/jlgen/gen/*.c "$HERE"/src/*.c "$HERE"/src/*.s; do
+  [ -f "$src" ] && echo "$src $OUT/$(basename "${src%.*}").o" >> "$JOBS"
 done
 
 # Any header newer than the last full build, or changed flags, rebuilds everything
@@ -89,7 +94,10 @@ compile_one() {
   [ "$(basename "$src")" = "codegen-stubs.c" ] && extra=(-include "$HERE/jlgen/gen/codegen_fallback_names.h")
   # skip up-to-date objects (flags or any header change → touch cflags.rsp / rm objs)
   if [ -f "$obj" ] && [ "$obj" -nt "$src" ] && [ "$obj" -nt "$STAMP" ]; then return 0; fi
-  if LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_CLANG" "@$OUT/cflags.rsp" "${extra[@]}" -c "$src" -o "$obj" 2> "$obj.log"; then
+  # assembly takes the target only; the C flags name headers to include
+  local flags=("@$OUT/cflags.rsp" "${extra[@]}")
+  [ "${src##*.}" = "s" ] && flags=(--target=wasm64-wasip1)
+  if LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_CLANG" "${flags[@]}" -c "$src" -o "$obj" 2> "$obj.log"; then
     return 0
   fi
   rm -f "$obj"; echo "FAILED $src  (log: $obj.log)"; return 1
@@ -108,7 +116,10 @@ DIST="${DIST:-$HERE/dist/$(cat "$HERE/JULIA_VERSION")}"
 LIB="$SYSROOT/lib/wasm64-wasip1"
 mkdir -p "$DIST"
 rm -f "$DIST/libwhiskrt.a"
-LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-ar" rcs "$DIST/libwhiskrt.a" "$OUT"/*.o
+# whisk_interpreter.o is linked only into modules with an untrimmed image
+cp "$OUT/whisk_interpreter.o" "$DIST/interpreter.o"
+LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-ar" rcs "$DIST/libwhiskrt.a" \
+  $(ls "$OUT"/*.o | grep -v '/whisk_interpreter\.o$')
 cp "$LIB"/crt1-reactor.o "$LIB"/libc.a "$LIB"/libsetjmp.a "$LIB"/libclang_rt.builtins.a \
    "$LIB"/libwasi-emulated-signal.a "$LIB"/libwasi-emulated-process-clocks.a \
    "$LIB"/libpcre2-8.a "$LIB"/libutf8proc.a "$LIB"/libsuitesparse.a "$LIB"/libblis.a "$DIST/"

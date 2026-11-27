@@ -1,16 +1,13 @@
-// whisk_uv.c — libuv's part of the Julia runtime, for wasm.
+// whisk_uv.c — libuv's locks, threads and system queries, for wasm.
 //
-// Natively, libuv gives Julia its locks, threads and event loop, and jl_uv.c builds
-// Julia's stream output on top. A wasm module here is one thread with no event loop,
-// so: locks are uncontended, creating a thread fails, and waiting for another thread
-// to signal can never succeed and is reported as the deadlock it is.
+// A wasm module is one thread: locks are uncontended, creating a thread fails, and
+// waiting for another thread to signal can never succeed and is reported as the
+// deadlock it is. The event loop is in whisk_uv_loop.c, files in whisk_uv_fs.c.
 // Declarations: jlgen/uv.h (the stand-in for <uv.h>).
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 #include "julia.h"
 #include "julia_internal.h"
@@ -81,35 +78,54 @@ int uv_cpumask_size(void) { return UV_ENOSYS; }
 // budget the collector plans with.
 uint64_t uv_get_total_memory(void) { return (uint64_t)4 << 30; }
 uint64_t uv_get_constrained_memory(void) { return 0; }
+// what the module could still take: the planned budget less what it has grown to
+uint64_t uv_get_free_memory(void)
+{
+    uint64_t used = (uint64_t)__builtin_wasm_memory_size(0) << 16;
+    return used < uv_get_total_memory() ? uv_get_total_memory() - used : 0;
+}
+uint64_t uv_get_available_memory(void) { return uv_get_free_memory(); }
 
-// There is no file system yet: the working directory is its root and cannot change.
+// WASI has no working directory; the libc keeps one for the module (initially "/").
 int uv_cwd(char *buffer, size_t *size)
 {
-    if (*size < 2)
-        return UV__ERR(ENOBUFS);
-    buffer[0] = '/'; buffer[1] = '\0';
-    *size = 1;
+    if (getcwd(buffer, *size) == NULL)
+        return uv_translate_sys_error(errno);
+    *size = strlen(buffer);
     return 0;
 }
 int uv_chdir(const char *dir)
 {
-    return (dir[0] == '/' && dir[1] == '\0') ? 0 : UV__ERR(ENOENT);
+    return chdir(dir) == 0 ? 0 : uv_translate_sys_error(errno);
+}
+static int copy_path(const char *path, char *buffer, size_t *size)
+{
+    size_t len = strlen(path);
+    if (len >= *size) {
+        *size = len + 1;
+        return UV_ENOBUFS;
+    }
+    memcpy(buffer, path, len + 1);
+    *size = len;
+    return 0;
 }
 // libuv: $HOME if set, otherwise the password database. There are no users on wasm;
 // the fallback is the root of whatever file system the host provides.
 int uv_os_homedir(char *buffer, size_t *size)
 {
     const char *home = getenv("HOME");
-    if (home == NULL || home[0] == '\0')
-        home = "/";
-    size_t len = strlen(home);
-    if (len >= *size) {
-        *size = len + 1;
-        return UV__ERR(ENOBUFS);
+    return copy_path(home != NULL && home[0] != '\0' ? home : "/", buffer, size);
+}
+// libuv: $TMPDIR, $TMP, $TEMP, $TEMPDIR, else /tmp
+int uv_os_tmpdir(char *buffer, size_t *size)
+{
+    static const char *const variables[] = { "TMPDIR", "TMP", "TEMP", "TEMPDIR" };
+    for (size_t i = 0; i < sizeof(variables) / sizeof(variables[0]); i++) {
+        const char *directory = getenv(variables[i]);
+        if (directory != NULL && directory[0] != '\0')
+            return copy_path(directory, buffer, size);
     }
-    memcpy(buffer, home, len + 1);
-    *size = len;
-    return 0;
+    return copy_path("/tmp", buffer, size);
 }
 char **uv_setup_args(int argc, char **argv) { (void)argc; return argv; }
 // A wasm module has no path. Julia's initialization requires one (it derives
@@ -119,73 +135,15 @@ int uv_exepath(char *buffer, size_t *size)
 {
     static const char path[] = "/julia/bin/julia";
     if (*size < sizeof(path))
-        return UV__ERR(ENOBUFS);
+        return UV_ENOBUFS;
     memcpy(buffer, path, sizeof(path));
     *size = sizeof(path) - 1;
     return 0;
 }
 
-uint64_t uv_hrtime(void)
-{
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-        return 0;
-    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
-}
 uv_pid_t uv_os_getpid(void) { return 1; }
 unsigned int uv_available_parallelism(void) { return 1; }
 int uv_getrusage(uv_rusage_t *rusage) { (void)rusage; return UV_ENOSYS; }
-
-// --- file status ----------------------------------------------------------------
-static int stat_result(uv_fs_t *req, int rc, const struct stat *st)
-{
-    req->ptr = NULL;
-    if (rc != 0)
-        return (int)(req->result = UV__ERR(errno));
-    uv_stat_t *out = &req->statbuf;
-    memset(out, 0, sizeof(*out));
-    out->st_dev = st->st_dev;
-    out->st_mode = st->st_mode;
-    out->st_nlink = st->st_nlink;
-    out->st_ino = st->st_ino;
-    out->st_size = (uint64_t)st->st_size;
-    out->st_blksize = (uint64_t)st->st_blksize;
-    out->st_blocks = (uint64_t)st->st_blocks;
-    out->st_atim = (uv_timespec_t){ st->st_atim.tv_sec, (int32_t)st->st_atim.tv_nsec };
-    out->st_mtim = (uv_timespec_t){ st->st_mtim.tv_sec, (int32_t)st->st_mtim.tv_nsec };
-    out->st_ctim = (uv_timespec_t){ st->st_ctim.tv_sec, (int32_t)st->st_ctim.tv_nsec };
-    out->st_birthtim = out->st_ctim;
-    req->ptr = out;
-    return (int)(req->result = 0);
-}
-int uv_fs_stat(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
-{
-    (void)loop;
-    if (cb != NULL)
-        return UV_ENOSYS;
-    struct stat st;
-    req->path = path;
-    return stat_result(req, stat(path, &st), &st);
-}
-int uv_fs_lstat(uv_loop_t *loop, uv_fs_t *req, const char *path, uv_fs_cb cb)
-{
-    (void)loop;
-    if (cb != NULL)
-        return UV_ENOSYS;
-    struct stat st;
-    req->path = path;
-    return stat_result(req, lstat(path, &st), &st);
-}
-int uv_fs_fstat(uv_loop_t *loop, uv_fs_t *req, uv_os_fd_t file, uv_fs_cb cb)
-{
-    (void)loop;
-    if (cb != NULL)
-        return UV_ENOSYS;
-    struct stat st;
-    req->path = NULL;
-    return stat_result(req, fstat(file, &st), &st);
-}
-void uv_fs_req_cleanup(uv_fs_t *req) { (void)req; }
 
 // synchronous form only (cb == NULL), which is all the runtime uses
 int uv_random(uv_loop_t *loop, uv_random_t *req, void *buf, size_t buflen, unsigned flags, uv_random_cb cb)
@@ -197,107 +155,8 @@ int uv_random(uv_loop_t *loop, uv_random_t *req, void *buf, size_t buflen, unsig
     while (buflen > 0) {                 // getentropy takes at most 256 bytes per call
         size_t n = buflen < 256 ? buflen : 256;
         if (getentropy(p, n) != 0)
-            return UV__ERR(errno);
+            return uv_translate_sys_error(errno);
         p += n; buflen -= n;
     }
     return 0;
-}
-
-// --- the event loop that is not there --------------------------------------------
-// It exists as an object (Julia stores it in handles) but never has work.
-static uv_loop_t whisk_loop;
-uv_loop_t *uv_default_loop(void) { return &whisk_loop; }
-JL_DLLEXPORT uv_loop_t *jl_global_event_loop(void) { return jl_io_loop; }
-int uv_run(uv_loop_t *loop, uv_run_mode mode) { (void)mode; loop->stop_flag = 0; return 0; }
-void uv_stop(uv_loop_t *loop) { loop->stop_flag = 1; }
-void uv_walk(uv_loop_t *loop, uv_walk_cb walk_cb, void *arg) { (void)loop; (void)walk_cb; (void)arg; }
-void uv_unref(uv_handle_t *handle) { (void)handle; }
-int uv_is_closing(const uv_handle_t *handle) { (void)handle; return 0; }
-void uv_library_shutdown(void) {}
-void jl_init_uv(void) { JL_MUTEX_INIT(&jl_uv_mutex, "jl_uv_mutex"); }
-// plain files have nothing to close asynchronously; other handle kinds do not exist
-JL_DLLEXPORT void jl_close_uv(uv_handle_t *handle) { (void)handle; }
-
-// --- handles ----------------------------------------------------------------------------
-uv_handle_type uv_guess_handle(uv_os_fd_t file) { (void)file; return UV_FILE; }
-int uv_tty_init(uv_loop_t *loop, uv_tty_t *handle, uv_os_fd_t fd, int readable) { (void)loop; (void)handle; (void)fd; (void)readable; return UV_ENOSYS; }
-int uv_tty_set_mode(uv_tty_t *handle, uv_tty_mode_t mode) { (void)handle; (void)mode; return UV_ENOSYS; }
-int uv_tty_reset_mode(void) { return 0; }
-int uv_pipe_init(uv_loop_t *loop, uv_pipe_t *handle, int ipc) { (void)loop; (void)handle; (void)ipc; return UV_ENOSYS; }
-int uv_pipe_open(uv_pipe_t *handle, uv_os_fd_t file) { (void)handle; (void)file; return UV_ENOSYS; }
-int uv_tcp_init(uv_loop_t *loop, uv_tcp_t *handle) { (void)loop; (void)handle; return UV_ENOSYS; }
-int uv_tcp_open(uv_tcp_t *handle, uv_os_sock_t sock) { (void)handle; (void)sock; return UV_ENOSYS; }
-const char *uv_strerror(int err) { return strerror(-err); }
-const char *uv_err_name(int err) { (void)err; return "UV_ERROR"; }
-JL_DLLEXPORT int jl_process_events(void) { return 0; }
-void jl_wake_libuv(void) {}
-void jl_wait_empty_begin(void) {}
-void jl_wait_empty_end(void) {}
-
-jl_mutex_t jl_uv_mutex;
-_Atomic(int) jl_uv_n_waiters = 0;
-void JL_UV_LOCK(void) { JL_LOCK(&jl_uv_mutex); }
-
-// --- output (jl_uv.c) ---------------------------------------------------------------
-// A stream is one of: a bare file descriptor (sys.c's initial JL_STDOUT/JL_STDERR,
-// before init.c's init_stdio ran), a jl_uv_file_t (stdio after init_stdio:
-// uv_guess_handle says UV_FILE), or an ios_t.
-
-static void write_all(int fd, const char *str, size_t n)
-{
-    while (n > 0) {
-        ssize_t w = write(fd, str, n);
-        if (w <= 0)
-            return;                      // nowhere to report a failing stderr
-        str += w; n -= (size_t)w;
-    }
-}
-
-JL_DLLEXPORT void jl_uv_puts(uv_stream_t *stream, const char *str, size_t n)
-{
-    if (stream == (void*)STDOUT_FILENO || stream == (void*)STDERR_FILENO)
-        write_all((int)(intptr_t)stream, str, n);
-    else if (stream->type == UV_FILE)
-        write_all(((jl_uv_file_t*)stream)->file, str, n);
-    else if (stream->type > UV_HANDLE_TYPE_MAX)
-        ios_write((ios_t*)stream, str, n);
-    else
-        abort();                         // a libuv stream kind that cannot exist here
-}
-
-JL_DLLEXPORT void jl_uv_putb(uv_stream_t *stream, uint8_t b) { jl_uv_puts(stream, (char*)&b, 1); }
-JL_DLLEXPORT void jl_uv_flush(uv_stream_t *stream) { (void)stream; }
-
-JL_DLLEXPORT int jl_vprintf(uv_stream_t *s, const char *format, va_list args)
-{
-    char *str = NULL;
-    va_list al;
-    va_copy(al, args);
-    int c = vasprintf(&str, format, al);
-    if (c >= 0) {
-        jl_uv_puts(s, str, (size_t)c);
-        free(str);
-    }
-    va_end(al);
-    return c;
-}
-
-JL_DLLEXPORT int jl_printf(uv_stream_t *s, const char *format, ...)
-{
-    va_list args;
-    va_start(args, format);
-    int c = jl_vprintf(s, format, args);
-    va_end(args);
-    return c;
-}
-
-JL_DLLEXPORT void jl_safe_printf(const char *fmt, ...)
-{
-    static char buf[1000];
-    va_list args;
-    va_start(args, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, args);
-    va_end(args);
-    buf[sizeof(buf) - 1] = '\0';
-    write_all(STDERR_FILENO, buf, strlen(buf));
 }

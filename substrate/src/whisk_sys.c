@@ -15,6 +15,13 @@ void jl_install_default_signal_handlers(void) {}
 void jl_install_sigint_handler(void) {}
 void restore_signals(void) {}
 
+// SIGINT is never delivered, so there is nothing to exit on
+JL_DLLEXPORT void jl_exit_on_sigint(int on) { (void)on; }
+// Base registers the wake-up handle of its "print a profile on SIGUSR1/SIGINFO"
+// listener here. The signal cannot arrive; the handle is kept as natively.
+static uv_async_t *profile_show_peek_cond_loc;
+JL_DLLEXPORT void jl_set_peek_cond(uv_async_t *cond) { profile_show_peek_cond_loc = cond; }
+
 // make it invalid for a task to return to its stack (verbatim from signal-handling.c,
 // minus the wake-up of a sleeping thread)
 void jl_task_frame_noreturn(jl_task_t *ct) JL_NOTSAFEPOINT
