@@ -129,6 +129,39 @@ function click(page::BrowserPage, x::Real, y::Real)
     return nothing
 end
 
+"""
+    press(page, key; modifiers = String[])
+
+Press and release `key` (an Electron key code: `"A"`, `"Enter"`, `"Backspace"`, ...)
+with `modifiers` held (`"control"`, `"shift"`, `"alt"`, `"meta"`).
+"""
+function press(page::BrowserPage, key::AbstractString; modifiers::Vector{String} = String[])
+    run(page.application, """
+    (() => {
+        const { BrowserWindow } = require('electron');
+        const contents = BrowserWindow.fromId($(page.window.id)).webContents;
+        const event = { keyCode: $(repr(key)), modifiers: [$(join(repr.(modifiers), ", "))] };
+        contents.sendInputEvent({ type: 'keyDown', ...event });
+        contents.sendInputEvent({ type: 'keyUp', ...event });
+        return 1;
+    })()
+    """)
+    return nothing
+end
+
+"Type `text` into whatever has the keyboard focus, one character after the other."
+function type_text(page::BrowserPage, text::AbstractString)
+    run(page.application, """
+    (() => {
+        const { BrowserWindow } = require('electron');
+        const contents = BrowserWindow.fromId($(page.window.id)).webContents;
+        for (const character of $(repr(text))) contents.sendInputEvent({ type: 'char', keyCode: character });
+        return 1;
+    })()
+    """)
+    return nothing
+end
+
 "What the page and its workers wrote to the console, one entry per message."
 console(page::BrowserPage) = Vector{String}(run(page.application, "global.pageLog"))
 
