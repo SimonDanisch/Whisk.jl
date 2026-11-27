@@ -1,0 +1,102 @@
+# Step 1: have stock Julia compile the program to a system image in bitcode form.
+
+"The build script `juliac` runs in its compile process; shipped with Julia."
+function juliac_buildscript()
+    script = joinpath(Sys.BINDIR, Base.DATAROOTDIR, "julia", "juliac", "juliac-buildscript.jl")
+    isfile(script) || error("""
+        juliac's build script was not found at $script.
+        Julia $VERSION does not ship it; Whisk currently supports Julia 1.12.""")
+    return script
+end
+
+"""
+The method patches juliac applies to Base and the standard libraries when it trims an
+image; shipped with Julia next to its build script.
+"""
+function juliac_trim_patches()
+    directory = dirname(juliac_buildscript())
+    patches = [joinpath(directory, name) for name in ("juliac-trim-base.jl", "juliac-trim-stdlib.jl")]
+    all(isfile, patches) || error("juliac's trim patches were not found in $directory")
+    return patches
+end
+
+"""
+    observe_dispatch(userfile, outdir, warmup; trim = :unsafe, project = Base.active_project()) -> roots
+
+Run the program in `userfile` on the code `warmup` and return the path of a file of
+`precompile(Tuple{...})` statements, one per method the run reached by dynamic
+dispatch.
+
+The run happens in a Julia process of its own (`buildscript/observe.jl` explains how it
+observes, and why not in the compiling process), with the same method patches as the
+image when that is trimmed. `warmup` becomes the body of a function that is called
+twice. The program must not depend on state of the warm-up: the image is compiled from
+the source file alone.
+"""
+function observe_dispatch(userfile::AbstractString, outdir::AbstractString, warmup::AbstractString;
+                          trim::Symbol = :unsafe,
+                          project::Union{Nothing,AbstractString} = Base.active_project())
+    mkpath(outdir)
+    warmupfile = joinpath(outdir, "warmup.jl")
+    trace = joinpath(outdir, "dispatch-trace.jl")
+    roots = joinpath(outdir, "dispatch-roots.jl")
+    write(warmupfile, warmup)
+    write(trace, "")
+    rm(roots; force = true)
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    sysimage = unsafe_string(Base.JLOptions().image_file)
+    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage --trace-dispatch=$trace`
+    project === nothing || (cmd = `$cmd --project=$project`)
+    program = joinpath(@__DIR__, "buildscript", "observe.jl")
+    patches = trim === :no ? String[] : juliac_trim_patches()
+    cmd = `$cmd $program $(abspath(userfile)) $warmupfile $trace $roots $patches`
+    success(run(ignorestatus(cmd))) && isfile(roots) ||
+        error("the warm-up run of $userfile failed (its messages are above)")
+    return roots
+end
+
+"""
+    emit_image(userfile, outdir, runtime; trim = :unsafe, roots = "", project = Base.active_project()) -> archive
+
+Compile `userfile` ahead of time with the running Julia binary and return the path of
+the resulting bitcode archive.
+
+This is the compile step of `juliac --output-lib --compile-ccallable`: the program's
+`Base.@ccallable` functions are the entry points, and with `trim` everything not
+reachable from them is left out of the image. The only difference to `juliac` is the
+output kind: unoptimized LLVM bitcode, which is still target-independent enough to be
+compiled for wasm. `runtime` tells the compile process which native libraries will
+be present (see `buildscript/platform.jl`).
+
+`roots` is a file of `precompile(Tuple{...})` statements naming further methods to
+compile, as written by [`observe_dispatch`](@ref): the targets of dynamic calls, which
+the compiler cannot find from the entry points.
+
+`trim` is `:safe` (reject code with unresolved dynamic calls), `:unsafe` (keep going;
+such a call fails at run time unless its target was compiled anyway) or `:no`.
+"""
+function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::Runtime;
+                    trim::Symbol = :unsafe, roots::AbstractString = "",
+                    project::Union{Nothing,AbstractString} = Base.active_project())
+    trim in (:safe, :unsafe, :no) || throw(ArgumentError("trim must be :safe, :unsafe or :no, got $(repr(trim))"))
+    mkpath(outdir)
+    archive = joinpath(outdir, "image.bc.a")
+    rm(archive; force = true)
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    sysimage = unsafe_string(Base.JLOptions().image_file)
+    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage
+           --output-unopt-bc $archive --output-incremental=no --strip-ir --strip-metadata`
+    trim === :no || (cmd = `$cmd --experimental --trim=$trim`)
+    project === nothing || (cmd = `$cmd --project=$project`)
+    # Whisk's build program wraps juliac's (buildscript/buildscript.jl) and takes
+    # juliac's arguments (source file, output kind, compile ccallables), the roots, and
+    # which native symbols the runtime provides
+    program = joinpath(@__DIR__, "buildscript", "buildscript.jl")
+    cmd = `$cmd $program $(abspath(userfile)) --output-lib true $roots $(joinpath(runtime.dir, "symbols.txt"))`
+    cmd = addenv(cmd, "WHISK_JULIAC_BUILDSCRIPT" => juliac_buildscript())
+    # the compiling process reports its own errors; a thrown ProcessFailedException
+    # would only add the command line and environment
+    success(run(ignorestatus(cmd))) && isfile(archive) ||
+        error("Julia could not compile $userfile to an image (its messages are above)")
+    return archive
+end

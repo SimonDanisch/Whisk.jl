@@ -1,0 +1,145 @@
+diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
+--- a/src/codegen-stubs.c
++++ b/src/codegen-stubs.c
+@@ -12,10 +12,10 @@
+ 
+ JL_DLLEXPORT void jl_dump_native_fallback(void *native_code,
+         const char *bc_fname, const char *unopt_bc_fname, const char *obj_fname, const char *asm_fname,
+-        ios_t *z, ios_t *s) UNAVAILABLE
+-JL_DLLEXPORT void jl_get_llvm_gvs_fallback(void *native_code, arraylist_t *gvs) UNAVAILABLE
+-JL_DLLEXPORT void jl_get_llvm_gvs_globals_fallback(void *native_code, arraylist_t *gvs) UNAVAILABLE
+-JL_DLLEXPORT void jl_get_llvm_external_fns_fallback(void *native_code, arraylist_t *gvs) UNAVAILABLE
++        ios_t *z, ios_t *s, jl_emission_params_t *params) UNAVAILABLE
++JL_DLLEXPORT void jl_get_llvm_gvs_fallback(void *native_code, size_t *num_els, void **gvs) UNAVAILABLE
++JL_DLLEXPORT void jl_get_llvm_gvs_globals_fallback(void *native_code, size_t *num_els, void **gvs) UNAVAILABLE
++JL_DLLEXPORT void jl_get_llvm_external_fns_fallback(void *native_code, size_t *num_els, jl_code_instance_t *gvs) UNAVAILABLE
+ JL_DLLEXPORT void jl_get_llvm_mis_fallback(void *native_code, size_t *num_elements, jl_method_instance_t **data) UNAVAILABLE
+ JL_DLLEXPORT void jl_get_llvm_cis_fallback(void *native_code, size_t *num_elements, jl_code_instance_t **data) UNAVAILABLE
+ JL_DLLEXPORT jl_value_t *jl_dump_method_asm_fallback(jl_method_instance_t *linfo, size_t world,
+diff -ruN julia-src.orig/src/julia.h julia-src/src/julia.h
+--- a/src/julia.h
++++ b/src/julia.h
+@@ -2493,7 +2493,8 @@
+ #define jl_setjmp(a,b) jl_setjmp(a)
+ #define jl_longjmp(a,b) jl_longjmp(a,b)
+ #endif
+-#elif defined(_OS_EMSCRIPTEN_)
++#elif defined(_OS_EMSCRIPTEN_) || defined(__wasm__)
++// wasm: setjmp/longjmp are lowered by the compiler onto wasm exception handling
+ #define jl_setjmp(a,b) setjmp(a)
+ #define jl_longjmp(a,b) longjmp(a,b)
+ #define jl_setjmp_f    setjmp
+diff -ruN julia-src.orig/src/julia_internal.h julia-src/src/julia_internal.h
+--- a/src/julia_internal.h
++++ b/src/julia_internal.h
+@@ -173,6 +173,9 @@
+     asm volatile ("\t.cfi_undefined rip"); \
+     asm volatile ("\t.cfi_undefined rbp"); \
+     asm volatile ("\t.cfi_return_column rbp");
++#elif defined(__wasm__)
++// wasm has no call-frame information and no native unwinder to stop
++#define CFI_NORETURN
+ #else
+     // per nongnu libunwind: "DWARF spec says undefined return address location means end of stack"
+     // we use whatever happens to be register 1 on this platform for this
+@@ -307,6 +310,9 @@
+     int64_t tb;
+     asm volatile("mfspr %0, 268" : "=r" (tb));
+     return tb;
++#elif defined(__wasm__)
++    // no cycle counter on wasm (only used by optional timing instrumentation)
++    return 0;
+ #else
+     #warning No cycleclock() definition for your platform
+     // copy from https://github.com/google/benchmark/blob/v1.5.0/src/cycleclock.h
+@@ -327,7 +333,14 @@
+ // Global *atomic* integer controlling *process-wide* task timing.
+ extern JL_DLLEXPORT _Atomic(uint8_t) jl_task_metrics_enabled;
+ 
++#if defined(__wasm__)
++// wasm code cannot observe its return address. It only seeds the hash that picks
++// call-site cache slots in jl_apply_generic, so a constant is correct (all call
++// sites then share one set of slots).
++#define jl_return_address() ((uintptr_t)0)
++#else
+ #define jl_return_address() ((uintptr_t)__builtin_return_address(0))
++#endif
+ 
+ STATIC_INLINE uint32_t jl_int32hash_fast(uint32_t a)
+ {
+diff -ruN julia-src.orig/src/julia_threads.h julia-src/src/julia_threads.h
+--- a/src/julia_threads.h
++++ b/src/julia_threads.h
+@@ -63,6 +63,10 @@
+ #if (defined(_CPU_X86_64_) || defined(_CPU_X86_) || defined(_CPU_AARCH64_) ||  \
+      defined(_CPU_ARM_) || defined(_CPU_PPC64_) || defined(_CPU_RISCV64_))
+ #define JL_HAVE_ASM
++#elif defined(__wasm__)
++// no setjmp-based or libunwind-based switching on wasm: use the ucontext API, which
++// the wasm platform layer provides
++#define JL_HAVE_UCONTEXT
+ #endif
+ #if 0
+ // very slow, but more debugging
+@@ -70,7 +74,7 @@
+ //#define JL_HAVE_UNW_CONTEXT
+ //#elif defined(_OS_LINUX_)
+ //#define JL_HAVE_UNW_CONTEXT
+-#elif !defined(JL_HAVE_ASM)
++#elif !defined(JL_HAVE_ASM) && !defined(JL_HAVE_UCONTEXT)
+ #define JL_HAVE_UNW_CONTEXT // optimistically?
+ #endif
+ #endif
+diff -ruN julia-src.orig/src/options.h julia-src/src/options.h
+--- a/src/options.h
++++ b/src/options.h
+@@ -161,6 +161,11 @@
+ #undef COPY_STACKS
+ #endif
+ 
++// wasm: the native stack is not addressable, so it cannot be saved and restored by copying
++#if defined(__wasm__) && defined(COPY_STACKS)
++#undef COPY_STACKS
++#endif
++
+ // Memory sanitizer needs TLS, which llvm only supports for the small memory model
+ #if defined(_COMPILER_MSAN_ENABLED_)
+ // todo: fix the llvm MemoryManager to work with small memory model
+diff -ruN julia-src.orig/src/runtime_intrinsics.c julia-src/src/runtime_intrinsics.c
+--- a/src/runtime_intrinsics.c
++++ b/src/runtime_intrinsics.c
+@@ -259,7 +259,7 @@
+ #if ((defined(__GNUC__) && __GNUC__ > 11) || \
+      (defined(__clang__) && __clang_major__ > 14)) && \
+     !defined(_CPU_PPC64_) && !defined(_CPU_PPC_) && \
+-    !defined(_OS_WINDOWS_) && !defined(_CPU_RISCV64_)
++    !defined(_OS_WINDOWS_) && !defined(_CPU_RISCV64_) && !defined(_CPU_WASM_)
+     #define FLOAT16_TYPE _Float16
+     #define FLOAT16_TO_UINT16(x) (*(uint16_t*)&(x))
+     #define FLOAT16_FROM_UINT16(x) (*(_Float16*)&(x))
+@@ -358,7 +358,7 @@
+ #if ((defined(__GNUC__) && __GNUC__ > 12) || \
+      (defined(__clang__) && __clang_major__ > 16)) && \
+     !defined(_CPU_PPC64_) && !defined(_CPU_PPC_) && \
+-    !defined(_OS_WINDOWS_) && !defined(_CPU_RISCV64_)
++    !defined(_OS_WINDOWS_) && !defined(_CPU_RISCV64_) && !defined(_CPU_WASM_)
+     #define BFLOAT16_TYPE __bf16
+     #define BFLOAT16_TO_UINT16(x) (*(uint16_t*)&(x))
+     #define BFLOAT16_FROM_UINT16(x) (*(__bf16*)&(x))
+diff -ruN julia-src.orig/src/threading.c julia-src/src/threading.c
+--- a/src/threading.c
++++ b/src/threading.c
+@@ -456,7 +456,13 @@
+ JL_DLLEXPORT jl_gcframe_t **jl_autoinit_and_adopt_thread(void)
+ {
+     if (!jl_is_initialized()) {
++#if defined(__wasm__)
++        // wasm has no return addresses; the system image is part of the one module
++        // there is, whatever the address
++        void *retaddr = NULL;
++#else
+         void *retaddr = __builtin_extract_return_addr(__builtin_return_address(0));
++#endif
+         void *handle = jl_find_dynamic_library_by_addr(retaddr, 0);
+         if (handle == NULL) {
+             fprintf(stderr, "error: runtime auto-initialization failed due to bad sysimage lookup\n"

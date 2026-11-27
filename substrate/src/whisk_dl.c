@@ -1,0 +1,230 @@
+// whisk_dl.c — dynamic libraries and C-callable entries (natively dlload.c and
+// runtime_ccall.cpp).
+//
+// A wasm module cannot load code at run time: everything callable is linked in. The
+// `ccall`s of compiled code are bound to their symbols when the module is built
+// (Whisk's retarget step), so nothing reaches these functions on the normal path.
+// They exist for code that asks for a library or a symbol *by name at run time*,
+// and they answer that there is none.
+#include <string.h>
+#include "julia.h"
+#include "julia_internal.h"
+
+// The module itself is the one "library": this handle stands for it (the main
+// program, libjulia and libjulia-internal are all the same wasm module).
+static char self_library;
+static jl_mutex_t cfun_lock;
+#define SELF ((void*)&self_library)
+
+void jl_init_runtime_ccall(void) { JL_MUTEX_INIT(&cfun_lock, "cfun_lock"); }
+
+void *jl_find_dynamic_library_by_addr(void *symbol, int throw_err)
+{
+    (void)symbol; (void)throw_err;
+    return SELF;
+}
+
+JL_DLLEXPORT jl_libhandle jl_dlopen(const char *filename, unsigned flags) JL_NOTSAFEPOINT
+{
+    (void)flags;
+    return filename == NULL ? SELF : NULL;
+}
+JL_DLLEXPORT int jl_dlclose(jl_libhandle handle) JL_NOTSAFEPOINT { (void)handle; return 0; }
+
+JL_DLLEXPORT jl_libhandle jl_load_dynamic_library(const char *fname, unsigned flags, int throw_err)
+{
+    (void)flags;
+    if (fname == NULL)
+        return SELF;
+    if (throw_err)
+        jl_errorf("could not load library \"%s\": a wasm module cannot load libraries at run time", fname);
+    return NULL;
+}
+
+// The one symbol Julia looks up by name in the module itself: the system image's check
+// that it was linked against this runtime (staticdata.c, get_image_buf). The image is
+// part of the module, so it is an ordinary function here.
+extern void **get_jl_RTLD_DEFAULT_handle_addr(void);
+
+JL_DLLEXPORT int jl_dlsym(jl_libhandle handle, const char *symbol, void **value, int throw_err) JL_NOTSAFEPOINT
+{
+    if (handle == SELF && strcmp(symbol, "get_jl_RTLD_DEFAULT_handle_addr") == 0) {
+        *value = (void*)&get_jl_RTLD_DEFAULT_handle_addr;
+        return 1;
+    }
+    *value = NULL;
+    if (throw_err)
+        jl_errorf("the function `%s` is not part of this wasm module, and a wasm module "
+                  "cannot look up symbols by name at run time", symbol);
+    return 0;
+}
+
+JL_DLLEXPORT const char *jl_dlfind(const char *name) { (void)name; return NULL; }
+
+JL_DLLEXPORT void *jl_get_library_(const char *f_lib, int throw_err)
+{
+    if (f_lib == NULL || f_lib == JL_EXE_LIBNAME || f_lib == JL_LIBJULIA_INTERNAL_DL_LIBNAME ||
+        f_lib == JL_LIBJULIA_DL_LIBNAME)
+        return SELF;
+    return jl_load_dynamic_library(f_lib, JL_RTLD_DEFAULT, throw_err);
+}
+
+// A `ccall` that could not be bound when the module was built ends up here when it
+// runs: its function is not linked in.
+JL_DLLEXPORT void *jl_load_and_lookup(const char *f_lib, const char *f_name, _Atomic(void*) *hnd)
+{
+    (void)hnd;
+    int in_module = f_lib == NULL || f_lib == JL_EXE_LIBNAME || f_lib == JL_LIBJULIA_INTERNAL_DL_LIBNAME ||
+                    f_lib == JL_LIBJULIA_DL_LIBNAME;
+    if (in_module)
+        jl_errorf("ccall: the function `%s` is not part of this wasm module", f_name);
+    jl_errorf("ccall: the function `%s` of the library \"%s\" is not part of this wasm module",
+              f_name, f_lib);
+}
+
+JL_DLLEXPORT void *jl_lazy_load_and_lookup(jl_value_t *lib_val, const char *f_name)
+{
+    (void)lib_val;
+    void *ptr;
+    jl_dlsym(SELF, f_name, &ptr, 1);
+    return ptr;
+}
+
+// runtime_ccall.cpp reports the JIT in use (Sys.JIT); there is none
+JL_DLLEXPORT jl_value_t *jl_get_JIT(void) { return jl_cstr_to_string("none"); }
+
+// --- cfunction (runtime_ccall.cpp) -----------------------------------------------------
+// A C-callable entry (`@cfunction`, `Base.@ccallable`) finds the code to run through
+// jl_get_abi_converter on its first call in each world. This is a C transcription of
+// runtime_ccall.cpp's function. Where the compiled code's calling convention does not
+// match what the C side declared, native Julia generates an adapter with the JIT;
+// jl_jit_abi_converter below is the "no JIT" behaviour of the same file.
+typedef struct {
+    jl_code_instance_t **plast_codeinst;
+    jl_code_instance_t *last_codeinst;
+    void *unspecialized;
+    jl_value_t *const *const declrt;
+    jl_value_t *const *const sigt;
+    size_t flags;
+} cfuncdata_t;
+
+JL_DLLEXPORT void *jl_jit_abi_converter(jl_task_t *ct, void *unspecialized, jl_value_t *declrt,
+                                        jl_value_t *sigt, size_t nargs, int specsig,
+                                        jl_code_instance_t *codeinst, jl_callptr_t invoke,
+                                        void *target, int target_specsig)
+{
+    (void)ct; (void)declrt; (void)sigt; (void)nargs; (void)specsig; (void)codeinst; (void)invoke;
+    (void)target; (void)target_specsig;
+    if (unspecialized)
+        return unspecialized;
+    jl_errorf("cfunction not available in this build of Julia");
+}
+
+static const char *name_from_method_instance(jl_method_instance_t *li) JL_NOTSAFEPOINT
+{
+    return jl_is_method(li->def.method) ? jl_symbol_name(li->def.method->name) : "top-level scope";
+}
+
+static void *assign_fptr(_Atomic(void*) *fptr, _Atomic(size_t) *last_world, cfuncdata_t *cfuncdata,
+                         size_t world, jl_code_instance_t *codeinst, void *f)
+{
+    cfuncdata->plast_codeinst = &cfuncdata->last_codeinst;
+    cfuncdata->last_codeinst = codeinst;
+    jl_atomic_store_relaxed(fptr, f);
+    jl_atomic_store_release(last_world, world);
+    JL_UNLOCK(&cfun_lock);
+    return f;
+}
+
+JL_DLLEXPORT void *jl_get_abi_converter(jl_task_t *ct, _Atomic(void*) *fptr, _Atomic(size_t) *last_world, void *data)
+{
+    cfuncdata_t *cfuncdata = (cfuncdata_t*)data;
+    jl_value_t *sigt = *cfuncdata->sigt;
+    jl_value_t *declrt = *cfuncdata->declrt;
+    int specsig = cfuncdata->flags & 1;
+    size_t nargs = jl_nparams(sigt);
+    jl_method_instance_t *mi;
+    jl_code_instance_t *codeinst;
+    size_t world;
+    JL_LOCK(&cfun_lock);
+    do {
+        size_t last_world_v = jl_atomic_load_relaxed(last_world);
+        void *f = jl_atomic_load_relaxed(fptr);
+        jl_code_instance_t *last_ci = cfuncdata->plast_codeinst ? *cfuncdata->plast_codeinst : NULL;
+        world = jl_atomic_load_acquire(&jl_world_counter);
+        ct->world_age = world;
+        if (world == last_world_v) {
+            JL_UNLOCK(&cfun_lock);
+            return f;
+        }
+        mi = jl_get_specialization1((jl_tupletype_t*)sigt, world, 0);
+        if (f != NULL) {
+            if (last_ci == NULL) {
+                if (mi == NULL) {
+                    jl_atomic_store_release(last_world, world);
+                    JL_UNLOCK(&cfun_lock);
+                    return f;
+                }
+            }
+            else if (jl_get_ci_mi(last_ci) == mi && jl_atomic_load_relaxed(&last_ci->max_world) >= world) {
+                jl_atomic_store_release(last_world, world);
+                JL_UNLOCK(&cfun_lock);
+                return f;
+            }
+        }
+        JL_UNLOCK(&cfun_lock);
+        codeinst = mi ? jl_type_infer(mi, world, SOURCE_MODE_ABI, jl_options.trim) : NULL;
+        JL_LOCK(&cfun_lock);
+    } while (jl_atomic_load_acquire(&jl_world_counter) != world);
+    size_t last_world_v = jl_atomic_load_relaxed(last_world);
+    void *f = jl_atomic_load_relaxed(fptr);
+    if (world == last_world_v) {
+        JL_UNLOCK(&cfun_lock);
+        return f;
+    }
+    jl_callptr_t invoke = NULL;
+    if (codeinst != NULL) {
+        jl_value_t *astrt = codeinst->rettype;
+        if (astrt != (jl_value_t*)jl_bottom_type &&
+            jl_type_intersection(astrt, declrt) == jl_bottom_type) {
+            jl_printf(JL_STDERR, "WARNING: cfunction: return type of %s does not match\n", name_from_method_instance(mi));
+        }
+        uint8_t specsigflags;
+        jl_read_codeinst_invoke(codeinst, &specsigflags, &invoke, &f, 1);
+        if (invoke != NULL) {
+            if (invoke == jl_fptr_const_return_addr) {
+                return assign_fptr(fptr, last_world, cfuncdata, world, codeinst,
+                    jl_jit_abi_converter(ct, cfuncdata->unspecialized, declrt, sigt, nargs, specsig, codeinst, invoke, NULL, 0));
+            }
+            else if (invoke == jl_fptr_args_addr) {
+                assert(f);
+                if (!specsig && jl_subtype(astrt, declrt))
+                    return assign_fptr(fptr, last_world, cfuncdata, world, codeinst, f);
+                return assign_fptr(fptr, last_world, cfuncdata, world, codeinst,
+                    jl_jit_abi_converter(ct, cfuncdata->unspecialized, declrt, sigt, nargs, specsig, codeinst, invoke, f, 0));
+            }
+            else if (specsigflags & 0b1) {
+                assert(f);
+                if (specsig && jl_egal(mi->specTypes, sigt) && jl_egal(declrt, astrt))
+                    return assign_fptr(fptr, last_world, cfuncdata, world, codeinst, f);
+                return assign_fptr(fptr, last_world, cfuncdata, world, codeinst,
+                    jl_jit_abi_converter(ct, cfuncdata->unspecialized, declrt, sigt, nargs, specsig, codeinst, invoke, f, 1));
+            }
+        }
+    }
+    f = jl_jit_abi_converter(ct, cfuncdata->unspecialized, declrt, sigt, nargs, specsig, codeinst, invoke, NULL, 0);
+    if (codeinst == NULL)
+        cfuncdata->unspecialized = f;
+    return assign_fptr(fptr, last_world, cfuncdata, world, codeinst, f);
+}
+
+// a closure passed as a C function pointer needs code generated at run time
+JL_DLLEXPORT jl_value_t *jl_get_cfunction_trampoline(
+    jl_value_t *fobj, jl_datatype_t *result, htable_t *cache, jl_svec_t *fill,
+    void *(*init_trampoline)(void *tramp, void **nval),
+    jl_unionall_t *env, jl_value_t **vals)
+{
+    (void)fobj; (void)result; (void)cache; (void)fill; (void)init_trampoline; (void)env; (void)vals;
+    jl_error("cfunction: closures as C function pointers need run-time code generation, "
+             "which a wasm module does not have");
+}

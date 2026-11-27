@@ -1,0 +1,95 @@
+# What differs for code that will run on the Whisk wasm runtime rather than on the
+# machine compiling it. Runs in the compiling process after juliac's build script,
+# which uses the same technique (redefining methods before the image is written) to
+# adapt Base for trimming.
+
+module WhiskPlatform
+
+"""
+    GuardedInit(message, init)
+
+A package initializer whose failure is reported instead of ending the program.
+
+Every loaded package is part of the image, including the ones a program only depends
+on indirectly, and their `__init__` functions run when the module starts. Some of
+them set up a native library that does not exist in the wasm runtime (`Downloads`
+initializes libcurl, for example). Natively such a failure means the package cannot
+be loaded; in a wasm module the rest of the program is usually unaffected, so the
+error is printed and startup goes on. Using the package afterwards fails at the
+point of use.
+"""
+struct GuardedInit{F}
+    message::String
+    init::F
+end
+
+function (guarded::GuardedInit)()
+    try
+        guarded.init()
+    catch err
+        Base.showerror_nostdio(err, guarded.message)
+    end
+    return nothing
+end
+
+"Call `visit` on `root` and on all modules nested in it."
+function each_module(visit::F, root::Module) where {F}
+    visit(root)
+    for name in names(root; all = true)
+        Base.isdeprecated(root, name) && continue
+        isdefined(root, name) || continue
+        child = getglobal(root, name)
+        child isa Module && child !== root && parentmodule(child) === root && each_module(visit, child)
+    end
+    return nothing
+end
+
+has_initializer(mod::Module) = isdefined(mod, :__init__) && Base.binding_module(mod, :__init__) === mod
+
+is_jll(mod::Module) = endswith(String(nameof(mod)), "_jll")
+
+"""
+    adapt!(symbols_file)
+
+Adjust the loaded modules for the wasm runtime, whose linked symbols (what a `ccall`
+can reach) are listed in `symbols_file`.
+"""
+function adapt!(symbols_file::String)
+    runtime_symbols = Set{String}(String(first(split(line, ' '))) for line in eachline(symbols_file))
+
+    # Base configures GMP and MPFR when it starts: they get Julia's allocator and
+    # exponent range. Where the wasm runtime does not link the library there is nothing
+    # to configure. The initializer is dropped rather than left to fail: its stock form
+    # reports the failure as a warning on every start. The library's functions
+    # themselves stay as they are and raise an error naming the missing symbol if
+    # called.
+    for (mod, required_symbol) in ((Base.GMP, "__gmpz_init"), (Base.MPFR, "mpfr_init2"))
+        required_symbol in runtime_symbols || @eval mod __init__() = nothing
+    end
+
+    # LinearAlgebra's initializer points libblastrampoline at a BLAS library, checks
+    # the result and sets the number of BLAS threads. A wasm module has its BLAS linked
+    # in, single-threaded, so none of that applies.
+    linear_algebra = Base.maybe_root_module(Base.PkgId(
+        Base.UUID("37e2e46d-f89d-539d-b4ee-838fcccc9c8e"), "LinearAlgebra"))
+    linear_algebra === nothing || @eval linear_algebra __init__() = nothing
+
+    for root in Base.loaded_modules_array()
+        root in (Core, Base, Main) && continue
+        if is_jll(root)
+            # JLL packages exist to locate a native library on disk and open it when
+            # they are loaded. A wasm module has its native code linked in (or does not
+            # have it at all), so there is nothing to locate or open.
+            has_initializer(root) && @eval root __init__() = nothing
+            continue
+        end
+        each_module(root) do mod
+            has_initializer(mod) && mod !== linear_algebra || return
+            guarded = GuardedInit("[whisk] module $mod could not be initialized", getglobal(mod, :__init__))
+            Core.eval(mod, :(const __init__ = $guarded))
+        end
+    end
+    return nothing
+end
+
+end # module WhiskPlatform

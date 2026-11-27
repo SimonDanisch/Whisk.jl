@@ -1,0 +1,13 @@
+// <dlfcn.h> for wasm: adds dladdr, which wasi-libc lacks (staticdata.c asks for the
+// load address of a shared-library image; src/wasm_posix.c reports "not found").
+#ifndef WHISK_DLFCN_H
+#define WHISK_DLFCN_H
+#include_next <dlfcn.h>
+typedef struct {
+    const char *dli_fname;
+    void *dli_fbase;
+    const char *dli_sname;
+    void *dli_saddr;
+} Dl_info;
+int dladdr(const void *addr, Dl_info *info);
+#endif

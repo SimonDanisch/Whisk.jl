@@ -1,0 +1,38 @@
+"""
+    build(userfile, outdir; exports = String[], warmup = "", trim = :unsafe, optlevel = 3,
+          debuginfo = false, project = Base.active_project(), target = WasmTarget(),
+          runtime = Runtime()) -> wasm
+
+Compile the Julia program in `userfile` to `outdir/<name>.wasm`.
+
+`userfile` marks its entry points with `Base.@ccallable`; list in `exports` the ones
+the host should be able to call.
+
+`warmup` is Julia code that exercises the program, typically calls of the entry points
+with representative arguments. Every method it reaches by dynamic dispatch is compiled
+into the module as well (see [`observe_dispatch`](@ref)); without it the module holds
+only what the compiler can prove reachable. See [`emit_image`](@ref) for `trim` and
+`project`, and [`link`](@ref) for `debuginfo`.
+"""
+function build(userfile::AbstractString, outdir::AbstractString;
+               exports::AbstractVector{<:AbstractString} = String[], warmup::AbstractString = "",
+               trim::Symbol = :unsafe, optlevel::Integer = 3, debuginfo::Bool = false,
+               project::Union{Nothing,AbstractString} = Base.active_project(),
+               target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
+    roots = isempty(warmup) ? "" : observe_dispatch(userfile, outdir, warmup; trim, project)
+    archive = emit_image(userfile, outdir, runtime; trim, roots, project)
+    members = read_archive(archive)
+    bindings = CcallBindings(last.(members), runtime)
+    objdir = mkpath(joinpath(outdir, "obj"))
+    # the modules of an image are independent until they are linked
+    tasks = map(members) do (member, bitcode)
+        Threads.@spawn begin
+            object = joinpath(objdir, replace(member, r"\.bc$" => "", '#' => '_') * ".o")
+            write(object, retarget(bitcode, bindings, runtime, target; optlevel))
+            object
+        end
+    end
+    objects = String[fetch(task) for task in tasks]
+    wasm = joinpath(outdir, first(splitext(basename(userfile))) * ".wasm")
+    return link(objects, wasm, runtime; exports, debuginfo)
+end

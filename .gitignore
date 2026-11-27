@@ -1,7 +1,17 @@
+# products of the runtime build (substrate/*.sh); everything here can be rebuilt
+substrate/toolchain.env
+substrate/julia-src/
+substrate/julia-src.orig/
+substrate/wasi-libc-src/
+substrate/wasi-sysroot64/
+substrate/compiler-rt-src/
+substrate/build-compiler-rt/
+substrate/deps-src/
+substrate/jlgen/gen/
+substrate/build64-objs/
+substrate/dist/
+substrate/*.log
+
+# test and example builds
+test/out/
 Manifest.toml
-test/Manifest.toml
-*.wasm
-*.wasm.js
-*.o
-.DS_Store
-.vscode/

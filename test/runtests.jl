@@ -1,23 +1,93 @@
-## Whisk regression suite.
-##
-## Each milestone has its own file. Currently-broken features sit as
-## `@test_broken` so we see them flip green when implemented.
+# Every test compiles a Julia program to WebAssembly, runs it under node and compares
+# what it computes with the same code run natively.
 
-using Test
+using Test, Whisk
 
-include("utils.jl")
+"""
+    run_exports(wasm, calls) -> Vector{String}
+
+Call exported functions of the module `wasm` under node, one after the other in one
+instance, and return what each returned. A call is written as for `test/run.mjs`:
+`"name"`, `"name:1,2"`, or `"name:1,2->N"` for the `N` Float64 values at the returned
+address. With `lazy` the first call starts the Julia runtime.
+"""
+function run_exports(wasm::AbstractString, calls::Vector{String}; lazy::Bool = false)
+    node = Sys.which("node")
+    node === nothing && error("the tests run compiled modules under node, which is not on the PATH")
+    lines = readlines(`$node $(joinpath(@__DIR__, "run.mjs")) $(lazy ? ["--lazy"] : String[]) $wasm $calls`)
+    return String[split(line, '\t')[2] for line in lines]
+end
+
+"Load `file` natively, into a module of its own."
+function native_module(file::AbstractString)
+    mod = Core.eval(Main, :(module $(gensym(:Native)) end))
+    Base.include(mod, file)
+    return mod
+end
+
+native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getglobal(mod, Symbol(name)), args...)
 
 @testset "Whisk" begin
-    include("m1_scalar.jl")        # M1 — scalar arithmetic, no allocator
-    include("m2_allocations.jl")   # M2 — Vector / String (broken until M2)
-    include("m3_gc.jl")            # M3 — mark-sweep GC across loops
-    include("m4_dict.jl")          # M4 — Dict, Set, BitVector
-    include("m5_math.jl")          # M5 — sin/cos/sqrt/asin → real haversine
-    include("m6_push.jl")          # M6 — push!/pop! via ijl_invoke lowering
-    include("m7_marshal.jl")       # M7 — generic Whisk.Marshal across the wasm boundary
-    include("m8_growth.jl")        # M8 — large-N growth, struct-with-Vector, slicing, churn
-    include("m9_layout.jl")        # M9 — pointer_offsets type-coverage (host-side)
-    include("m10_closure.jl")      # M10 — closure auto-marshal via image + setter
-    include("m11_image.jl")        # M11 — host image-builder ↔ pointer_offsets agreement
-    include("m12_image_gc.jl")     # M12 — image upload + pin + gc_collect e2e (#47)
+    @testset "wasm signatures" begin
+        signature = parse(Whisk.WasmSignature, "(i64,i32,f64)->(i32)")
+        @test signature == Whisk.WasmSignature([:i64, :i32, :f64], [:i32])
+        @test parse(Whisk.WasmSignature, string(signature)) == signature
+        @test parse(Whisk.WasmSignature, "()->()") == Whisk.WasmSignature(Symbol[], Symbol[])
+        symbols = Whisk.Runtime().symbols
+        # one function per C type class, and a data symbol
+        @test symbols["memchr"] == Whisk.WasmSignature([:i64, :i32, :i64], [:i64])
+        @test symbols["cblas_ddot64_"] == Whisk.WasmSignature(fill(:i64, 5), [:f64])
+        @test symbols["jl_options"] === nothing
+    end
+
+    @testset "kernels" begin
+        file = joinpath(@__DIR__, "kernel_userfile.jl")
+        names = ["test_k" * lpad(index, 2, '0') for index in 1:12]
+        wasm = Whisk.build(file, mktempdir(); exports = names, warmup = join(names .* "()", "; "))
+        native = native_module(file)
+        results = run_exports(wasm, names)
+        @testset "$name" for (name, result) in zip(names, results)
+            @test parse(Float64, result) == native_call(native, name)
+        end
+    end
+
+    @testset "garbage collection" begin
+        file = joinpath(@__DIR__, "apps", "gc.jl")
+        calls = ["gc_collect", "gc_list:100000", "gc_collect", "gc_strings:5000", "gc_arrays:20000",
+                 "gc_collect", "gc_list:3000000"]
+        names = unique(first.(split.(calls, ':')))
+        wasm = Whisk.build(file, mktempdir(); exports = names)
+        native = native_module(file)
+        results = run_exports(wasm, calls)
+        @testset "$call" for (call, result) in zip(calls, results)
+            name, arguments... = split(call, r"[:,]")
+            @test parse(Float64, result) == native_call(native, name, parse.(Int, arguments)...)
+        end
+    end
+
+    @testset "runtime started by the first call" begin
+        file = joinpath(@__DIR__, "apps", "gc.jl")
+        wasm = Whisk.build(file, mktempdir(); exports = ["gc_list"])
+        @test run_exports(wasm, ["gc_list:1000"]; lazy = true) == ["1000"]
+    end
+
+    # A real optimizer with its dependencies: BLAS, a C library with a mismatched
+    # `ccall` declaration (AMD), dynamic dispatch, types created at run time, and
+    # enough allocation to collect garbage between solves.
+    @testset "HEMS (Tulip)" begin
+        file = joinpath(pkgdir(Whisk), "examples", "hems", "hems.jl")
+        wasm = Whisk.build(file, mktempdir(); exports = ["hems_wasm"], warmup = "hems_wasm(10, 4, 4, 3, 7, 20)")
+        native = native_module(file)
+        nv = getglobal(native, :NV)
+        inputs = [(capacity, 4, pv, 3, 7, 20) for pv in (0, 4, 8) for capacity in (2, 6, 10, 14)]
+        results = run_exports(wasm, ["hems_wasm:$(join(input, ','))->$(nv + 3)" for input in inputs])
+        @testset "$input" for (input, result) in zip(inputs, results)
+            solved = parse.(Float64, split(result, ','))
+            expected = copy(unsafe_wrap(Array, native_call(native, "hems_wasm", input...), nv + 3))
+            @test solved[1:nv] ≈ expected[1:nv] atol = 1e-7
+            @test solved[nv+1] ≈ expected[nv+1] rtol = 1e-9      # the optimized bill
+            @test solved[nv+2] == expected[nv+2]                 # the baseline bill: no solver involved
+            @test solved[nv+3] < 1e-6                            # ‖Ax − b‖∞
+        end
+    end
 end

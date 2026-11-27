@@ -1,53 +1,53 @@
+"""
+    Whisk
+
+Compile Julia programs to WebAssembly modules that run Julia's own runtime.
+
+The pipeline has three steps, each leaning on stock Julia as far as it goes:
+
+1. **Image** (`emit_image`): the installed `julia` binary compiles the program ahead of
+   time exactly as `juliac` does (`--trim`, juliac's build script), but writes
+   unoptimized LLVM bitcode (`--output-unopt-bc`) instead of a native object. The
+   result is Julia's regular system-image layout: code shards, the image tables and
+   the serialized heap.
+2. **Retarget** (`retarget`): each bitcode module is given the wasm64 target, run
+   through Julia's own optimization and GC-lowering passes, and compiled to a wasm
+   object. Whisk adds only what differs on wasm: how the current task is found, typed
+   indirect calls, `setjmp`, and binding `ccall`s at link time.
+3. **Link** (`link`): the objects are linked with the prebuilt wasm runtime (Julia's C
+   runtime compiled for wasm64, see `substrate/`) by the `lld` that ships with Julia.
+
+`Whisk.build` runs all three.
+"""
 module Whisk
 
-using GPUCompiler
 using LLVM
 using LLVM.Interop
-using Libdl
-using Pkg
+using LLD_jll
 
-# WebAssembly target backends are present in Julia's bundled LLVM but not
-# initialised by default (only X86 is). Force-init at module load so
-# `LLVM.Target(triple="wasm32-unknown-unknown")` works.
+# The WebAssembly backend is part of Julia's bundled LLVM but, unlike the host
+# backend, is not initialized by default.
 function __init__()
     LLVM.InitializeWebAssemblyTarget()
     LLVM.InitializeWebAssemblyTargetInfo()
     LLVM.InitializeWebAssemblyTargetMC()
     LLVM.InitializeWebAssemblyAsmPrinter()
     LLVM.InitializeWebAssemblyAsmParser()
+    # Implement setjmp/longjmp (Julia's exceptions) with wasm exception handling. This
+    # is an option of the WebAssembly backend only; the host JIT is not affected.
+    LLVM.clopts("-wasm-enable-sjlj")
 end
 
-# --- compiler ----------------------------------------------------------
-include("compiler/host_globals.jl")
-include("compiler/diagnostics.jl")
-include("compiler/wasm_validator.jl")
-include("compiler/target.jl")
-include("compiler/invoke_lowering.jl")
-include("compiler/reachability.jl")
-include("compiler/compilation.jl")
-include("compiler/validation.jl")
-include("compiler/reflection.jl")
+include("archive.jl")
+include("wasmobject.jl")
+include("runtime.jl")
+include("image.jl")
+include("passes.jl")
+include("ccall.jl")
+include("retarget.jl")
+include("link.jl")
+include("build.jl")
 
-# --- runtime (compiled into every output module) -----------------------
-include("runtime/intrinsics.jl")
-include("runtime/layout.jl")
-include("runtime/gc.jl")
-include("runtime/exceptions.jl")
-include("runtime/runtime.jl")
-include("runtime/handles.jl")
-include("runtime/layout_addr_table.jl")
-
-# --- Julia stdlib overrides --------------------------------------------
-include("quirks.jl")
-
-# --- JS interop --------------------------------------------------------
-include("jsinterop/marshal.jl")
-include("jsinterop/jsexport.jl")
-include("jsinterop/image_builder.jl")
-
-# --- Generic wasm-boundary marshal ------------------------------------
-include("marshal.jl")
-
-export compile, @code_wasm, @jsexport, UnsupportedCcallError
+export build
 
 end # module Whisk

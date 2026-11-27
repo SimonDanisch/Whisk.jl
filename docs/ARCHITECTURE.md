@@ -1,175 +1,129 @@
-# Whisk Architecture — the end-state design
+# How Whisk works
 
-This document is the binding architecture for Whisk as a **full Julia →
-WebAssembly compiler**: any type-stable Julia program compiles to wasm with
-native-grade code quality, dynamic Julia (Any-containers, runtime dispatch,
-exceptions) works correctly under a closed-world assumption, and failures
-are compile-time diagnostics, not runtime traps. Tactical deviations from
-this document are allowed only with a `# DEBT(<issue>):` marker and a plan
-to remove them.
-
-## Design principles
-
-1. **Reuse Julia's compiler, own the runtime.** Inference, optimization and
-   codegen are Julia's own (via GPUCompiler's AbstractInterpreter + LLVM).
-   Whisk never re-implements language semantics; it owns everything the
-   host VM normally provides at runtime: allocation, GC, type identity,
-   dispatch tables, exceptions, and the data image. Runtime code is plain
-   Julia compiled through the same pipeline (`COMPILER_RT_HELPERS`) — IR
-   builders are reserved for the few leaf primitives that cannot be
-   expressed in Julia (allocator internals, mark loop).
-2. **Closed-world, whole-program AOT** (the `juliac --trim` model). The
-   unit of compilation is an entry-point set. Reachability over the typed
-   call graph defines the universe of MethodInstances, types, and
-   constants. Everything outside it does not exist in the artifact.
-3. **One type system.** The unified type descriptor (layout prefix + type
-   metadata + field records, `obj[-8]` is the tag) is the single runtime
-   representation of a Julia DataType. Anything that needs runtime type
-   information — GC marking, `typeof`/`isa`, `getfield`, dispatch,
-   serialization — reads the descriptor. No parallel registries.
-4. **Constants are serialized, never scavenged.** Compile-time constants
-   (literals, singletons, type instances, interned Symbols, default
-   attribute dicts, …) are collected from the typed IR — where they are
-   real Julia objects — and emitted as a **static data image**: a wasm data
-   segment laid out by the image builder with descriptor-tagged objects and
-   link-time relocations. Scraping host addresses out of LLVM constants is
-   forbidden as a primary mechanism (it survives only as a verifier that
-   the image caught everything).
-5. **Diagnostics over traps.** If the closed world cannot resolve a
-   callsite, the compile fails with the Julia source location and the
-   inferred signature. Runtime traps exist only for genuine runtime errors
-   (bounds, OOM, type errors on data) and always report file:line through
-   `js_console` before halting.
-6. **Every pass has a contract.** Each lowering pass states its
-   post-condition; `validate_for_wasm!` enforces the final closed IR
-   contract (no `julia.*` intrinsics, no `jl_*`/`ijl_*` externs outside the
-   runtime whitelist, no variadic calls, no addrspace ≠ 0). A pass that
-   cannot establish its post-condition errors out — it does not leave work
-   for a later pass to discover.
-7. **Intercept at the highest level that still exists.** When something
-   can't compile, fix it at the topmost of these layers — never lower:
-   1. **Method overlay** (`quirks.jl`, GPUCompiler method table) — when a
-      Julia *method* is the blocker (env-coupled primitives: atomics on
-      single-threaded wasm). The package being compiled is never edited.
-   2. **Runtime symbol implemented in Julia** (`COMPILER_RT_HELPERS`) —
-      when codegen emits a call to a named C runtime function with an
-      implementable ABI (`ijl_box_*`, `ijl_get_nth_field_checked`,
-      `jl_genericmemory_copyto`). The implementation is plain Julia,
-      compiled through the pipeline and renamed to the C symbol.
-   3. **Call-site rewrite** — only for codegen-emitted builtins and
-      runtime entries whose semantics depend on call-site-static facts
-      that no single function can capture: `jl_apply_generic` (closed-
-      world dispatch is inherently a compiler transformation) and
-      `jl_f_tuple` (result type depends on arity → per-arity
-      specialization of the Julia helper `whisk_rt_tuple`). Even here the
-      semantics live in a sub-compiled Julia function; the LLVM pass only
-      rewires the call. Hand-emitted IR for runtime *semantics* is a
-      design violation.
-   A case like `jl_f__svec_ref` shows the layers' boundary: the function
-   is trivially expressible in Julia, but its *data* (`T.parameters`
-   svecs) isn't in the wasm image yet — so it traps loudly until the
-   static data image (phase 4) ships type objects, at which point it
-   moves up to layer 2.
-
-## Pipeline
+Whisk turns a Julia program into a WebAssembly module in three steps. Each uses stock
+Julia as far as it goes; this document says what each step does and where Whisk has to
+add something.
 
 ```
-entry points (f, argtypes)…
-   ↓  [1] REACHABILITY: typed call graph walk (Julia inference via
-          GPUCompiler interpreter). Output: MethodInstance set +
-          devirtualized callsite table + dynamic-callsite table +
-          constant root set.
-   ↓  [2] CODEGEN: one LLVM module for the whole MI set (no reactive
-          per-callsite sub-compiles). Julia optimizer pipeline as-is.
-   ↓  [3] RUNTIME BINDING: link Whisk runtime (plain-Julia helpers),
-          lower allocation/GC intrinsics to whisk_gc_alloc_typed with
-          unified descriptors, define typetag externs.
-   ↓  [4] DATA IMAGE: serialize the constant root set via the image
-          builder → data segment + relocation table; rewrite IR
-          references to image offsets. (Verifier: no host-VM addresses
-          survive in any constant.)
-   ↓  [5] DISPATCH: emit method tables for the dynamic-callsite table
-          (call_indirect through the function table); unresolvable
-          sites are compile errors.
-   ↓  [6] EXCEPTIONS: lower Julia's handler model onto wasm-EH
-          (exnref); `jl_throw` → `throw`, handler ranges → catch.
-   ↓  [7] CONTRACT CHECK: validate_for_wasm! enforces the closed IR
-          contract. Violations are errors, not warnings, in CI.
-   ↓  [8] EMIT + LINK: LLVM wasm backend → wasm-ld (vendored LLD).
-          Exports: entry points + runtime ABI (whisk_gc_*, image API).
+app.jl ──► julia --trim ──► image.bc.a ──► retarget ──► *.o ──► lld ──► app.wasm
+           (juliac's build         (Julia's passes,          (+ runtime
+            script, bitcode out)    wasm64 target)            archive)
 ```
 
-Current code vs. this pipeline:
-- [2] is partially reactive today (`lower_invokes!` fixpoint sub-compiles at
-  `ijl_invoke` sites). DEBT: replace with reachability-driven single-module
-  codegen; sub-compiles remain only as the mechanism, driven by the
-  phase-[1] worklist instead of IR scraping.
-- [4] is today's `rewrite_host_pointer_constants!` probing. DEBT: invert —
-  the typed-IR constant walk feeds the image builder; probing becomes the
-  phase-[7] verifier ("no unexplained host addresses").
-- [5] is today a diagnostic trap (`lower_dynamic_dispatch!`). DEBT: method
-  tables per the design below.
-- [6] is today fast-path-only (`lower_exception_intrinsics!`). DEBT:
-  wasm-EH lowering.
+Two rules shape everything:
 
-## Dispatch design (phase 5)
+- **Stock Julia.** The installed `julia` compiles the program; nothing in the native
+  runtime is patched or hooked.
+- **Julia's own runtime in the module.** The module links Julia's C runtime compiled
+  for wasm, so the collector, the type system, dispatch and exceptions are the real
+  ones, and an image is loaded by the same code that loads a native system image.
 
-For each dynamic callsite (a generic-function call inference left as
-`jl_apply_generic`/widened `invoke`), reachability restricted the possible
-argument types to a finite set `S` (closed world):
+## 1. Image (`src/image.jl`, `src/buildscript/`)
 
-- `|S| = 1`: devirtualize to a direct call (inference usually already did).
-- small `|S|`: inline tag-switch (compare `obj[-8]` against descriptors —
-  exactly what union-split isa chains already look like) → direct calls.
-- general case: per-generic-function **method table**: sorted array of
-  (signature tag tuple → function-table index); a plain-Julia runtime
-  helper performs the lookup; calls go through `call_indirect`
-  (`--export-table` already wired for closures). Descriptors get a
-  `dispatch_id` slot for O(1) keying.
-- A callsite whose `S` is unbounded (e.g. `Any` from external input that
-  never narrows) is a compile error listing the callsite; the escape hatch
-  is an explicit user-provided type list (mirrors `Base.Experimental
-  @overlay`-style opt-in, never silent).
+`emit_image` starts `julia --trim --output-unopt-bc` with juliac's own build script.
+The result is Julia's native system-image layout as an archive of LLVM bitcode: code
+shards, the image's tables and the serialized heap. Unoptimized bitcode is still
+independent enough of the host CPU to be compiled for another target.
 
-## Exceptions design (phase 6)
+Whisk wraps juliac's script on both ends:
 
-Julia lowers `try/catch` to `except_enter` (setjmp-like) + handler
-push/pop; native unwinding is longjmp. On wasm the equivalent control
-transfer is wasm-EH: `jl_throw(exc)` becomes `throw $whisk_exc` with the
-exception object as payload; each `except_enter` region becomes a
-`try`/`catch $whisk_exc` block; `ijl_current_exception` reads the caught
-payload from a per-task slot. LLVM expresses this via `invoke` +
-`llvm.wasm.throw` / catchpad funclets, so the lowering pass restructures
-the CFG from Julia's handler-range model into funclet form. Engines: V8,
-SpiderMonkey, JSC all ship wasm-EH (exnref) — no fallback path needed.
-`finally` falls out of catch-all + rethrow.
+- `roots.jl` adds entry points for dynamically dispatched methods (see below).
+- `platform.jl` adapts the loaded modules to a runtime without their native
+  libraries: JLL initializers are dropped, and every other package initializer is
+  wrapped so that a failure is printed and startup continues.
 
-## Performance doctrine
+### Dynamic dispatch (`src/buildscript/observe.jl`)
 
-- Type-stable code must compile to the same -O2 IR Julia produces natively
-  (we run the same optimizer; the ladder asserts numeric parity, perf
-  rungs assert no boxing in hot loops).
-- Boxing/dispatch/EH are correct-but-cold paths; their cost is measured
-  (ladder perf rungs), never on the type-stable path.
-- GC: precise marking via descriptors (done). Next levers, profile-driven
-  only: bump-pointer nursery with sticky mark bits; JS-side idle-time
-  collection scheduling. No GC work without a benchmark.
-- Data image loads are zero-copy: the segment is laid out in final form;
-  relocations are applied by wasm-ld, not at startup.
+A trimmed image holds what the compiler can prove reachable. Targets of dynamic calls
+are found by running the program: `warmup` code runs in a separate, ordinary Julia
+process with `--trace-dispatch`. Two details make the trace exact:
 
-## Naming & style
+- The warm-up runs twice and only the second run counts, so the compiler's own
+  dispatches are not recorded.
+- Before the second run every dispatch-cache entry is invalidated. The stock system
+  image ships with about 26,000 cached dispatches, and a cache hit is not traced.
 
-Follows the repository owner's conventions: no `_`-prefixed function
-names (visibility = exported or not); `const` globals UPPERCASE; multiple
-dispatch over name-mangled variants; GeometryBasics types in geometry
-code. Existing `_`-prefixed internals are DEBT to be renamed as files are
-touched.
+The observer applies juliac's trim patches first, so it sees the method table the
+image will have. It is a process of its own because a process that writes an image
+does not run package initializers (BLAS is not set up, for example), and so that no
+state of the warm-up ends up in the image.
 
-## Testing doctrine
+## 2. Retarget (`src/retarget.jl`, `src/passes.jl`, `src/ccall.jl`)
 
-- `Pkg.test("Whisk")` — per-pass unit tests + end-to-end regression
-  catalogue. Must stay green on every commit.
-- `ladder/run.jl` (WhiskDev) — the Makie-ladder: integration rungs ordered
-  by how deep into Makie-shaped territory they reach. New capability work
-  starts by adding a red rung.
-- Every fixed miscompile gets a rung or a unit test reproducing it.
+Each module gets the `wasm64` target and goes through Julia's pipeline
+(`julia<level=3;dump_native;...>`), then Julia's GC lowering, then vectorization for
+wasm SIMD. wasm64 because the image is a dump of 64-bit data structures. Modules are
+compiled in parallel.
+
+Whisk's own passes cover the places where native code generation assumes the host:
+
+| pass | why |
+|---|---|
+| `strip_host_attributes!`, `retarget_multiversioning!` | functions carry the host's CPU name and features |
+| `drop_host_cpu_hints!` | `pause`/`wfe` inline assembly |
+| `lower_ptls!` | Julia's `LowerPTLS` emits host thread-local access; here the task pointer is loaded through the image's `jl_tls_offset` slot |
+| `lower_setjmp!` | `LowerExcHandlers` names the host's `setjmp` variant; the wasm backend implements `setjmp` on wasm exception handling |
+| `widen_invoke_wrappers!` | the runtime calls `invoke` pointers with four arguments, `jfptr` wrappers take three; wasm checks call types |
+| `privatize_image_symbols!` | hidden image symbols would collide with the runtime's when linked statically |
+
+### `ccall`
+
+Natively a `ccall` is bound lazily through the dynamic linker. A wasm module has
+none, so `bind_ccalls!` replaces each lookup whose symbol the runtime defines by the
+symbol itself.
+
+wasm checks the type of every call. The runtime's symbol index
+(`src/wasmobject.jl` reads it from the runtime's object files) records the type of
+every C function, and each bound call is compared with it. Differences that native
+calling conventions absorb (an `int` result declared `Int`, an ignored result,
+surplus arguments) are converted at the call site; anything else is a build error.
+Variadic functions are listed in `VARIADIC_C_FUNCTIONS`, since a wasm type does not
+show that a function is variadic.
+
+## 3. Link (`src/link.jl`)
+
+Julia's bundled `lld` links the objects with the runtime archive into a WASI reactor
+module. Function names are kept for stack traces; DWARF only with `debuginfo = true`.
+
+## The runtime (`substrate/`)
+
+Julia's C sources of the exact release, compiled for wasm64:
+
+- **Stock sources** with `patches/julia-wasm.patch` (11 hunks in 7 files, all behind
+  `__wasm__` or fixing declarations). Julia's own switches do most of the work:
+  `JL_DISABLE_LIBUNWIND`, `JL_HAVE_UCONTEXT`, and the fallbacks of `codegen-stubs.c`.
+- **Stand-in headers** (`jlgen/`) for libraries that are not linked: libuv, signals,
+  `dlfcn`, and so on.
+- **Platform layer** (`src/whisk_*.c`): what the operating system, libuv, the JIT and
+  the dynamic linker provide natively. Notable parts:
+  - `whisk_processor.c`: reads the image's tables (a C port of `parse_sysimg`) and
+    points the TLS slot at the runtime's task pointer.
+  - `whisk_posix.c`: anonymous `mmap` on wasm memory growth, for the collector's heap.
+  - `whisk_sjlj.c`: the helpers LLVM 18's setjmp lowering calls.
+  - `whisk_image_roots.c`: makes all image objects roots of the collector. A trimmed
+    image has almost no bindings, so objects referenced only from compiled code are
+    never visited; the write barrier then never fires for them, and what they point
+    to gets freed. This affects native `--trim` images as well.
+  - `whisk_lbt.c`: libblastrampoline's management API for a statically linked BLAS.
+- **Libraries**: wasi-libc (a wasm64 port), compiler-rt, PCRE2, utf8proc, BLIS built
+  with the symbol names libblastrampoline exports, SuiteSparse's orderings.
+
+One runtime is built per Julia release, because an image only fits the runtime of the
+version that wrote it.
+
+## Versions and hosts
+
+Tied to the Julia version: the runtime sources and patch, the image format read in
+`whisk_processor.c` and `whisk_image_roots.c`, the dispatch-cache layout in
+`observe.jl`, juliac's build script and trim patches, and LLVM 18's setjmp ABI.
+
+Open points:
+
+- Julia 1.13 moves juliac's scripts to JuliaC.jl and uses LLVM 20 (a different setjmp
+  ABI).
+- Only Linux x86-64 hosts have been run. An image carries a little of its host: the
+  `setjmp` variant, `ccall` types of platform-dependent C types.
+- 128-bit integers in structs: the host and the wasm data layout may disagree on
+  their alignment under LLVM 18.
+- Tasks need a second stack (wasm stack switching); switching currently stops the
+  program with a message.

@@ -1,78 +1,129 @@
-# Whisk.jl
+# Whisk
 
-Compile Julia → WebAssembly via the standard LLVM IR pipeline.
+Whisk compiles Julia programs to WebAssembly modules that run Julia's own runtime:
+the real garbage collector, type system, dispatch and exceptions, compiled from Julia's
+C sources. A module is one `.wasm` file that boots in a few tens of milliseconds in a
+browser, a worker or node.
 
-```
-Julia source
-   ↓  (GPUCompiler.AbstractInterpreter + Whisk method-table overrides)
-typed CodeInfo / IRCode
-   ↓  (Julia's emit_function — `GPUCompiler.compile(:llvm, job)`)
-LLVM IR  (wasm32-unknown-unknown triple)
-   ↓  (LLVM_full_jll's `llc` — battle-tested wasm backend)
-wasm object file
-   ↓  (`wasm-ld` from LLD_jll)
-.wasm module + JS marshal helpers
+```julia
+using Whisk
+Whisk.build("app.jl", "out"; exports = ["add"])      # -> out/app.wasm
 ```
 
-The thesis: **operate on a versioned spec (LLVM IR), not on Julia's internal
-typed CodeInfo**. Mature toolchain, no dialect drift between Julia versions, no
-hand-rolled relooper, no Binaryen API holes.
+```julia
+# app.jl
+Base.@ccallable add(a::Int64, b::Int64)::Int64 = a + b
+```
+
+```js
+import { instantiate } from './js/whisk.mjs';
+const julia = await instantiate(await (await fetch('app.wasm')).arrayBuffer());
+julia.exports.add(3n, 4n);                           // 7n
+```
+
+## How it works
+
+Whisk does not have a compiler of its own. It uses the Julia you have installed:
+
+1. `julia --trim` compiles the program ahead of time, exactly as `juliac` does, but
+   writes LLVM bitcode instead of a native object.
+2. Each bitcode module is given the wasm64 target and run through Julia's own
+   optimization and GC-lowering passes, then compiled by Julia's LLVM.
+3. The objects are linked by the `lld` that ships with Julia against a prebuilt wasm
+   build of Julia's C runtime.
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes each step and the places where
+Whisk has to step in.
+
+## Entry points and dynamic dispatch
+
+Entry points are the program's `Base.@ccallable` functions; `exports` lists the ones the
+host may call. The image is trimmed: it contains what the compiler can prove reachable
+from the entry points. Calls it cannot resolve (through untyped containers,
+`invokelatest`, callbacks stored as `Any`) need their targets named. `warmup` does that
+by running the program:
+
+```julia
+Whisk.build("app.jl", "out"; exports = ["solve"], warmup = "solve(10, 4)")
+```
+
+The warm-up code runs in a Julia process of its own, and every method it reaches by
+dynamic dispatch is compiled into the module.
+
+## Calling C
+
+A `ccall` is bound when the module is built, to the function of that name in the
+runtime. The runtime contains Julia's C runtime and libc, PCRE2, utf8proc, a BLAS
+(BLIS) and SuiteSparse's ordering libraries (AMD, CAMD, COLAMD, CCOLAMD). Every bound
+call is checked against the C function's actual type; an `Int` declared for a C `int`
+is converted, anything that cannot be made to fit is an error at build time. A `ccall`
+of a function the runtime does not have compiles, and raises an error naming the
+function if it is executed.
+
+## Running in a worker
+
+```js
+import { JuliaWorker } from './js/whisk.mjs';
+const julia = new JuliaWorker(wasmBytes);
+const x = await julia.call('solve', [10n, 4n], { array: Float64Array, length: 100 });
+```
+
+`julia.latest(name, result)` gives a function for input that changes continuously (a
+slider): while a call is running it keeps only the newest request.
+
+## Example: an LP solver in the browser
+
+[examples/hems](examples/hems) optimizes a week of home energy use with
+[Tulip.jl](https://github.com/ds4dm/Tulip.jl), unmodified, on every slider move.
+`examples/hems/page.jl` builds the page as one HTML file.
+
+| | native Julia 1.12 | wasm (node 26) |
+|---|---|---|
+| solve, median of 30 | 22 ms | 25 ms |
+| start | | 28 ms |
+| module size | | 9.7 MB (1.4 MB gzip) |
+| build | | about 30 s |
 
 ## Status
 
-M1, M2, M3 complete. **39 / 40 tests** green — only String runtime
-indexing remains broken until M4.
+Works with Julia 1.12.7 on Linux x86-64. Other hosts and Julia 1.13+ are planned; the
+design has no host-specific parts, but nothing else has been run yet.
 
-## Roadmap
+Not available in a module yet:
 
-| | Milestone | What works | Notes |
-|---|---|---|---|
-| ✓ M1 | `f(x::Int32)::Int32 = x + 1` runs in V8 | end-to-end pipeline | done |
-| ✓ M2 | `Vector{T}(undef, n)`, indexing | linear-memory allocation | done |
-| ✓ M3 | mark-sweep GC, retains across calls | precise roots, conservative scan | done |
-| M4 | `Dict`, `Set`, `BitVector` | normal stdlib, no overrides | should mostly work given M3 |
-| M5 | `@jsexport`, JS marshal | end-to-end JS↔wasm round trip | typed-array based |
-| M6 | A* with `BinaryMinHeap` | parity vs WAC | regression check |
-| M7 | ccall validator | friendly errors for unsupported ccalls | only invalid Julia surface |
+- tasks (`@async`, `Channel`, `Threads.@spawn`): the runtime stops with a message
+- `eval`, parsing and compilation at run time
+- LAPACK, CHOLMOD, GMP/MPFR (`BigInt`, `BigFloat`), libcurl, the file system
+- anything but one thread
 
-## GC architecture
+A module needs a WebAssembly engine with memory64, exception handling and SIMD.
 
-```
-Linear-memory layout after wasm-ld:
+## Tests
 
-    0  ┌────────────────────────────────┐
-       │ rodata, data segments          │
-       ├────────────────────────────────┤
-       │ wasm stack (grows down)        │
- __heap_base ───────────────────────────┤
-       │ allocated heap (header+payload)│
-       │   ↓ bump allocator             │
- _whisk_heap_next ──────────────────────┤
-       │ free space                     │
-    ↓  └────────────────────────────────┘
+```julia
+include("test/runtests.jl")        # needs node on the PATH
 ```
 
-Each allocation has an 8-byte header: 4-byte size + 4-byte flags
-(mark / free bits). The free list reuses freed chunks' payloads as
-"next free" pointers.
+Each test compiles a program, runs it under node and compares the results with the
+same code run natively.
 
-Roots come from Julia's GC frame intrinsics (`julia.{new, push, pop}_
-gc_frame`, `julia.get_gc_frame_slot`, `julia.get_pgcstack`). We
-*lower* them — instead of nullifying, as a minimal implementation
-might — into real linked-list operations on `_whisk_pgcstack`. That
-gives us PRECISE roots (the Julia compiler tells us which locals are
-GC pointers); payload bodies are scanned conservatively (every
-aligned 4-byte word treated as a potential heap pointer).
+## The runtime
 
-`whisk_gc_collect` is exported from every wasm module so callers can
-drive GC explicitly.
+`substrate/` holds what is needed to build the wasm runtime for a Julia release: the
+scripts, a small patch to Julia's sources and the platform layer. The runtime is not
+distributed yet, so for now it has to be built once, on Linux, with the toolchain that
+comes as Julia packages (`Clang_jll`, `LLVM_jll`):
 
-## ccall policy
+```sh
+cd substrate
+julia --project=<env with Clang_jll and LLVM_jll> toolchain.jl   # locate the toolchain
+./build-wasi-libc64.sh      # libc
+./build-compiler-rt.sh      # compiler support routines
+./fetch-julia-src.sh        # Julia's C sources of the version in JULIA_VERSION
+jlgen/gen.sh                # generated headers
+./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS
+./build64.sh                # the runtime, into dist/<version>/
+```
 
-ccall is the only invalid Julia code. Three buckets, decided at IR-validation:
-
-- **Allowed** — `memset`, `memcpy`, `memmove`, libm math (`sqrtf`, `sinf`, …) —
-  LLVM's wasm backend lowers / imports these naturally.
-- **Translated** — registry-mapped to wasm equivalents (`unsafe_load`, etc.).
-- **Friendly error** — anything else throws `Whisk.UnsupportedCcallError`
-  pointing at the offending source line.
+The result holds nothing specific to the machine that built it. It is meant to ship as
+a prebuilt artifact per Julia release, so that using Whisk needs no C toolchain.

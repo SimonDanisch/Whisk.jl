@@ -1,0 +1,285 @@
+# Binding `ccall`s at build time.
+#
+# In an ahead-of-time image Julia binds `ccall(:name, ...)` lazily: the first call asks
+# the dynamic linker for the symbol (`jl_load_and_lookup(library, "name", handle)`),
+# caches the pointer in a global, and every call goes through that cache. A wasm module
+# has no dynamic linker and no symbol table at run time, but it does not need them:
+# everything it can ever call is linked into it. So each lookup whose symbol the
+# runtime (or libc) defines is replaced by the symbol itself, and the linker resolves
+# it. The call becomes a direct call, and unused runtime functions can be dropped.
+#
+# Symbols the module does not contain stay as run-time lookups, which fail with an
+# error naming the symbol if that code is ever executed.
+#
+# A wasm call must agree exactly with the type of its callee, where native calling
+# conventions forgive an `int` result declared as `Int`, or a result that is ignored.
+# The runtime's symbol index records the type of every C function, so each bound call
+# is checked against it, and the differences that are harmless natively are converted
+# at the call site. A call that cannot be made to fit is an error at build time.
+
+const LOOKUP_FUNCTIONS = ("ijl_load_and_lookup", "jl_load_and_lookup")
+
+"""
+    CcallBindings(modules, runtime)
+
+The foreign symbols a set of image modules binds lazily: for every pointer cache
+(a `ccall_*` global or the slot of a `jlplt_*` stub) the name of the symbol it will
+hold, restricted to symbols `runtime` provides.
+
+The caches and the symbol-name strings are shared between the code shards of an image,
+so they are collected over all modules before any single one is rewritten.
+"""
+struct CcallBindings
+    "pointer-cache global name → C symbol name"
+    caches::Dict{String,String}
+    "name of a symbol-name string global → the string"
+    names::Dict{String,String}
+end
+
+function CcallBindings(modules::Vector{Vector{UInt8}}, runtime::Runtime)
+    names = Dict{String,String}()
+    @dispose ctx = Context() begin
+        parsed = [parse(LLVM.Module, bitcode) for bitcode in modules]
+        for mod in parsed, gv in globals(mod)
+            LLVM.isdeclaration(gv) && continue
+            text = constant_string(initializer(gv))
+            text === nothing || (names[name(gv)] = text)
+        end
+        caches = Dict{String,String}()
+        for mod in parsed, lookup in lookup_calls(mod)
+            symbol = get(names, name(operands(lookup)[2]), nothing)
+            symbol !== nothing && haskey(runtime.symbols, symbol) || continue
+            for cache in caches_of(lookup)
+                caches[name(cache)] = symbol
+            end
+        end
+        return CcallBindings(caches, names)
+    end
+end
+
+"The contents of a constant C string, or `nothing` for any other constant."
+function constant_string(value::LLVM.Value)
+    value isa LLVM.ConstantDataArray || return nothing
+    LLVM.API.LLVMIsConstantString(value) != 0 || return nothing
+    len = Ref{Csize_t}(0)
+    data = LLVM.API.LLVMGetAsString(value, len)
+    return String(rstrip(unsafe_string(Ptr{UInt8}(data), len[]), '\0'))
+end
+
+"All calls of the run-time symbol lookup in `mod` with a constant symbol name."
+function lookup_calls(mod::LLVM.Module)
+    calls = LLVM.CallInst[]
+    for lookup_name in LOOKUP_FUNCTIONS
+        haskey(functions(mod), lookup_name) || continue
+        for use in uses(functions(mod)[lookup_name])
+            call = user(use)
+            call isa LLVM.CallInst && operands(call)[2] isa LLVM.GlobalVariable && push!(calls, call)
+        end
+    end
+    return calls
+end
+
+"""
+The globals the result of `lookup` is cached in: the `ccall_*` cache it is stored to
+directly and, inside a `jlplt_*` stub, the stub's slot, which receives the value
+through a phi.
+"""
+function caches_of(lookup::LLVM.CallInst)
+    caches = LLVM.GlobalVariable[]
+    for value in (lookup, (user(use) for use in uses(lookup) if user(use) isa LLVM.PHIInst)...)
+        for use in uses(value)
+            store = user(use)
+            store isa LLVM.StoreInst && operands(store)[1] == value || continue
+            target = operands(store)[2]
+            target isa LLVM.GlobalVariable && push!(caches, target)
+        end
+    end
+    return caches
+end
+
+"""
+Variadic C functions a `ccall` may name, with their number of fixed parameters.
+
+wasm passes variadic arguments in memory, through one extra pointer parameter, so a
+call must agree with its callee on whether it is variadic and on where the fixed
+parameters end. Native calling conventions are lenient about both, and Julia code
+relies on that in a few places. A function's wasm type does not tell whether it is
+variadic, hence the list.
+"""
+const VARIADIC_C_FUNCTIONS = Dict(
+    "jl_safe_printf" => 1, "ijl_safe_printf" => 1, "jl_printf" => 2, "ijl_printf" => 2,
+    "ijl_errorf" => 1, "ijl_exceptionf" => 2,
+    "printf" => 1, "fprintf" => 2, "sprintf" => 2, "snprintf" => 3, "sscanf" => 2,
+    "open" => 2, "fcntl" => 2, "ioctl" => 2)
+
+"""
+    bind_ccalls!(mod, bindings, runtime) -> count
+
+Replace the lazily bound foreign symbols of `mod` by direct references (see the file
+header). Loads of a pointer cache become the symbol's address, the lookup that would
+have filled the cache is removed, and the now constant "is it bound yet" test folds
+away in the optimizer. Calls are made to agree with the type of the C function (see
+[`adapt_call!`](@ref)).
+"""
+function bind_ccalls!(mod::LLVM.Module, bindings::CcallBindings, runtime::Runtime)
+    count = 0
+    # values that hold the symbol's address: loads of a cache, and the lookup results
+    for (cache_name, symbol) in bindings.caches
+        haskey(globals(mod), cache_name) || continue
+        cache = globals(mod)[cache_name]
+        for use in collect(uses(cache))
+            instruction = user(use)
+            if instruction isa LLVM.LoadInst
+                bind_value!(mod, instruction, symbol, runtime)
+                count += 1
+            elseif instruction isa LLVM.StoreInst && operands(instruction)[2] == cache
+                erase!(instruction)
+            end
+        end
+    end
+    for lookup in lookup_calls(mod)
+        symbol = get(bindings.names, name(operands(lookup)[2]), nothing)
+        symbol !== nothing && haskey(runtime.symbols, symbol) || continue
+        bind_value!(mod, lookup, symbol, runtime)
+        count += 1
+    end
+    return count
+end
+
+"Replace `value`, an instruction yielding the address of `symbol`, by the symbol."
+function bind_value!(mod::LLVM.Module, value::LLVM.Instruction, symbol::String, runtime::Runtime)
+    signature = runtime.symbols[symbol]
+    target = if signature === nothing
+        haskey(globals(mod), symbol) ? globals(mod)[symbol] : GlobalVariable(mod, LLVM.Int8Type(), symbol)
+    else
+        calls = [adapt_call!(call, symbol, signature) for call in calls_through(value)]
+        declare_function!(mod, symbol, isempty(calls) ? nothing : LLVM.called_type(first(calls)))
+    end
+    replace_uses!(value, target)
+    erase!(value)
+    return target
+end
+
+"Calls whose callee is `value`, directly or through the phi that merges it with the lookup."
+function calls_through(value::LLVM.Value)
+    calls = LLVM.CallInst[]
+    for use in uses(value)
+        instruction = user(use)
+        if instruction isa LLVM.CallInst && LLVM.called_operand(instruction) == value
+            push!(calls, instruction)
+        elseif instruction isa LLVM.PHIInst
+            append!(calls, calls_through(instruction))
+        end
+    end
+    return calls
+end
+
+"""
+The WebAssembly value type a C argument or result of LLVM type `type` is passed as, or
+`nothing` for types that are not passed as one value (structs, vectors, 128-bit
+integers).
+"""
+wasm_type(::LLVM.PointerType) = :i64
+wasm_type(::LLVM.LLVMFloat) = :f32
+wasm_type(::LLVM.LLVMDouble) = :f64
+wasm_type(type::LLVM.IntegerType) = width(type) <= 32 ? :i32 : width(type) <= 64 ? :i64 : nothing
+wasm_type(::LLVM.LLVMType) = nothing
+
+has_argument_attribute(call::LLVM.CallInst, index::Integer, name::String) =
+    LLVM.API.LLVMGetCallSiteEnumAttribute(call, index,
+        LLVM.API.LLVMGetEnumAttributeKindForName(name, length(name))) != C_NULL
+
+"""
+    adapt_call!(call, symbol, signature) -> call
+
+Make `call`, a `ccall` of the C function `symbol`, agree with the function's actual
+type `signature`, and return the call that replaces it (or `call` itself if it fits).
+
+A `ccall` states the C types by hand, and native calling conventions hide small
+errors: an integer of the wrong width arrives truncated or extended, surplus arguments
+and an unused result are ignored. Those cases get the conversion the native call
+performs implicitly, with integers sign-extended unless the argument is marked
+unsigned. A call that passes too few arguments, expects a result from a function
+without one, or confuses integers and floating point reads garbage natively; that is an
+error here. Calls involving types that are not passed as a single wasm value are left
+as they are.
+
+A variadic function ([`VARIADIC_C_FUNCTIONS`](@ref)) is called with a variadic type
+after its fixed parameters.
+"""
+function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignature)
+    call_type = LLVM.called_type(call)
+    arguments = collect(LLVM.arguments(call))
+    result_type = return_type(call_type)
+    passed = Union{Nothing,Symbol}[wasm_type(value_type(argument)) for argument in arguments]
+    any(isnothing, passed) && return call
+    result_type isa LLVM.VoidType || wasm_type(result_type) !== nothing || return call
+
+    mismatch(problem) = error("""
+        the ccall of `$symbol` in $(name(LLVM.parent(LLVM.parent(call)))) does not match the C function: $problem.
+        The call passes ($(join(passed, ','))) and expects $(result_type isa LLVM.VoidType ? "no result" : wasm_type(result_type)); the function is $signature.""")
+    variadic = haskey(VARIADIC_C_FUNCTIONS, symbol)
+    nfixed = variadic ? VARIADIC_C_FUNCTIONS[symbol] : length(signature.params)
+    length(arguments) >= nfixed || mismatch("it passes $(length(arguments)) arguments where $nfixed are required")
+    length(signature.results) <= 1 || return call
+
+    wanted_parameters = LLVM.LLVMType[
+        passed[index] == signature.params[index] ? value_type(arguments[index]) : llvm_type(signature.params[index])
+        for index in 1:nfixed]
+    wanted_result = if isempty(signature.results)
+        result_type isa LLVM.VoidType || mismatch("the function returns nothing")
+        result_type
+    elseif result_type isa LLVM.VoidType || wasm_type(result_type) != only(signature.results)
+        llvm_type(only(signature.results))
+    else
+        result_type
+    end
+    wanted_type = LLVM.FunctionType(wanted_result, wanted_parameters; vararg = variadic)
+    wanted_type == call_type && (variadic || length(arguments) == nfixed) && return call
+
+    replacement, result = @dispose builder = IRBuilder() begin
+        position!(builder, call)
+        converted = LLVM.Value[
+            convert_value!(builder, arguments[index], wanted_parameters[index];
+                           signed = !has_argument_attribute(call, index, "zeroext"), mismatch)
+            for index in 1:nfixed]
+        variadic && append!(converted, arguments[nfixed+1:end])
+        new_call = call!(builder, wanted_type, LLVM.called_operand(call), converted,
+                         collect(LLVM.operand_bundles(call)))
+        LLVM.callconv!(new_call, LLVM.callconv(call))
+        new_call, result_type isa LLVM.VoidType ? nothing :
+                  convert_value!(builder, new_call, result_type; signed = true, mismatch)
+    end
+    result === nothing || replace_uses!(call, result)
+    erase!(call)
+    return replacement
+end
+
+function llvm_type(type::Symbol)
+    type === :i32 && return LLVM.Int32Type()
+    type === :i64 && return LLVM.Int64Type()
+    type === :f32 && return LLVM.FloatType()
+    type === :f64 && return LLVM.DoubleType()
+    error("no C type is passed as wasm $type")
+end
+
+"Convert an integer or pointer `value` to the integer or pointer type `wanted`."
+function convert_value!(builder::IRBuilder, value::LLVM.Value, wanted::LLVM.LLVMType; signed::Bool, mismatch)
+    have = value_type(value)
+    have == wanted && return value
+    if have isa LLVM.PointerType
+        return convert_value!(builder, ptrtoint!(builder, value, LLVM.Int64Type()), wanted; signed, mismatch)
+    elseif wanted isa LLVM.PointerType
+        return inttoptr!(builder, convert_value!(builder, value, LLVM.Int64Type(); signed, mismatch), wanted)
+    end
+    have isa LLVM.IntegerType && wanted isa LLVM.IntegerType ||
+        mismatch("a value of type $have cannot stand in for one of type $wanted")
+    width(have) > width(wanted) && return trunc!(builder, value, wanted)
+    return signed ? sext!(builder, value, wanted) : zext!(builder, value, wanted)
+end
+
+function declare_function!(mod::LLVM.Module, symbol::String, type::Union{Nothing,LLVM.FunctionType})
+    haskey(functions(mod), symbol) && return functions(mod)[symbol]
+    # a symbol whose address is taken but never called here needs no particular type
+    return LLVM.Function(mod, symbol, something(type, LLVM.FunctionType(LLVM.VoidType())))
+end
