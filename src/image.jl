@@ -62,6 +62,33 @@ function observe_dispatch(userfile::AbstractString, outdir::AbstractString, warm
 end
 
 """
+    observe_compilation(userfile, outdir, warmup; project = Base.active_project()) -> roots
+
+Run the program in `userfile` on the code `warmup` and return the path of a file of
+`precompile(Tuple{...})` statements, one per method instance Julia compiled for it.
+
+This is the warm-up of an untrimmed image. Such a module can run any code, but only
+what was compiled into the image runs as compiled code; the rest is interpreted. The
+run happens in a Julia process of its own (`buildscript/compiled.jl`).
+"""
+function observe_compilation(userfile::AbstractString, outdir::AbstractString, warmup::AbstractString;
+                             project::Union{Nothing,AbstractString} = Base.active_project())
+    mkpath(outdir)
+    warmupfile = joinpath(outdir, "warmup.jl")
+    roots = joinpath(outdir, "compiled-roots.jl")
+    write(warmupfile, warmup)
+    rm(roots; force = true)
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    sysimage = unsafe_string(Base.JLOptions().image_file)
+    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage --trace-compile=$roots`
+    project === nothing || (cmd = `$cmd --project=$project`)
+    program = joinpath(@__DIR__, "buildscript", "compiled.jl")
+    success(run(ignorestatus(`$cmd $program $(abspath(userfile)) $warmupfile`))) && isfile(roots) ||
+        error("the warm-up run of $userfile failed (its messages are above)")
+    return roots
+end
+
+"""
     emit_image(userfile, outdir, runtime; trim = :unsafe, roots = "", project = Base.active_project()) -> archive
 
 Compile `userfile` ahead of time with the running Julia binary and return the path of
@@ -75,8 +102,9 @@ compiled for wasm. `runtime` tells the compile process which native libraries wi
 be present (see `buildscript/platform.jl`).
 
 `roots` is a file of `precompile(Tuple{...})` statements naming further methods to
-compile, as written by [`observe_dispatch`](@ref): the targets of dynamic calls, which
-the compiler cannot find from the entry points.
+compile. For a trimmed image they are the targets of dynamic calls, which the compiler
+cannot find from the entry points ([`observe_dispatch`](@ref)); for an untrimmed one,
+whatever should run as compiled code ([`observe_compilation`](@ref)).
 
 `trim` is `:safe` (reject code with unresolved dynamic calls), `:unsafe` (keep going;
 such a call fails at run time unless its target was compiled anyway) or `:no`: the

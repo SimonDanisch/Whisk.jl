@@ -515,8 +515,9 @@ const TASK_FINISHED = Symbol('Julia task finished');
  *   exports    the module's exports (set once the module is instantiated)
  */
 function hostImports(host) {
-  // a private word of shared memory to sleep on; nobody ever notifies it
-  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  // A private word of shared memory to sleep on; nobody ever notifies it. Shared memory
+  // exists only in cross-origin isolated pages (and in node).
+  const sleeper = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
 
   // Julia's event loop has nothing to do for `timeout` milliseconds (negative: until
   // the host has an event for it).
@@ -538,7 +539,7 @@ function hostImports(host) {
     try {
       Atomics.wait(sleeper, 0, 0, timeout);
     } catch {
-      // a browser's main thread may not block in Atomics.wait
+      // no shared memory, or a browser's main thread, which may not block in Atomics.wait
       for (const end = performance.now() + timeout; performance.now() < end;);
     }
   }
@@ -747,14 +748,24 @@ export async function instantiate(wasm, options = {}) {
  *   const julia = new JuliaWorker(wasmBytes);
  *   const sum = await julia.call('add', [3n, 4n]);
  *   const x = await julia.call('solve', [10n], { array: Float64Array, length: 100 });
+ *   const shown = await julia.call('whisk_eval', ['1 + 1'], 'string');
  *
- * Calls run one after the other in the order they were made. For a function driven by
- * continuous input (a slider), `latest` keeps only the newest pending call.
+ * Calls run one after the other in the order they were made. Where the engine can
+ * suspend wasm calls they are made through `julia.async`, so they may switch Julia
+ * tasks and wait for events. For a function driven by continuous input (a slider),
+ * `latest` keeps only the newest pending call.
  */
 export class JuliaWorker {
   /**
-   * @param {BufferSource} wasm  the module's bytes
-   * @param {object} [options]  `init` as for `instantiate`
+   * @param {BufferSource|string} wasm  the module's bytes, or the URL to load it from
+   *        (the worker then compiles it while it downloads)
+   * @param {object} [options]
+   * @param {boolean} [options.init]  as for `instantiate`
+   * @param {Uint8Array|string} [options.files]  a tar archive to unpack into the module's
+   *        file system, or its URL
+   * @param {object} [options.environment]  the module's environment variables
+   * @param {(fd: number, text: string) => void} [options.output]  receives what Julia
+   *        writes to stdout (1) and stderr (2); by default it goes to the worker's console
    */
   constructor(wasm, options = {}) {
     // The worker loads this very file, from wherever it was loaded (a URL or a blob).
@@ -764,13 +775,22 @@ export class JuliaWorker {
     this.pending = new Map();
     this.nextId = 0;
     this.worker.onmessage = ({ data }) => {
+      if ('output' in data) {
+        options.output(data.output.fd, data.output.text);
+        return;
+      }
       const { resolve, reject } = this.pending.get(data.id);
       this.pending.delete(data.id);
       if ('error' in data) reject(new Error(data.error));
       else resolve(data.value);
     };
+    // the worker runs from a blob and cannot resolve relative URLs itself
+    const absolute = (source) => (typeof source === 'string' ? new URL(source, globalThis.location?.href).href : source);
     /** Resolves when the Julia runtime has started; rejects if it could not. */
-    this.ready = this.request({ wasm, init: options.init ?? true });
+    this.ready = this.request({
+      wasm: absolute(wasm), init: options.init ?? true, files: absolute(options.files),
+      environment: options.environment, forwardOutput: options.output !== undefined,
+    });
   }
 
   request(message) {
@@ -782,14 +802,17 @@ export class JuliaWorker {
   }
 
   /**
-   * Call the exported Julia function `name`. Julia `Int`s and pointers are BigInt.
+   * Call the exported Julia function `name`. Julia `Int`s and pointers are BigInt. A
+   * string among `args` is passed as two arguments, the address of its UTF-8 bytes and
+   * their number (the module must export `malloc` and `free` for that).
    *
    * Without `result` the promise resolves to the function's return value. With
    * `result = { array, length }` the return value is taken as the address of `length`
    * elements of the typed-array class `array`, and the promise resolves to a copy.
+   * With `result = 'string'` it is taken as the address of NUL-terminated UTF-8 text.
    */
   call(name, args = [], result = undefined) {
-    const read = result && { array: result.array.name, length: result.length };
+    const read = result && (result === 'string' ? result : { array: result.array.name, length: result.length });
     return this.request({ name, args, read });
   }
 
@@ -823,23 +846,50 @@ export class JuliaWorker {
 /** The worker side of `JuliaWorker`: instantiate the module, then answer calls. */
 export function serve() {
   let julia;
-  self.onmessage = async ({ data }) => {
-    const { id } = data;
-    try {
-      if ('wasm' in data) {
-        julia = await instantiate(data.wasm, { init: data.init });
-        self.postMessage({ id, value: true });
-        return;
-      }
-      const value = julia.exports[data.name](...data.args);
-      if (!data.read) {
-        self.postMessage({ id, value });
-        return;
-      }
-      const copy = new globalThis[data.read.array](julia.memory.buffer, Number(value), data.read.length).slice();
-      self.postMessage({ id, value: copy }, [copy.buffer]);
-    } catch (error) {
-      self.postMessage({ id, error: String(error?.stack ?? error) });
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  // one call at a time, in the order the requests arrived
+  let queue = Promise.resolve();
+  const answer = async (data) => {
+    if ('wasm' in data) {
+      const [module, archive] = await Promise.all([
+        typeof data.wasm === 'string' ? WebAssembly.compileStreaming(fetch(data.wasm)) : data.wasm,
+        typeof data.files === 'string' ? fetch(data.files).then((response) => response.arrayBuffer()) : data.files,
+      ]);
+      const files = new FileSystem();
+      if (archive) files.unpack(new Uint8Array(archive));
+      const output = data.forwardOutput ? (fd, text) => self.postMessage({ output: { fd, text } }) : undefined;
+      julia = await instantiate(module, { init: data.init, files, environment: data.environment, output });
+      return { value: true };
     }
+    const strings = [];
+    const args = data.args.flatMap((arg) => {
+      if (typeof arg !== 'string') return [arg];
+      const bytes = encoder.encode(arg);
+      const address = julia.exports.malloc(BigInt(bytes.length));
+      new Uint8Array(julia.memory.buffer, Number(address), bytes.length).set(bytes);
+      strings.push(address);
+      return [address, BigInt(bytes.length)];
+    });
+    const value = await (julia.async ?? julia.exports)[data.name](...args);
+    for (const address of strings) julia.exports.free(address);
+    if (!data.read) return { value };
+    if (data.read === 'string') {
+      const memory = new Uint8Array(julia.memory.buffer);
+      const start = Number(value);
+      return { value: decoder.decode(memory.slice(start, memory.indexOf(0, start))) };
+    }
+    const copy = new globalThis[data.read.array](julia.memory.buffer, Number(value), data.read.length).slice();
+    return { value: copy, transfer: [copy.buffer] };
+  };
+  self.onmessage = ({ data }) => {
+    queue = queue.then(async () => {
+      try {
+        const { value, transfer = [] } = await answer(data);
+        self.postMessage({ id: data.id, value }, transfer);
+      } catch (error) {
+        self.postMessage({ id: data.id, error: String(error?.stack ?? error) });
+      }
+    });
   };
 }

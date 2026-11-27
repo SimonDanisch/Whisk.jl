@@ -9,10 +9,12 @@ Compile the Julia program in `userfile` to `outdir/<name>.wasm`.
 the host should be able to call.
 
 `warmup` is Julia code that exercises the program, typically calls of the entry points
-with representative arguments. Every method it reaches by dynamic dispatch is compiled
-into the module as well (see [`observe_dispatch`](@ref)); without it the module holds
-only what the compiler can prove reachable. See [`emit_image`](@ref) for `trim` and
-`project`, and [`link`](@ref) for `debuginfo`.
+with representative arguments. For a trimmed image, every method it reaches by dynamic
+dispatch is compiled into the module as well (see [`observe_dispatch`](@ref)); without
+it the module holds only what the compiler can prove reachable. For an untrimmed image
+(`trim = :no`), everything Julia compiles while running it is compiled into the module
+(see [`observe_compilation`](@ref)); whatever else runs there is interpreted.
+See [`emit_image`](@ref) for `trim` and `project`, and [`link`](@ref) for `debuginfo`.
 
 At most `jobs` modules of the image are compiled at the same time. A code shard of an
 untrimmed image (`trim = :no`) takes about 1.5 GB while it is compiled.
@@ -27,7 +29,9 @@ function build(userfile::AbstractString, outdir::AbstractString;
                jobs::Integer = Threads.nthreads(),
                project::Union{Nothing,AbstractString} = Base.active_project(),
                target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
-    roots = isempty(warmup) ? "" : observe_dispatch(userfile, outdir, warmup; trim, project)
+    roots = isempty(warmup) ? "" :
+            trim === :no ? observe_compilation(userfile, outdir, warmup; project) :
+            observe_dispatch(userfile, outdir, warmup; trim, project)
     archive = emit_image(userfile, outdir, runtime; trim, roots, project)
     members = read_archive(archive)
     bindings = CcallBindings(last.(members), runtime)

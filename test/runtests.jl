@@ -113,7 +113,10 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
     # its own foreign calls. The build takes about two minutes and 1.5 GB per job.
     @testset "evaluating source text (untrimmed image)" begin
         file = joinpath(@__DIR__, "apps", "cell.jl")
-        wasm = Whisk.build(file, mktempdir(); exports = ["whisk_eval", "malloc", "free"], trim = :no, jobs = 3)
+        # the warm-up names code to compile into the image; the cells give the same
+        # results either way
+        wasm = Whisk.build(file, mktempdir(); exports = ["whisk_eval", "malloc", "free"], trim = :no, jobs = 3,
+                           warmup = "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))")
         cells = [
             "1 + 1",
             "square_plus_one(x) = x^2 + 1; square_plus_one(3)",

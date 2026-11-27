@@ -1,8 +1,9 @@
 # The program Whisk runs in the compiling Julia process (see `emit_image`).
 #
 # It is juliac's own build script, followed by two steps of Whisk's:
-#   - `roots.jl` adds the methods the program reaches by dynamic dispatch as entry
-#     points, so that trimming keeps them;
+#   - `roots.jl` adds the methods recorded in a warm-up run: as entry points of a
+#     trimmed image (what the program reaches by dynamic dispatch), or as methods to
+#     compile into an untrimmed one;
 #   - `platform.jl` makes the adjustments that describe the wasm runtime instead of
 #     the host.
 # Arguments are juliac's (the user's source file, the output kind, and whether to
@@ -20,5 +21,10 @@ const WHISK_ARGUMENTS = (roots = ARGS[4], runtime_symbols = ARGS[5])
 include(joinpath(@__DIR__, "roots.jl"))
 include(joinpath(@__DIR__, "platform.jl"))
 include(ENV["WHISK_JULIAC_BUILDSCRIPT"])
-isempty(WHISK_ARGUMENTS.roots) || WhiskRoots.add_entrypoints(WHISK_ARGUMENTS.roots)
+if !isempty(WHISK_ARGUMENTS.roots)
+    # a trimmed image keeps what is reachable from its entry points; any other image
+    # compiles what it is told to
+    Base.JLOptions().trim == 0 ? WhiskRoots.add_precompiles(WHISK_ARGUMENTS.roots) :
+                                 WhiskRoots.add_entrypoints(WHISK_ARGUMENTS.roots)
+end
 WhiskPlatform.adapt!(WHISK_ARGUMENTS.runtime_symbols)

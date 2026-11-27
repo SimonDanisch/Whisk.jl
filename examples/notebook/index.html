@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Julia in the browser</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #1b1f24; }
+  h1 { font-size: 1.3rem; }
+  #status { color: #57606a; }
+  .cell { margin: 1rem 0; border: 1px solid #d0d7de; border-radius: 6px; overflow: hidden; }
+  .cell textarea { display: block; width: 100%; box-sizing: border-box; border: 0; padding: .6rem .8rem; resize: vertical;
+                   font: 13px/1.5 ui-monospace, monospace; background: #f6f8fa; outline: none; }
+  .cell pre { margin: 0; padding: .6rem .8rem; font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; }
+  .cell pre:empty { display: none; }
+  .cell .printed { color: #57606a; border-top: 1px solid #d0d7de; }
+  .cell .result { border-top: 1px solid #d0d7de; }
+  .cell .time { float: right; color: #8c959f; font-size: 12px; }
+</style>
+<h1>Julia, running in this page</h1>
+<p id="status">Loading the Julia runtime…</p>
+<div id="cells"></div>
+<p><small>Shift+Enter runs a cell. Everything is evaluated by a WebAssembly module in a worker; there is no server.</small></p>
+<script type="module">
+// A minimal notebook around a module built from test/apps/cell.jl with `trim = :no`:
+// each cell's text goes to `whisk_eval`, which returns what a REPL would print.
+import { JuliaWorker } from './whisk.mjs';
+
+const status = document.getElementById('status');
+const cells = document.getElementById('cells');
+let printed = null;                       // the element receiving what the running cell prints
+const started = performance.now();
+const julia = new JuliaWorker('cell.wasm', {
+  files: 'cell.tar',
+  output: (fd, text) => { if (printed) printed.textContent += text; },
+});
+
+function addCell(code = '') {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  const input = document.createElement('textarea');
+  input.value = code;
+  input.rows = Math.max(1, code.split('\n').length);
+  input.spellcheck = false;
+  input.addEventListener('input', () => { input.rows = Math.max(1, input.value.split('\n').length); });
+  const output = document.createElement('pre');
+  output.className = 'printed';
+  const result = document.createElement('pre');
+  result.className = 'result';
+  cell.append(input, output, result);
+  cells.append(cell);
+  input.addEventListener('keydown', async (event) => {
+    if (event.key !== 'Enter' || !event.shiftKey) return;
+    event.preventDefault();
+    output.textContent = '';
+    result.textContent = '…';
+    printed = output;
+    const began = performance.now();
+    try {
+      const shown = await julia.call('whisk_eval', [input.value], 'string');
+      result.textContent = shown;
+    } catch (error) {
+      result.textContent = String(error);
+    }
+    const time = document.createElement('span');
+    time.className = 'time';
+    time.textContent = `${(performance.now() - began).toFixed(0)} ms`;
+    result.prepend(time);
+    printed = null;
+    if (cell === cells.lastElementChild) addCell().focus();
+  });
+  return input;
+}
+
+try {
+  await julia.ready;
+  const version = await julia.call('whisk_eval', ['VERSION'], 'string');
+  status.textContent = `Julia ${version.replace(/^v"|"$/g, '')} started in ${((performance.now() - started) / 1000).toFixed(1)} s.`;
+  addCell('f(x) = sin(x)^2 + cos(x)^2\nprintln("hello from Julia")\nmap(f, 1:3)').focus();
+} catch (error) {
+  status.textContent = `The Julia runtime could not start: ${error}`;
+}
+</script>
+</html>

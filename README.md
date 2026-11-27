@@ -103,8 +103,13 @@ files.unpack(new Uint8Array(await (await fetch('cell.tar')).arrayBuffer()));
 const julia = await instantiate(wasmBytes, { files });
 ```
 
-The module is about 190 MB (40 MB gzip), starts in a quarter of a second and takes
-two minutes to build.
+The module is about 190 MB (40 MB gzip), starts in a quarter of a second in node and
+well under a second in a browser, and takes two minutes to build.
+
+[examples/notebook](examples/notebook) is a page with cells evaluated this way, in a
+worker. Packages named when it is built are part of the image, and a `warmup` decides
+what runs compiled: Julia records what it compiles for that code, and the same methods
+are compiled into the module.
 
 ## Running in a worker
 

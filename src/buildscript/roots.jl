@@ -30,9 +30,10 @@ end
 The signatures in the `precompile(Tuple{...})` statements of `text`, and the statements
 whose signature could not be turned back into a type.
 
-A signature can name a type that cannot be reached by name; evaluating it then fails
-with an `UndefVarError`. Those are returned, not dropped silently: the caller reports
-them.
+The trace prints types, and not every printed type evaluates back to the type: it may
+name something that cannot be reached by name, or have a value parameter whose printed
+form is not valid (an invalid `Char`). Those statements are returned, not dropped
+silently: the caller reports them.
 """
 function traced_signatures(text::AbstractString)
     lookup = lookup_module()
@@ -44,7 +45,7 @@ function traced_signatures(text::AbstractString)
         signature = try
             Core.eval(lookup, statement.args[2])
         catch err
-            err isa UndefVarError || rethrow()
+            err isa Exception || rethrow()
             push!(unnamed, line)
             continue
         end
@@ -65,12 +66,24 @@ function add_entrypoints(roots::String)
     println(stderr, "[whisk] warm-up: ", length(signatures), " dynamically dispatched methods recorded, ",
             added, " added as entry points")
     if !isempty(unnamed)
-        println(stderr, "[whisk] ", length(unnamed), " recorded signatures name types that cannot be looked up and were not added:")
+        println(stderr, "[whisk] ", length(unnamed), " recorded signatures could not be read back and were not added:")
         for line in unnamed
             println(stderr, "    ", line)
         end
     end
     return added
+end
+
+"""
+Have every method recorded in the file `roots` compiled into the image: the
+equivalent, for an image that is not trimmed, of running the `precompile` statements.
+"""
+function add_precompiles(roots::String)
+    signatures, unnamed = traced_signatures(read(roots, String))
+    compiled = count(precompile, signatures)
+    println(stderr, "[whisk] warm-up: ", length(signatures), " compiled methods recorded, ", compiled,
+            " will be compiled into the image; ", length(unnamed), " signatures could not be read back")
+    return compiled
 end
 
 end # module WhiskRoots
