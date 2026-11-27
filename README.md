@@ -54,7 +54,7 @@ dynamic dispatch is compiled into the module.
 
 A `ccall` is bound when the module is built, to the function of that name in the
 runtime. The runtime contains Julia's C runtime and libc, PCRE2, utf8proc, a BLAS
-(BLIS) and SuiteSparse's ordering libraries (AMD, CAMD, COLAMD, CCOLAMD). Every bound
+(BLIS), LAPACK and SuiteSparse's ordering libraries (AMD, CAMD, COLAMD, CCOLAMD). Every bound
 call is checked against the C function's actual type; an `Int` declared for a C `int`
 is converted, anything that cannot be made to fit is an error at build time. A `ccall`
 of a function the runtime does not have compiles, and raises an error naming the
@@ -167,7 +167,7 @@ Not available in a module yet:
 
 - a compiler at run time: new code is interpreted (untrimmed images) or an error
   (trimmed ones)
-- LAPACK, CHOLMOD, GMP/MPFR (`BigInt`, `BigFloat`), libcurl
+- CHOLMOD, GMP/MPFR (`BigInt`, `BigFloat`), libcurl
 - sockets, pipes, child processes, more than one thread
 - `@cfunction` and `llvmcall` in interpreted code
 - engines without JavaScript Promise Integration (Safari) can only make plain calls
@@ -198,7 +198,8 @@ julia --project=<env with Clang_jll and LLVM_jll> toolchain.jl   # locate the to
 ./build-compiler-rt.sh      # compiler support routines
 ./fetch-julia-src.sh        # Julia's C sources of the version in JULIA_VERSION
 jlgen/gen.sh                # generated headers
-./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS
+./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS, LAPACK bitcode
+julia --project=.. unify-lapack.jl   # LAPACK: consistent call types, then liblapack.a
 ./build64.sh                # the runtime, into dist/<version>/
 ```
 

@@ -122,7 +122,8 @@ LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-ar" rcs "$DIST/libwhiskr
   $(ls "$OUT"/*.o | grep -v '/whisk_interpreter\.o$')
 cp "$LIB"/crt1-reactor.o "$LIB"/libc.a "$LIB"/libsetjmp.a "$LIB"/libclang_rt.builtins.a \
    "$LIB"/libwasi-emulated-signal.a "$LIB"/libwasi-emulated-process-clocks.a \
-   "$LIB"/libpcre2-8.a "$LIB"/libutf8proc.a "$LIB"/libsuitesparse.a "$LIB"/libblis.a "$DIST/"
+   "$LIB"/libpcre2-8.a "$LIB"/libutf8proc.a "$LIB"/libsuitesparse.a "$LIB"/libblis.a \
+   "$LIB"/liblapack.a "$DIST/"
 rm -f "$DIST/libwasi-emulated-mman.a"       # mmap comes from src/whisk_posix.c
 rm -f "$DIST/symbols.txt"
 echo "runtime: $DIST ($(du -sh "$DIST" | cut -f1))"

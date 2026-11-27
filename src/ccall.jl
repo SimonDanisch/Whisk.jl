@@ -193,7 +193,7 @@ has_argument_attribute(call::LLVM.CallInst, index::Integer, name::String) =
         LLVM.API.LLVMGetEnumAttributeKindForName(name, length(name))) != C_NULL
 
 """
-    adapt_call!(call, symbol, signature, notes) -> call
+    adapt_call!(call, symbol, signature, notes; coerced_struct_result = true) -> call
 
 Make `call`, a `ccall` of the C function `symbol`, agree with the function's actual
 type `signature`, and return the call that replaces it (or `call` itself if it fits).
@@ -209,7 +209,8 @@ of the host. Native conventions hide what wasm does not:
 * Surplus arguments are ignored, and missing ones are whatever the register holds.
   Surplus ones are dropped. Missing ones are passed as zero, and the call is noted in
   `notes`, since its declaration is wrong.
-* An unused result is ignored.
+* An unused result is ignored, and so is a declared result that the function does not
+  have, as long as the call does not use it.
 
 A call that expects a result from a function without one, or confuses integers and
 floating point, reads garbage natively; that is an error here. Calls that pass other
@@ -218,8 +219,16 @@ are.
 
 A variadic function ([`VARIADIC_C_FUNCTIONS`](@ref)) is called with a variadic type
 after its fixed parameters.
+
+`coerced_struct_result` says whether an integer result may stand for a small struct.
+It does in a `ccall` compiled for the host (x86-64 returns a struct of 8 bytes as an
+integer), where a function without result that takes one pointer more than the call
+passes is therefore taken to return a struct through that pointer. C code compiled for
+wasm states such a pointer itself, and there the same shape is just a result nobody
+uses.
 """
-function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignature, notes::Channel{String})
+function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignature, notes::Channel{String};
+                     coerced_struct_result::Bool = true)
     call_type = LLVM.called_type(call)
     arguments = collect(LLVM.arguments(call))
     result_type = return_type(call_type)
@@ -237,14 +246,19 @@ function adapt_call!(call::LLVM.CallInst, symbol::String, signature::WasmSignatu
         The call passes ($(join(passed, ','))) and expects $(returns_value ? result_type : "no result"); the function is $signature.""")
     variadic = haskey(VARIADIC_C_FUNCTIONS, symbol)
     parameters = signature.params
-    # a result the function writes through a pointer it takes as first argument
+    # A struct the function writes through a pointer it takes as first argument. The
+    # host returned it in registers: as an aggregate, or coerced to one integer.
     by_reference = !variadic && returns_value && isempty(signature.results) &&
-                   length(parameters) == length(arguments) + 1 && first(parameters) === :i64
+                   length(parameters) == length(arguments) + 1 && first(parameters) === :i64 &&
+                   (coerced_struct_result || wasm_type(result_type) === nothing)
     by_reference && (parameters = parameters[2:end])
-    if returns_value && !by_reference
-        isempty(signature.results) && mismatch("the function returns nothing")
-        wasm_type(result_type) === nothing && return call
+    if returns_value && !by_reference && isempty(signature.results)
+        # a result that is declared but never looked at (Fortran subroutines declared
+        # as `int` functions in C) is no result
+        isempty(uses(call)) || mismatch("the function returns nothing")
+        returns_value = false
     end
+    returns_value && !by_reference && wasm_type(result_type) === nothing && return call
     nfixed = variadic ? VARIADIC_C_FUNCTIONS[symbol] : length(parameters)
     variadic && length(arguments) < nfixed &&
         mismatch("it passes $(length(arguments)) arguments where the variadic function has $nfixed fixed ones")

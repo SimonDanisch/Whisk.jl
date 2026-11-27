@@ -5,8 +5,9 @@
 #   utf8proc     Unicode character properties and case mapping
 #   SuiteSparse  the fill-reducing orderings AMD, CAMD, COLAMD and CCOLAMD
 #   BLIS         BLAS and CBLAS (Julia's own BLAS, OpenBLAS, has no wasm target)
-# Output: <sysroot>/lib/wasm64-wasip1/lib{pcre2-8,utf8proc,suitesparse,blis}.a and the
-# utf8proc header.
+#   LAPACK       the reference LAPACK, in the C translation OpenBLAS ships
+# Output: <sysroot>/lib/wasm64-wasip1/lib{pcre2-8,utf8proc,suitesparse,blis,lapack}.a and
+# the utf8proc header.
 # Modules only contain what they call: the linker drops the rest.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +20,7 @@ PCRE2_VERSION=10.44
 UTF8PROC_VERSION=2.10.0
 SUITESPARSE_VERSION=7.8.3
 BLIS_VERSION=2.1
+OPENBLAS_VERSION=0.3.29
 mkdir -p "$SRC"
 
 cc() {
@@ -108,3 +110,23 @@ rm -rf "$BLAS/blis"; mkdir -p "$BLAS/blis"
   make -j"$(nproc)" V=0 > make.log 2>&1 || { tail -30 make.log; exit 1; } )
 cp "$BLAS/blis/lib/generic/libblis.a" "$LIB/libblis.a"
 echo "$LIB/libblis.a: $(LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-ar" t "$LIB/libblis.a" | wc -l) objects"
+
+# --- LAPACK -------------------------------------------------------------------------
+# Reference LAPACK is Fortran. OpenBLAS carries a C translation of it (made with f2c,
+# for builds without a Fortran compiler), which is compiled here for 64-bit integers
+# and with the names libblastrampoline exports, like the BLAS it calls. Left out:
+# the `*_extended` refinement routines, which need the extended-precision XBLAS.
+#
+# This step only produces LLVM bitcode. The translation declares the routines it calls
+# inconsistently from file to file, which the wasm linker rejects; unify-lapack.jl
+# (run from Julia, with Whisk loaded) makes the calls agree and writes liblapack.a.
+if [ ! -d "$SRC/OpenBLAS-$OPENBLAS_VERSION" ]; then
+  curl -fsSL "https://github.com/OpenMathLib/OpenBLAS/archive/refs/tags/v$OPENBLAS_VERSION.tar.gz" | tar -xz -C "$SRC"
+fi
+L="$SRC/OpenBLAS-$OPENBLAS_VERSION/lapack-netlib"
+O="$SRC/lapack-bc"; rm -rf "$O"; mkdir -p "$O"
+ls "$L"/SRC/*.c "$L"/INSTALL/{dlamch,slamch,ilaver,droundup_lwork,sroundup_lwork,dsecnd_NONE,second_NONE}.c \
+  | grep -v '_extended\.c$' \
+  | xargs -P "$(nproc)" -I{} sh -c '"$0" -O2 -w -DLAPACK_ILP64 -include "$1" -emit-llvm -c "$3" -o "$2/$(basename "${3%.c}").bc"' \
+      "$BLAS/cc" "$BLAS/blas64_names.h" "$O" {}
+echo "$O: $(ls "$O"/*.bc | wc -l) bitcode modules; now run unify-lapack.jl"

@@ -154,6 +154,12 @@ native_call(mod::Module, name::AbstractString, args...) = Base.invokelatest(getg
             # the file system, and standard libraries that are loaded from their source
             "path = joinpath(mktempdir(), \"note.txt\"); write(path, \"kept\"); read(path, String), filesize(path)",
             "using LinearAlgebra; norm([3.0, 4.0])",
+            # LAPACK (rounded: the native side uses another BLAS and LAPACK)
+            "A = [4.0 1 2; 1 3 0; 2 0 5]; round.(A \\ [1.0, 2, 3]; digits = 8)",
+            "round(det(A); digits = 8), round.(inv(A) * A; digits = 8) == [1 0 0; 0 1 0; 0 0 1]",
+            "round.(eigvals(Symmetric(A)); digits = 8), round.(svdvals(A); digits = 8)",
+            "norm(cholesky(Symmetric(A)).L * cholesky(Symmetric(A)).L' - A) < 1e-12, norm(qr(A).Q * qr(A).R - A) < 1e-12",
+            "round.(eigvals([0.0 1; -1 0]); digits = 8)",
             "using Dates; Dates.format(DateTime(2026, 11, 27, 13, 5), \"yyyy-mm-dd HH:MM\"), dayname(Date(2026, 11, 27))",
             "using Statistics; mean([1, 2, 3]), std([1.0, 2.0, 4.0])",
         ]
