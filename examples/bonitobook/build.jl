@@ -1,13 +1,18 @@
 # Build the page of a BonitoBook notebook that runs in the browser, without a server.
+# In the environment next to this file (`julia --project=examples/bonitobook`, after
+# `Pkg.instantiate()`):
 #
 #     include("examples/bonitobook/build.jl")
 #     build_book_page("site")
 #
 # Then serve the directory `site` with any static file server (GitHub Pages will do: no
 # file is larger than 20 MB) and open it in a browser with JavaScript Promise
-# Integration (Chromium 137 or newer). Bonito, WGLMakie, BonitoBook and the packages of
-# this repository that the page uses (lib/WhiskHost, lib/WhiskBonito and BookPage, next
-# to this file) must be part of the active project: `Pkg.develop(path = ...)`.
+# Integration (Chromium 137 or newer). The workflow `.github/workflows/pages.yml` does
+# this for https://simondanisch.github.io/Whisk.jl/bonitobook/.
+#
+# Any other project works as well if it has Bonito, WGLMakie, BonitoBook and the
+# packages of this repository that the page uses: lib/WhiskHost, lib/WhiskBonito and
+# BookPage, next to this file.
 
 using Whisk
 
@@ -57,6 +62,8 @@ those into its package image.
 function build_book_page(site::AbstractString; builddir::AbstractString = site * "-build",
                          notebook::AbstractString = joinpath(@__DIR__, "demo.md"), jobs::Integer = 3,
                          part_size::Integer = 20 * 2^20)
+    # first: running the notebooks also makes Makie write the atlases, where it has none yet
+    record_workload(mkpath(builddir))
     bonitobook = dirname(dirname(Base.find_package("BonitoBook")))
     files = [
         # BonitoBook reads its assets and templates at run time, next to its sources
@@ -64,13 +71,12 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
         makie_atlases()...,
         notebook => "/book/demo.md",
     ]
-    record_workload(mkpath(builddir))
     wasm = Whisk.build(joinpath(@__DIR__, "kernel.jl"), builddir; exports = ["whisk_eval", "malloc", "free"],
                        trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook", "BookPage"], files)
     mkpath(site)
     Whisk.publish(wasm, site; part_size)
     Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)
     cp(joinpath(@__DIR__, "index.html"), joinpath(site, "index.html"); force = true)
-    cp(joinpath(pkgdir(Whisk), "js", "whisk.mjs"), joinpath(site, "whisk.mjs"); force = true)
+    cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)
     return site
 end

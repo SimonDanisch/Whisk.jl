@@ -43,6 +43,8 @@ function build(userfile::AbstractString, outdir::AbstractString;
                target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
     isempty(packages) || trim === :no ||
         throw(ArgumentError("package images need an image that is not trimmed: pass `trim = :no` with `packages`"))
+    # other processes work in this directory too, each with its own idea of a relative path
+    outdir = abspath(outdir)
     objdir = mkpath(joinpath(outdir, "obj"))
     objects = base_image(userfile, outdir, objdir, runtime, target;
                          warmup, trim, optlevel, jobs, project, native = !isempty(packages))

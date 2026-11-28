@@ -199,9 +199,13 @@ the cells and Makie run in the module, and the plot is drawn with WebGL. It is o
 at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (214 MB, Chromium 137 or newer).
 
 ```julia
+# julia --project=examples/bonitobook, after `Pkg.instantiate()`
 include("examples/bonitobook/build.jl")
 build_book_page("site")        # then serve the directory with any static file server
 ```
+
+The online page is built from this repository by the workflow
+[pages.yml](.github/workflows/pages.yml).
 
 | | |
 |---|---|

@@ -36,7 +36,8 @@ the source file alone.
 function observe_dispatch(userfile::AbstractString, outdir::AbstractString, warmup::AbstractString;
                           trim::Symbol = :unsafe,
                           project::Union{Nothing,AbstractString} = Base.active_project())
-    mkpath(outdir)
+    # absolute: the process that runs the warm-up reads these files from another place
+    outdir = mkpath(abspath(outdir))
     warmupfile = joinpath(outdir, "warmup.jl")
     trace = joinpath(outdir, "dispatch-trace.txt")
     roots = joinpath(outdir, "dispatch-roots.jl")
@@ -73,7 +74,8 @@ run happens in a Julia process of its own (`buildscript/compiled.jl`).
 """
 function observe_compilation(userfile::AbstractString, outdir::AbstractString, warmup::AbstractString;
                              project::Union{Nothing,AbstractString} = Base.active_project())
-    mkpath(outdir)
+    # absolute: the process that runs the warm-up reads these files from another place
+    outdir = mkpath(abspath(outdir))
     warmupfile = joinpath(outdir, "warmup.jl")
     roots = joinpath(outdir, "compiled-roots.jl")
     write(warmupfile, warmup)
@@ -125,7 +127,7 @@ function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::R
                     trim::Symbol = :unsafe, roots::AbstractString = "", native::Bool = false,
                     project::Union{Nothing,AbstractString} = Base.active_project())
     trim in (:safe, :unsafe, :no) || throw(ArgumentError("trim must be :safe, :unsafe or :no, got $(repr(trim))"))
-    mkpath(outdir)
+    outdir = mkpath(abspath(outdir))
     archive = joinpath(outdir, "image.bc.a")
     rm(archive; force = true)
     julia = joinpath(Sys.BINDIR, Base.julia_exename())
