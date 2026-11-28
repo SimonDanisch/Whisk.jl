@@ -150,7 +150,8 @@ compiled.
 
 ## Things to try
 
-Add a cell with `+` and paste one of these:
+Run the first cell before these: it holds the `using WGLMakie` they need. Then add a
+cell with `+` and paste one:
 
 ```julia
 grid = range(-3, 3; length = 60)
