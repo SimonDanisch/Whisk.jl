@@ -243,6 +243,19 @@ the library then raises an error that names the function.
 Bonito, WGLMakie and BonitoBook together are about 330 package images: 12 minutes to
 build the first time, 834 MB of module, and `using WGLMakie` takes 5 s in the module.
 
+What runs compiled in such a module is what the package images hold: the packages'
+own methods as their precompile workloads specialized them. Anything else is
+interpreted, so a program has to see to it that its own paths were compiled. A
+precompile workload does that where it can run. It cannot evaluate code into other
+modules (Julia forbids that while a package is precompiled), which rules out running a
+notebook. The notebook example therefore runs its notebooks in an ordinary process
+under `observe_compilation`, and its package compiles the recorded
+`precompile(Tuple{...})` statements into its own image. Julia stores a method instance
+compiled during a package's precompilation in that package's image, whichever package
+the method belongs to. A call that the native compiler makes part of a function
+defined in a notebook leaves no statement of its own; such calls are repeated at top
+level in the recorded notebook.
+
 ## Versions and hosts
 
 Tied to the Julia version: the runtime sources and patch, the image format read in

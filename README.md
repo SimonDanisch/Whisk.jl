@@ -189,8 +189,13 @@ build_book_page("site")        # then serve the directory with any static file s
 | the site: both compressed, in parts of 20 MB | 214 MB |
 | first build | 12 minutes (6 of them Julia's precompilation) |
 | Julia started | 3.6 s after the page (Chromium 140, files from localhost) |
-| notebook shown | 10 s |
-| the three cells of the example, with the plot | 0.3 s |
+| notebook shown | 11 s |
+| all cells of the notebook, four plots among them | 2.1 s |
+| a plot follows a slider | 50 ms |
+
+The page's Julia program is the package `BookPage`. Its notebooks are run natively
+when the page is built (`workload.jl`), and the 1500 methods Julia compiles for them
+are compiled into the package's image; without that, running all cells takes 17 s.
 
 ## Hosting
 
