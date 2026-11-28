@@ -135,6 +135,17 @@ try
             @test run_exports(wasm, ["gc_list:1000"]; lazy = true) == ["1000"]
         end
 
+        # as the README's first example: a program and a build directory named relative
+        # to the working directory, with a warm-up (which another process runs)
+        @testset "relative paths" begin
+            directory = mktempdir(scratch)
+            cp(joinpath(@__DIR__, "apps", "gc.jl"), joinpath(directory, "gc.jl"))
+            wasm = cd(() -> Whisk.build("gc.jl", "out"; exports = ["gc_list"], warmup = "gc_list(10)"), directory)
+            @test wasm == joinpath(realpath(directory), "out", "gc.wasm")
+            @test isfile(joinpath(directory, "out", "whisk.mjs"))
+            @test run_exports(wasm, ["gc_list:1000"]) == ["1000"]
+        end
+
         # Julia tasks each run on a wasm stack of their own, and the event loop waits in
         # the host: both need calls that can be suspended (`julia.async`).
         @testset "tasks and the event loop" begin
