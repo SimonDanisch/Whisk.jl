@@ -52,10 +52,16 @@ end
 
 Open the page at `url` in a new Electron window. WebGL is rendered in software, so
 that it also works without a GPU.
+
+The window is never shown: nothing appears on the desktop of whoever works at the
+machine, and nothing takes the keyboard focus from them.
 """
 function open_url(url::AbstractString; server = nothing, width::Integer = 1400, height::Integer = 1000)
     application = ElectronCall.Application(;
-        additional_electron_args = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
+        additional_electron_args = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
+                                    # in a Wayland session too: there, `capturePage` of an
+                                    # offscreen window answers once and then never again
+                                    "--ozone-platform=x11"])
     # the page's console, that of its workers, and the end of a process are kept in the
     # main process
     run(application, """
@@ -74,7 +80,11 @@ function open_url(url::AbstractString; server = nothing, width::Integer = 1400, 
     """)
     # The window opens empty and is then told to load the page, without waiting for
     # it: a page that hangs while it loads would otherwise hang this call.
-    window = ElectronCall.Window(application, ElectronCall.URI("about:blank"); width, height)
+    # A hidden window paints no frames (no layout after a resize, no
+    # requestAnimationFrame): rendered offscreen, the page runs as in a window that
+    # is looked at.
+    window = ElectronCall.Window(application, ElectronCall.URI("about:blank"); width, height, show = false,
+                                 webPreferences = Dict{String,Any}("offscreen" => true, "backgroundThrottling" => false))
     run(application, """
     (() => {
         const { BrowserWindow } = require('electron');
