@@ -1,5 +1,7 @@
 # Whisk
 
+[![CI](https://github.com/SimonDanisch/Whisk.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SimonDanisch/Whisk.jl/actions/workflows/ci.yml)
+
 Whisk compiles Julia programs to WebAssembly modules that run Julia's own runtime:
 the real garbage collector, type system, dispatch and exceptions, compiled from Julia's
 C sources. A module is one `.wasm` file that boots in a few tens of milliseconds in a
