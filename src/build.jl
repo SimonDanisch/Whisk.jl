@@ -3,7 +3,8 @@
           debuginfo = false, jobs = Threads.nthreads(), packages = String[], files = String[],
           project = Base.active_project(), target = WasmTarget(), runtime = Runtime()) -> wasm
 
-Compile the Julia program in `userfile` to `outdir/<name>.wasm`.
+Compile the Julia program in `userfile` to `outdir/<name>.wasm`. The JavaScript that
+loads the module is written next to it (`outdir/whisk.mjs`, see [`loader`](@ref)).
 
 `userfile` marks its entry points with `Base.@ccallable`; list in `exports` the ones
 the host should be able to call.
@@ -59,9 +60,20 @@ function build(userfile::AbstractString, outdir::AbstractString;
     wasm = joinpath(outdir, first(splitext(basename(userfile))) * ".wasm")
     trim === :no && bundle_files(first(splitext(wasm)) * ".tar"; project, images, files,
                                  build_depot = joinpath(outdir, "depot"))
+    # what loads the module, next to it
+    write(joinpath(outdir, "whisk.mjs"), read(loader()))
     # an untrimmed image keeps the source of its methods, so what is not compiled can be interpreted
     return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no, images)
 end
+
+"""
+    loader() -> path
+
+The JavaScript module that loads and hosts a Whisk module in a browser, a worker or
+node (`instantiate`, `JuliaWorker`, `FileSystem`, `parts`). It is one file without
+dependencies, and `build` puts a copy next to the module it writes.
+"""
+loader() = joinpath(pkgdir(Whisk), "js", "whisk.mjs")
 
 """
 Everything the image of `userfile` is made from, as one string: the program with the

@@ -24,6 +24,7 @@ module Whisk
 using LLVM
 using LLVM.Interop
 using LLD_jll
+using Artifacts, LazyArtifacts
 import Tar
 import TOML
 

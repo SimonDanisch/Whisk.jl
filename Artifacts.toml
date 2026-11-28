@@ -1,0 +1,7 @@
+["runtime-1.12.7"]
+git-tree-sha1 = "d26eae04fa61057f4ac6653417bf1704b681b576"
+lazy = true
+
+    [["runtime-1.12.7".download]]
+    sha256 = "75e9395c4dbe5313e6114995fb292e6be12641eecaecfb5bf0fbe0b91b351d9e"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.12.7-1/whisk-runtime-1.12.7.tar.gz"

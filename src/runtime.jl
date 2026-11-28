@@ -25,7 +25,9 @@ of the symbols they define.
 
 A system image is a memory dump of runtime data structures, so the runtime must come
 from exactly the Julia version that built the image. The directory is produced by
-`substrate/build64.sh` and holds nothing host-specific.
+`substrate/build64.sh`, and Whisk downloads it prebuilt ([`runtime_directory`](@ref)).
+It holds nothing of the machine that built it, but it speaks the numbers of that
+machine's operating system: Base has the host's `open` flags and error codes baked in.
 """
 struct Runtime
     version::VersionNumber
@@ -38,14 +40,12 @@ end
 
 function Runtime(version::VersionNumber = VERSION)
     release = VersionNumber(version.major, version.minor, version.patch)
-    dir = joinpath(pkgdir(Whisk), "substrate", "dist", string(release))
-    isdir(dir) || error("""
-        Whisk has no wasm runtime for Julia $release (looked in $dir).
-        A runtime is built per Julia release with `substrate/build64.sh`.""")
-    index = symbol_index(dir)
-    isfile(index) && mtime(index) >= maximum(mtime, archives(dir)) || index_runtime(dir)
+    return Runtime(release, runtime_directory(release))
+end
+
+function Runtime(release::VersionNumber, dir::AbstractString)
     symbols = Dict{String,Union{Nothing,WasmSignature}}()
-    for line in eachline(index)
+    for line in eachline(symbol_index(dir))
         name, signature = split(line, ' ')
         symbols[name] = signature == "data" ? nothing : parse(WasmSignature, signature)
     end
@@ -58,6 +58,53 @@ function Runtime(version::VersionNumber = VERSION)
         end
     end
     return Runtime(release, dir, symbols, variadic)
+end
+
+"The name of the runtime for the Julia release `release` in `Artifacts.toml`."
+artifact_name(release::VersionNumber) = "runtime-$release"
+
+"""
+    runtime_directory(release) -> directory
+
+Where the wasm runtime for the Julia release `release` is: the one built in this
+checkout if there is one (`substrate/build64.sh` writes `substrate/dist/<release>`),
+else the prebuilt one that `Artifacts.toml` names, which is downloaded the first time
+it is needed.
+"""
+function runtime_directory(release::VersionNumber)
+    built = joinpath(pkgdir(Whisk), "substrate", "dist", string(release))
+    if isdir(built)
+        # a runtime under construction: its index follows its archives
+        index = symbol_index(built)
+        isfile(index) && mtime(index) >= maximum(mtime, archives(built)) || index_runtime(built)
+        return built
+    end
+    return prebuilt_runtime(release)
+end
+
+"""
+    prebuilt_runtime(release) -> directory
+
+The prebuilt runtime for the Julia release `release`, which `Artifacts.toml` names:
+downloaded the first time, and kept with Julia's other artifacts.
+"""
+function prebuilt_runtime(release::VersionNumber)
+    Sys.islinux() && Sys.ARCH === :x86_64 || error("""
+        Whisk builds modules on Linux x86-64 only so far, and this is $(Sys.MACHINE).
+        An image carries numbers of the system it was compiled on (the flags of `open`,
+        error codes), and the prebuilt runtime speaks those of Linux x86-64. On Windows
+        that is WSL.""")
+    name = artifact_name(release)
+    prebuilt = keys(TOML.parsefile(joinpath(pkgdir(Whisk), "Artifacts.toml")))
+    if !(name in prebuilt)
+        releases = join(sort!([chopprefix(entry, "runtime-") for entry in prebuilt]), ", ")
+        error("""
+            Whisk has no wasm runtime for Julia $release. It has one for Julia $releases.
+            A system image only runs on the runtime of the Julia release that wrote it:
+            use one of those releases (`juliaup add <release>`), or build the runtime
+            for this one, see substrate/ in the Whisk repository.""")
+    end
+    return @artifact_str(name)
 end
 
 symbol_index(dir::AbstractString) = joinpath(dir, "symbols.txt")

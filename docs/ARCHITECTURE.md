@@ -262,6 +262,12 @@ Tied to the Julia version: the runtime sources and patch, the image format read 
 `whisk_processor.c` and `whisk_image_roots.c`, the dispatch-cache layout in
 `observe.jl`, juliac's build script and trim patches, and LLVM 18's setjmp ABI.
 
+So there is one runtime per Julia release, and `Runtime()` looks for the one of the
+running Julia (`src/runtime.jl`): a build in the checkout (`substrate/dist/<release>`),
+else the artifact `runtime-<release>` of `Artifacts.toml`, a lazy artifact that Julia
+downloads once. `substrate/package.jl` packs a build as that archive. A release without
+a runtime is an error that names the releases which have one.
+
 Open points:
 
 - Julia 1.13 moves juliac's scripts to JuliaC.jl and uses LLVM 20 (a different setjmp

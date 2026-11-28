@@ -16,9 +16,28 @@ Base.@ccallable add(a::Int64, b::Int64)::Int64 = a + b
 ```
 
 ```js
-import { instantiate } from './js/whisk.mjs';
+import { instantiate } from './whisk.mjs';           // out/whisk.mjs, written by the build
 const julia = await instantiate(await (await fetch('app.wasm')).arrayBuffer());
 julia.exports.add(3n, 4n);                           // 7n
+```
+
+## Installation
+
+```julia
+using Pkg
+Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl")
+```
+
+Whisk needs Julia 1.12.7 on Linux x86-64 and nothing else: no C compiler, no
+Emscripten, no node. The wasm build of Julia's runtime is downloaded the first time a
+module is built (5 MB), and the linker is the `lld` that comes with Julia. A module runs
+in browsers built on Chromium 137 or newer and in node 26.
+
+The packages for the Julia side of a page are in the same repository:
+
+```julia
+Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl", subdir = "lib/WhiskHost")
+Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl", subdir = "lib/WhiskBonito")
 ```
 
 ## How it works
@@ -131,7 +150,7 @@ evaluates source text and returns what a REPL would print.
   (`Mmap.mmap`) and watched (`FileWatching`).
 
 ```js
-import { instantiate, FileSystem } from './js/whisk.mjs';
+import { instantiate, FileSystem } from './whisk.mjs';
 const files = new FileSystem();
 files.unpack(new Uint8Array(await (await fetch('cell.tar')).arrayBuffer()));
 const julia = await instantiate(wasmBytes, { files });
@@ -222,7 +241,7 @@ while they arrive.
 ## Running in a worker
 
 ```js
-import { JuliaWorker } from './js/whisk.mjs';
+import { JuliaWorker } from './whisk.mjs';
 const julia = new JuliaWorker(wasmBytes);
 const x = await julia.call('solve', [10n, 4n], { array: Float64Array, length: 100 });
 ```
@@ -245,8 +264,15 @@ slider): while a call is running it keeps only the newest request.
 
 ## Status
 
-Works with Julia 1.12.7 on Linux x86-64. Other hosts and Julia 1.13+ are planned; the
-design has no host-specific parts, but nothing else has been run yet.
+Whisk builds modules with Julia 1.12.7 on Linux x86-64, and the tests run there.
+
+- **Julia releases.** A system image only runs on the runtime of the Julia release that
+  wrote it, so there is one prebuilt runtime per release. Only 1.12.7 has one so far.
+- **Other hosts.** An image carries numbers of the operating system it was compiled on
+  (the flags of `open`, error codes), and the runtime is built to speak them. The
+  prebuilt runtime speaks Linux's. macOS needs a runtime of its own and has not been
+  run; on Windows, Base itself is too different (paths, wide strings), so there the
+  way is WSL.
 
 Not available in a module yet:
 
@@ -264,7 +290,7 @@ The tests run on node 26.
 ## Tests
 
 ```julia
-include("test/runtests.jl")        # needs node on the PATH
+Pkg.test("Whisk")                  # needs node 26 on the PATH
 ```
 
 Each test compiles a program, runs it under node and compares the results with the
@@ -273,9 +299,10 @@ same code run natively.
 ## The runtime
 
 `substrate/` holds what is needed to build the wasm runtime for a Julia release: the
-scripts, a small patch to Julia's sources and the platform layer. The runtime is not
-distributed yet, so for now it has to be built once, on Linux, with the toolchain that
-comes as Julia packages (`Clang_jll`, `LLVM_jll`):
+scripts, a small patch to Julia's sources and the platform layer. Using Whisk does not
+need any of it: the runtime is downloaded prebuilt (`Artifacts.toml`), and
+[substrate/THIRD_PARTY.md](substrate/THIRD_PARTY.md) lists what it contains. Building
+it takes Linux and the toolchain that comes as Julia packages (`Clang_jll`, `LLVM_jll`):
 
 ```sh
 cd substrate
@@ -289,5 +316,12 @@ julia --project=.. unify-lapack.jl   # LAPACK: consistent call types, then libla
 ./build64.sh                # the runtime, into dist/<version>/
 ```
 
-The result holds nothing specific to the machine that built it. It is meant to ship as
-a prebuilt artifact per Julia release, so that using Whisk needs no C toolchain.
+A runtime built this way in a checkout (`substrate/dist/<release>`) is used in place
+of the prebuilt one. `substrate/package.jl` packs it as the archive that
+`Artifacts.toml` names.
+
+## License
+
+Whisk is under the [MIT license](LICENSE). The runtime that is linked into a module
+contains other projects under their own licenses, GMP and MPFR (LGPL) among them: see
+[substrate/THIRD_PARTY.md](substrate/THIRD_PARTY.md).
