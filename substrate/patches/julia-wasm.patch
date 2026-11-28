@@ -16,6 +16,29 @@ diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
  JL_DLLEXPORT void jl_get_llvm_mis_fallback(void *native_code, size_t *num_elements, jl_method_instance_t **data) UNAVAILABLE
  JL_DLLEXPORT void jl_get_llvm_cis_fallback(void *native_code, size_t *num_elements, jl_code_instance_t **data) UNAVAILABLE
  JL_DLLEXPORT jl_value_t *jl_dump_method_asm_fallback(jl_method_instance_t *linfo, size_t world,
+diff -ruN julia-src.orig/src/gc-stock.c julia-src/src/gc-stock.c
+--- a/src/gc-stock.c
++++ b/src/gc-stock.c
+@@ -2910,9 +2910,19 @@
+         }
+         else {
+             isfreed = !gc_marked(jl_astaggedvalue(v)->bits.gc);
++#if defined(__wasm__)
++            // wasm: the finalizer of an entry tagged 1 is a C function, which needs
++            // no marking. Reading a header in front of it is harmless where a
++            // function pointer is the address of code; here it is an index into
++            // the function table, and the read is out of bounds for the first ones.
++            isold = (list != &finalizer_list_marked &&
++                     jl_astaggedvalue(v)->bits.gc == GC_OLD_MARKED &&
++                     (gc_ptr_tag(v0, 1) || jl_astaggedvalue(fin)->bits.gc == GC_OLD_MARKED));
++#else
+             isold = (list != &finalizer_list_marked &&
+                      jl_astaggedvalue(v)->bits.gc == GC_OLD_MARKED &&
+                      jl_astaggedvalue(fin)->bits.gc == GC_OLD_MARKED);
++#endif
+         }
+         if (isfreed || isold) {
+             // remove from this list
 diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
 --- a/src/interpreter.c
 +++ b/src/interpreter.c

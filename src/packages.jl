@@ -99,9 +99,9 @@ function precompile_packages(packages::AbstractVector{<:AbstractString}, sysimag
     cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage`
     project === nothing || (cmd = `$cmd --project=$project`)
     cmd = `$cmd $(joinpath(@__DIR__, "buildscript", "precompile.jl")) $listing $packages`
-    # each package is precompiled by a process of its own, of a few GB for the largest:
-    # as many side by side as the machine has memory for
-    processes = clamp(available_memory() ÷ (3 * 2^30), 1, jobs)
+    # each package is precompiled by a process of its own, of up to 4 GB for the largest
+    # (Makie): as many side by side as the machine has memory for
+    processes = clamp(available_memory() ÷ (5 * 2^30), 1, jobs)
     cmd = addenv(cmd, "JULIA_DEPOT_PATH" => join(build_depots(depot), Sys.iswindows() ? ';' : ':'),
                  "WHISK_BITCODE_DIR" => bitcode, "JULIA_NUM_PRECOMPILE_TASKS" => string(processes))
     success(run(ignorestatus(cmd))) && isfile(listing) ||

@@ -90,7 +90,7 @@ module. Function names are kept for stack traces; DWARF only with `debuginfo = t
 
 Julia's C sources of the exact release, compiled for wasm64:
 
-- **Stock sources** with `patches/julia-wasm.patch` (16 hunks in 9 files, all behind
+- **Stock sources** with `patches/julia-wasm.patch` (17 hunks in 10 files, all behind
   `__wasm__` or fixing declarations). Julia's own switches do most of the work:
   `JL_DISABLE_LIBUNWIND`, `JL_HAVE_UCONTEXT`, and the fallbacks of `codegen-stubs.c`.
 - **Stand-in headers** (`jlgen/`) for libraries that are not linked: libuv, signals,
