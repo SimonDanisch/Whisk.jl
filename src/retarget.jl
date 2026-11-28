@@ -46,6 +46,13 @@ const INTRINSIC_LOWERING = VERSION < v"1.13-" ?
      "RemoveJuliaAddrspaces,function(dse,gvn,sccp,dce,instcombine<no-verify-fixpoint>,simplifycfg)")
 
 """
+Whether `Float16` computations are rewritten before the backend sees them (float16.jl):
+from LLVM 19 on, whose backend freezes values on its own. For LLVM 18 the freezes that
+are written in the IR are all there is to take care of (`freeze_float16!`).
+"""
+const SOFTEN_FLOAT16 = Base.libllvm_version >= v"19"
+
+"""
     retarget(bitcode, bindings, runtime, target = WasmTarget(); optlevel = 3, image = ImageSymbols()) -> Vector{UInt8}
 
 Compile one module of a Julia image (as emitted by `emit_image`, or by precompiling a
@@ -92,11 +99,13 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
     lower_ptls!(mod)
     run_passes!(mod, tm, after_ptls)
 
+    # Float16: before the vectorizer, which then finds no arithmetic on them to put
+    # into vectors, and again for what the passes after it have made of the rest
+    SOFTEN_FLOAT16 && soften_float16!(mod)
     # all pointers are plain now: vectorize for wasm SIMD, then Julia's cleanup stage
     run_passes!(mod, tm, "function(loop-vectorize,slp-vectorizer,instcombine<no-verify-fixpoint>," *
         "div-rem-pairs,DemoteFloat16,gvn,simplifycfg,adce)")
-
-    freeze_float16!(mod)
+    SOFTEN_FLOAT16 ? soften_float16!(mod) : freeze_float16!(mod)
     lower_setjmp!(mod)
     widen_invoke_wrappers!(mod)
     privatize_image_symbols!(mod, image)

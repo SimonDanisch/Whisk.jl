@@ -51,7 +51,7 @@ diff -ruN julia-src.orig/src/gc-stock.c julia-src/src/gc-stock.c
 diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
 --- a/src/interpreter.c
 +++ b/src/interpreter.c
-@@ -354,10 +354,35 @@
+@@ -354,10 +354,48 @@
          return eval_methoddef(ex, s);
      }
      else if (head == jl_foreigncall_sym) {
@@ -59,10 +59,23 @@ diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
 +        // wasm: the module has no compiler to make the call. The operands are
 +        // evaluated here and the platform layer calls the function (the fourth
 +        // and fifth operand, the number of required arguments and the calling
-+        // convention, are literals).
++        // convention, are literals). A function that is named together with its
++        // library is an expression of its own kind, a tuple of one or two parts
++        // (method.c): the parts are evaluated, in the two slots after the operands.
 +        jl_value_t **operands;
-+        JL_GC_PUSHARGS(operands, nargs);
-+        for (size_t i = 0; i < nargs; i++)
++        JL_GC_PUSHARGS(operands, nargs + 2);
++        jl_value_t *function = args[0];
++        if (jl_is_expr(function) && ((jl_expr_t*)function)->head == jl_symbol("tuple")) {
++            size_t nparts = jl_expr_nargs(function);
++            assert(nparts >= 1 && nparts <= 2);
++            for (size_t i = 0; i < nparts; i++)
++                operands[nargs + i] = eval_value(jl_exprarg(function, i), s);
++            operands[0] = jl_f_tuple(NULL, &operands[nargs], nparts);
++        }
++        else {
++            operands[0] = eval_value(function, s);
++        }
++        for (size_t i = 1; i < nargs; i++)
 +            operands[i] = (i == 3 || i == 4) ? args[i] : eval_value(args[i], s);
 +        jl_value_t *result = jl_wasm_foreigncall(operands, nargs, s->mi, s->sparam_vals);
 +        JL_GC_POP();

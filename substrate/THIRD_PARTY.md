@@ -7,19 +7,34 @@ contains all of them. Each project's license file is in its source distribution.
 
 | archive | source | license |
 |---|---|---|
-| `libwhiskrt.a` | Julia's C runtime (`src/`, `src/support`, `src/flisp`) of the Julia release the runtime is named after, with `patches/julia-wasm.patch`, and Whisk's platform layer (`substrate/src`) | MIT; `flisp` and parts of `support` are BSD-3-Clause (see Julia's `LICENSE.md` and `THIRDPARTY.md`) |
-| `libc.a`, `libwasi-emulated-*.a`, `libsetjmp.a`, `crt1-reactor.o` | [wasi-libc](https://github.com/trcrsired/wasi-libc), the wasm64 port, revision `33983baf` | Apache-2.0 WITH LLVM-exception, MIT (musl), BSD-2-Clause (cloudlibc) |
-| `libclang_rt.builtins.a` | LLVM compiler-rt 18.1.7, with `patches/compiler-rt-wasm64.patch` | Apache-2.0 WITH LLVM-exception |
-| `libwhiskcxx.a` and inlined library code in `libearcut.a` | LLVM libc++ 18.1.7 (headers) | Apache-2.0 WITH LLVM-exception |
-| `libpcre2-8.a` | PCRE2 10.44 | BSD-3-Clause WITH PCRE2-exception |
-| `libutf8proc.a` | utf8proc 2.10.0 | MIT, and the Unicode data license |
-| `libsuitesparse.a` | SuiteSparse 7.8.3: AMD, CAMD, COLAMD, CCOLAMD, SuiteSparse_config | BSD-3-Clause |
-| `libblis.a` | BLIS 2.1 | BSD-3-Clause |
-| `liblapack.a` | LAPACK as translated to C in OpenBLAS 0.3.29 (`lapack-netlib`) | BSD-3-Clause (modified, LAPACK) |
-| `libfreetype.a` | FreeType 2.15.0, with its bundled zlib | FreeType License (FTL); zlib |
-| `libgmp.a` | GMP 6.3.0 | LGPL-3.0-or-later OR GPL-2.0-or-later |
-| `libmpfr.a` | MPFR 4.2.2 | LGPL-3.0-or-later |
-| `libearcut.a` | earcut.hpp 2.2.4 with the C wrapper of Yggdrasil's EarCut recipe | ISC; MIT |
+| `libwhiskrt.a` | Julia's C runtime (`src/`, `src/support`, `src/flisp`) of the Julia release the runtime is named after, with `patches/julia-<minor>.patch`, and Whisk's platform layer (`substrate/src`) | MIT; `flisp` and parts of `support` are BSD-3-Clause (see Julia's `LICENSE.md` and `THIRDPARTY.md`) |
+| `libc.a`, `libwasi-emulated-*.a`, `crt1-reactor.o`, and `libsetjmp.a` in the runtime for Julia 1.12 | [wasi-libc](https://github.com/trcrsired/wasi-libc), the wasm64 port, revision `33983baf` | Apache-2.0 WITH LLVM-exception, MIT (musl), BSD-2-Clause (cloudlibc) |
+| `libclang_rt.builtins.a` | LLVM compiler-rt, with `patches/compiler-rt-wasm64.patch` | Apache-2.0 WITH LLVM-exception |
+| `libwhiskcxx.a` and inlined library code in `libearcut.a` | LLVM libc++ (headers) | Apache-2.0 WITH LLVM-exception |
+| `libpcre2-8.a` | PCRE2 | BSD-3-Clause WITH PCRE2-exception |
+| `libutf8proc.a` | utf8proc | MIT, and the Unicode data license |
+| `libsuitesparse.a` | SuiteSparse: AMD, CAMD, COLAMD, CCOLAMD, SuiteSparse_config | BSD-3-Clause |
+| `libblis.a` | BLIS | BSD-3-Clause |
+| `liblapack.a` | LAPACK as translated to C in OpenBLAS (`lapack-netlib`) | BSD-3-Clause (modified, LAPACK) |
+| `libfreetype.a` | FreeType, with its bundled zlib | FreeType License (FTL); zlib |
+| `libgmp.a` | GMP | LGPL-3.0-or-later OR GPL-2.0-or-later |
+| `libmpfr.a` | MPFR | LGPL-3.0-or-later |
+| `libearcut.a` | earcut.hpp with the C wrapper of Yggdrasil's EarCut recipe | ISC; MIT |
+| `libzstd.a` (from Julia 1.13 on) | Zstandard, its decoder | BSD-3-Clause OR GPL-2.0-only |
+
+The versions are the ones the Julia release itself is built with, and they are listed
+in `releases/<minor>.env`:
+
+| | Julia 1.12 | Julia 1.13 |
+|---|---|---|
+| LLVM (compiler-rt, libc++) | 18.1.7 | 20.1.8 |
+| PCRE2 | 10.44 | 10.47 |
+| utf8proc | 2.10.0 | 2.11.3 |
+| SuiteSparse | 7.8.3 | 7.10.1 |
+| OpenBLAS (for LAPACK) | 0.3.29 | 0.3.30 |
+| GMP, MPFR | 6.3.0, 4.2.2 | 6.3.0, 4.2.2 |
+| Zstandard | | 1.5.7 |
+| BLIS, FreeType, earcut.hpp | 2.1, 2.15.0, 2.2.4 | 2.1, 2.15.0, 2.2.4 |
 
 Portions of this software are copyright © The FreeType Project (www.freetype.org). All
 rights reserved.

@@ -31,12 +31,14 @@ end
 function patch!()
     # the world in which `create_expr_cache` still is Base's own method
     original_world = Base.get_world_counter()
+    # (with the keyword arguments it has from Julia 1.13 on, which its caller passes)
     @eval Base function create_expr_cache(pkg::PkgId, input::String, output::String, output_o::Union{Nothing,String},
                                           concrete_deps::Vector{Pair{PkgId,UInt128}}, flags::Cmd, cacheflags::CacheFlags,
-                                          internal_stderr::IO, internal_stdout::IO, loadable_exts::Union{Vector{PkgId},Nothing})
+                                          internal_stderr::IO, internal_stdout::IO, loadable_exts::Union{Vector{PkgId},Nothing};
+                                          keywords...)
         return invoke_in_world($original_world, create_expr_cache, pkg, input, output, output_o, concrete_deps,
                                $with_bitcode(flags, pkg, output_o), cacheflags, internal_stderr, internal_stdout,
-                               loadable_exts)
+                               loadable_exts; keywords...)
     end
     return nothing
 end

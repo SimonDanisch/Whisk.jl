@@ -623,11 +623,9 @@ function hostImports(host) {
     if (!table)
       throw new Error('this module was not built to make foreign calls from interpreted code (its function table is not exported)');
     const letters = decoder.decode(new Uint8Array(memory.buffer, Number(signature), Number(length)));
-    const module = new WebAssembly.Module(trampolineModule(letters));
+    const module = new WebAssembly.Module(trampolineModule(letters, wideTable(table)));
     const instance = new WebAssembly.Instance(module, { env: { memory, table } });
-    const index = table.grow(1);
-    table.set(index, instance.exports.call);
-    return BigInt(index);
+    return appendToTable(table, instance.exports.call);
   }
 
   // The interpreter makes a C function out of a Julia function (`@cfunction`): of the
@@ -639,11 +637,9 @@ function hostImports(host) {
       throw new Error('this module was not built to make C functions from interpreted code (its function table is not exported)');
     const letters = decoder.decode(new Uint8Array(memory.buffer, Number(signature), Number(length)));
     const module = new WebAssembly.Module(
-      callbackModule(letters, record, Number(invoke), Number(getStackPointer), Number(setStackPointer)));
+      callbackModule(letters, record, Number(invoke), Number(getStackPointer), Number(setStackPointer), wideTable(table)));
     const instance = new WebAssembly.Instance(module, { env: { memory, table } });
-    const index = table.grow(1);
-    table.set(index, instance.exports.call);
-    return BigInt(index);
+    return appendToTable(table, instance.exports.call);
   }
 
   // Julia posts a message to the host (WhiskHost.post): the bytes are copied out of the
@@ -694,6 +690,21 @@ function hostImports(host) {
 // module; it is called through the table like any C function.
 
 const VALUE_TYPE = { i: 0x7f, j: 0x7e, f: 0x7d, d: 0x7c };
+
+// The function table of a 64-bit module has 32-bit indices when LLVM 18 linked it
+// (Julia 1.12) and 64-bit ones from LLVM 19 on (Julia 1.13). A function pointer is
+// 64 bits wide either way; what differs is the index a `call_indirect` takes, and the
+// numbers JavaScript uses for such a table.
+const wideTable = (table) => typeof table.length === 'bigint';
+
+// Put `func` at the end of `table`; returns its index, which is its address as C sees it.
+function appendToTable(table, func) {
+  const index = table.grow(wideTable(table) ? 1n : 1);
+  table.set(index, func);
+  return BigInt(index);
+}
+// how a module imports the table: a table of functions of any size
+const tableImport = (wide) => [0x01, 0x70, wide ? 0x04 : 0x00, 0x00];
 // opcode and alignment (log2 of the size) of the load and the store of each value type
 const LOAD = { i: [0x28, 2], j: [0x29, 3], f: [0x2a, 2], d: [0x2b, 3] };
 const STORE = { i: [0x36, 2], j: [0x37, 3], f: [0x38, 2], d: [0x39, 3] };
@@ -728,7 +739,7 @@ const text = (string) => [...leb(string.length), ...Array.from(string, (c) => c.
  * The binary of the trampoline for `signature`: the result's type letter (`v` for
  * none) followed by the parameters', with `i`, `j`, `f`, `d` for i32, i64, f32, f64.
  */
-function trampolineModule(signature) {
+function trampolineModule(signature, wide) {
   const [result, ...params] = signature;
   const results = result === 'v' ? [] : [[VALUE_TYPE[result]]];
   const targetType = [0x60, ...vector(params.map((p) => [VALUE_TYPE[p]])), ...vector(results)];
@@ -736,7 +747,9 @@ function trampolineModule(signature) {
   const body = [0x00];                                    // no locals
   if (result !== 'v') body.push(0x20, 2);                 // local.get 2: where the result goes
   params.forEach((p, k) => body.push(0x20, 1, ...LOAD[p], ...leb(8 * k)));
-  body.push(0x20, 0, 0xa7, 0x11, 0x00, 0x00);             // target as i32; call_indirect (type 0)
+  body.push(0x20, 0);                                     // the target
+  if (!wide) body.push(0xa7);                             // as a 32-bit index
+  body.push(0x11, 0x00, 0x00);                            // call_indirect (type 0)
   if (result !== 'v') body.push(...STORE[result], 0x00);
   body.push(0x0b);
   return new Uint8Array([
@@ -744,7 +757,7 @@ function trampolineModule(signature) {
     ...section(1, vector([targetType, trampolineType])),
     ...section(2, vector([
       [...text('env'), ...text('memory'), 0x02, 0x04, 0x00],        // a 64-bit memory of any size
-      [...text('env'), ...text('table'), 0x01, 0x70, 0x00, 0x00],   // a function table of any size
+      [...text('env'), ...text('table'), ...tableImport(wide)],
     ])),
     ...section(3, vector([[0x01]])),
     ...section(7, vector([[...text('call'), 0x00, 0x00]])),
@@ -758,7 +771,7 @@ function trampolineModule(signature) {
 // the callback) into the slot before them, and calls the runtime's `invoke` with the
 // address of the first argument; that slot then holds the result. `invoke` and the two
 // functions that read and write the C stack pointer are given as table indices.
-function callbackModule(signature, record, invoke, getStackPointer, setStackPointer) {
+function callbackModule(signature, record, invoke, getStackPointer, setStackPointer, wide) {
   const [result, ...params] = signature;
   const results = result === 'v' ? [] : [[VALUE_TYPE[result]]];
   const i64 = [0x7e];
@@ -768,7 +781,8 @@ function callbackModule(signature, record, invoke, getStackPointer, setStackPoin
     [0x60, ...vector([]), ...vector([i64])],                                      // 2: read the stack pointer
     [0x60, ...vector([i64]), ...vector([])],                                      // 3: write it
   ];
-  const callIndirect = (index, type) => [0x41, ...sleb(index), 0x11, type, 0x00];
+  // the index as a constant of the table's index type (i64.const, i32.const)
+  const callIndirect = (index, type) => [wide ? 0x42 : 0x41, ...sleb(index), 0x11, type, 0x00];
   const callerStack = params.length, frame = params.length + 1;                   // locals
   // the record, then one slot per argument, at least one for the result; 16-byte aligned
   const size = 16 * Math.ceil((1 + Math.max(params.length, 1)) / 2);
@@ -788,7 +802,7 @@ function callbackModule(signature, record, invoke, getStackPointer, setStackPoin
     ...section(1, vector(types)),
     ...section(2, vector([
       [...text('env'), ...text('memory'), 0x02, 0x04, 0x00],
-      [...text('env'), ...text('table'), 0x01, 0x70, 0x00, 0x00],
+      [...text('env'), ...text('table'), ...tableImport(wide)],
     ])),
     ...section(3, vector([[0x00]])),
     ...section(7, vector([[...text('call'), 0x00, 0x00]])),

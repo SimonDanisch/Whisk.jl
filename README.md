@@ -312,15 +312,20 @@ it takes Linux and the toolchain that comes as Julia packages (`Clang_jll`, `LLV
 
 ```sh
 cd substrate
+export JULIA_RELEASE=1.13.4 # the release to build for; without it, the one in JULIA_VERSION
 julia --project=<env with Clang_jll and LLVM_jll> toolchain.jl   # locate the toolchain
 ./build-wasi-libc64.sh      # libc
 ./build-compiler-rt.sh      # compiler support routines
-./fetch-julia-src.sh        # Julia's C sources of the version in JULIA_VERSION
-jlgen/gen.sh                # generated headers
+./fetch-julia-src.sh        # Julia's C sources of that release
 ./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS, FreeType, GMP, MPFR, EarCut, LAPACK bitcode
 julia --project=.. unify-lapack.jl   # LAPACK: consistent call types, then liblapack.a
-./build64.sh                # the runtime, into dist/<version>/
+./build64.sh                # the runtime, into dist/<release>/
 ```
+
+`toolchain.jl` and `unify-lapack.jl` run with the Julia of that release, whose LLVM
+compiles the runtime: Clang_jll and LLVM_jll have to be of that LLVM version. What is
+built for a release is in `substrate/work/<release>`; `releases/<minor>.env` names the
+library versions, and `patches/julia-<minor>.patch` is the patch to Julia's sources.
 
 A runtime built this way in a checkout (`substrate/dist/<release>`) is used in place
 of the prebuilt one. `substrate/package.jl` packs it as the archive that
