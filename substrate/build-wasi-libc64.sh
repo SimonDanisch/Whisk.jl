@@ -10,9 +10,8 @@
 # two cannot be linked into one module.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HERE/toolchain.env"
-export LD_LIBRARY_PATH="$WHISK_TOOL_LIBPATH:$WHISK_LLVM_TOOLS/../lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-SRC="${SRC:-$HERE/wasi-libc-src}"
+source "$HERE/env.sh"
+SRC="${SRC:-$WORK/wasi-libc-src}"
 SYSROOT="${SYSROOT:-$WHISK_SYSROOT}"
 REV=33983baf671eaa50da2ec0f7c9e9eeceb1f089b1   # trcrsired/wasi-libc main == PR #444 head
 
@@ -24,7 +23,8 @@ git -C "$SRC" checkout -q "$REV"
 # `check-symbols` (part of the default target) compares against an expected-symbols
 # list that the fork does not keep current for wasm64; the libraries are complete
 # before it runs, so build the `finish` target's prerequisites and skip the check.
-make -C "$SRC" -j"$(nproc)" WASM64=yes \
+# (the tools' libraries are Julia's: only for the build, git must not load them)
+LD_LIBRARY_PATH="$TOOL_LIBPATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" make -C "$SRC" -j"$(nproc)" WASM64=yes \
   CC="$WHISK_CLANG" AR="$WHISK_LLVM_TOOLS/llvm-ar" NM="$WHISK_LLVM_TOOLS/llvm-nm" \
   SYSROOT="$SYSROOT" finish
 

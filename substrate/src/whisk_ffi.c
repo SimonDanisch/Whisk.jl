@@ -169,7 +169,7 @@ static void *resolve_target(jl_value_t *target, const whisk_symbol_t **symbol)
     if (*symbol != NULL)
         address = (*symbol)->address;
     else
-        jl_dlsym(jl_dlopen(NULL, 0), text, &address, 1);    // reports the missing function
+        address = whisk_require_symbol(text);    // reports the missing function
     JL_GC_POP();
     return address;
 }

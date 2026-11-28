@@ -27,6 +27,12 @@
 #include "julia_gcext.h"
 #include "processor.h"
 
+#if JULIA_VERSION_MINOR >= 13
+// the data of the system image, which is linked into the module (up to Julia 1.12,
+// processor.h declares it)
+extern char jl_system_image_data;
+#endif
+
 static uintptr_t read_word(const char *at)
 {
     uintptr_t word;

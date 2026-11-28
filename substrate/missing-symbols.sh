@@ -4,8 +4,8 @@
 # Extra objects (e.g. an image kernel.o) can be passed as arguments.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HERE/toolchain.env"
-NM() { LD_LIBRARY_PATH="$WHISK_TOOL_LIBPATH:$WHISK_LLVM_TOOLS/../lib" "$WHISK_LLVM_TOOLS/llvm-nm" "$@" 2>/dev/null; }
+source "$HERE/env.sh"
+NM() { LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-nm" "$@" 2>/dev/null; }
 L="$WHISK_SYSROOT/lib/wasm64-wasip1"
 T="$(mktemp -d)"
 NM --defined-only "$WHISK_SUBOBJ"/*.o "$@" "$L"/libc.a "$L"/libsetjmp.a "$L"/libclang_rt.builtins.a \

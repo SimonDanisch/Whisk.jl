@@ -3,19 +3,22 @@
 # restore) to wasm64 objects: the runtime every Whisk module links against.
 #
 # Sources, in priority order:
-#   julia-src/src   stock Julia sources of the SAME version as the Julia that builds
-#                   the images, plus patches/julia-wasm.patch (fetch-julia-src.sh)
+#   work/<release>/julia-src/src
+#                   stock Julia sources of the SAME version as the Julia that builds
+#                   the images, plus patches/julia-<minor>.patch (fetch-julia-src.sh)
 #   src/            Whisk's wasm platform layer: what libuv, the OS, the JIT and the
 #                   dynamic linker provide natively
-#   jlgen/          generated headers + stand-ins for libraries that are not linked
+#   jlgen/          stand-ins for libraries that are not linked
+#   work/<release>/gen
+#                   headers generated from Julia's sources (jlgen/gen.sh)
 #
 # Environment: OPT (default -O2), ASSERTS=1 keeps Julia's runtime assertions (bring-up).
 # Every file is attempted; failing files are listed at the end (logs next to the objects).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HERE/toolchain.env"
-TOOL_LIBPATH="$WHISK_TOOL_LIBPATH:$WHISK_LLVM_TOOLS/../lib"
-JULIA_SRC="${JULIA_SRC:-$HERE/julia-src/src}"
+source "$HERE/env.sh"
+GEN="$WORK/gen"
+JULIA_SRC="${JULIA_SRC:-$WORK/julia-src/src}"
 SYSROOT="${SYSROOT:-$WHISK_SYSROOT}"
 OUT="${OUT:-$WHISK_SUBOBJ}"
 OPT="${OPT:--O2}"
@@ -45,7 +48,7 @@ cat > "$OUT/cflags.rsp" <<EOF
 -DJL_SYSTEM_IMAGE_PATH=\"/dev/null\"
 -DJL_STACK_SIZE=2097152
 -include stdint.h -include limits.h
--I$HERE/jlgen -I$HERE/jlgen/gen -I$JULIA_SRC -I$JULIA_SRC/support -I$JULIA_SRC/flisp
+-I$HERE/jlgen -I$GEN -I$JULIA_SRC -I$JULIA_SRC/support -I$JULIA_SRC/flisp
 $OPT -fno-strict-aliasing
 -Wno-macro-redefined -Wno-nullability-completeness -Wno-address-of-packed-member
 -ferror-limit=8
@@ -76,7 +79,7 @@ FLISP="flisp builtins string equalhash table iostream julia_extensions"
 for f in $FLISP; do
   echo "$JULIA_SRC/flisp/$f.c $OUT/flisp_$f.o" >> "$JOBS"
 done
-for src in "$HERE"/jlgen/gen/*.c "$HERE"/src/*.c "$HERE"/src/*.s; do
+for src in "$GEN"/*.c "$HERE"/src/*.c "$HERE"/src/*.s; do
   [ -f "$src" ] && echo "$src $OUT/$(basename "${src%.*}").o" >> "$JOBS"
 done
 
@@ -84,14 +87,14 @@ done
 # (no per-file dependency tracking; a full build takes seconds).
 STAMP="$OUT/build.stamp"
 if [ ! -f "$STAMP" ] || ! cmp -s "$OUT/cflags.rsp" "$OUT/cflags.rsp.prev" \
-   || [ -n "$(find "$HERE/jlgen" "$HERE/src" "$JULIA_SRC" \( -name '*.h' -o -name '*.inc' \) -newer "$STAMP" -print -quit)" ]; then
+   || [ -n "$(find "$HERE/jlgen" "$GEN" "$HERE/src" "$JULIA_SRC" \( -name '*.h' -o -name '*.inc' \) -newer "$STAMP" -print -quit)" ]; then
   rm -f "$OUT"/*.o; cp "$OUT/cflags.rsp" "$OUT/cflags.rsp.prev"; touch "$STAMP"
 fi
 
 compile_one() {
   local src="$1" obj="$2" extra=()
   # the fallbacks of codegen-stubs.c are compiled under the public names (see gen.sh)
-  [ "$(basename "$src")" = "codegen-stubs.c" ] && extra=(-include "$HERE/jlgen/gen/codegen_fallback_names.h")
+  [ "$(basename "$src")" = "codegen-stubs.c" ] && extra=(-include "$GEN/codegen_fallback_names.h")
   # skip up-to-date objects (flags or any header change → touch cflags.rsp / rm objs)
   if [ -f "$obj" ] && [ "$obj" -nt "$src" ] && [ "$obj" -nt "$STAMP" ]; then return 0; fi
   # assembly takes the target only; the C flags name headers to include
@@ -102,7 +105,7 @@ compile_one() {
   fi
   rm -f "$obj"; echo "FAILED $src  (log: $obj.log)"; return 1
 }
-export -f compile_one; export OUT TOOL_LIBPATH WHISK_CLANG STAMP HERE
+export -f compile_one; export OUT TOOL_LIBPATH WHISK_CLANG STAMP HERE GEN
 
 xargs -P "$(nproc)" -L1 bash -c 'compile_one "$0" "$1"' < "$JOBS" | sort > "$OUT/failed.txt"
 nfail=$(wc -l < "$OUT/failed.txt")
@@ -112,7 +115,6 @@ if [ "$nfail" -gt 0 ]; then cat "$OUT/failed.txt"; exit 1; fi
 # Assemble what linking a Whisk module needs into one directory: the runtime archive
 # and the libraries. This directory is the complete, host-independent product of the
 # runtime build. Whisk indexes its symbols on first use (`Whisk.index_runtime`).
-DIST="${DIST:-$HERE/dist/$(cat "$HERE/JULIA_VERSION")}"
 LIB="$SYSROOT/lib/wasm64-wasip1"
 mkdir -p "$DIST"
 rm -f "$DIST/libwhiskrt.a"
@@ -121,10 +123,10 @@ cp "$OUT/whisk_interpreter.o" "$DIST/interpreter.o"
 LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-ar" rcs "$DIST/libwhiskrt.a" \
   $(ls "$OUT"/*.o | grep -v '/whisk_interpreter\.o$')
 cp "$LIB"/crt1-reactor.o "$LIB"/libc.a "$LIB"/libsetjmp.a "$LIB"/libclang_rt.builtins.a \
-   "$LIB"/libwasi-emulated-signal.a "$LIB"/libwasi-emulated-process-clocks.a \
-   "$LIB"/libpcre2-8.a "$LIB"/libutf8proc.a "$LIB"/libsuitesparse.a "$LIB"/libblis.a \
-   "$LIB"/liblapack.a "$LIB"/libfreetype.a "$LIB"/libgmp.a "$LIB"/libmpfr.a \
-   "$LIB"/libwhiskcxx.a "$LIB"/libearcut.a "$DIST/"
+   "$LIB"/libwasi-emulated-signal.a "$LIB"/libwasi-emulated-process-clocks.a "$DIST/"
+for archive in $RUNTIME_ARCHIVES; do      # the release's libraries: releases/<minor>.env
+  cp "$LIB/$archive" "$DIST/"
+done
 rm -f "$DIST/libwasi-emulated-mman.a"       # mmap comes from src/whisk_posix.c
 # which functions of the libraries are variadic (build-deps.sh, library_variadic)
 cat "$LIB"/*.variadic 2>/dev/null | sort -u > "$DIST/variadic.txt"

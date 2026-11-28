@@ -7,11 +7,10 @@
 # sources of the same LLVM release as the compiler.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HERE/toolchain.env"
-TOOL_LIBPATH="$WHISK_TOOL_LIBPATH:$WHISK_LLVM_TOOLS/../lib"
-SRC="$HERE/compiler-rt-src"
-TAG=llvmorg-18.1.7
-OUT="$HERE/build-compiler-rt"
+source "$HERE/env.sh"
+SRC="$WORK/compiler-rt-src"
+TAG="llvmorg-$LLVM_VERSION"
+OUT="$WORK/compiler-rt-obj"
 LIB="$WHISK_SYSROOT/lib/wasm64-wasip1/libclang_rt.builtins.a"
 
 if [ ! -d "$SRC/.git" ]; then
@@ -36,7 +35,8 @@ SKIP="enable_execute_stack clear_cache emutls gcc_personality_v0 eprintf os_vers
  atomic_flag_clear_explicit atomic_flag_test_and_set atomic_flag_test_and_set_explicit
  atomic_signal_fence atomic_thread_fence truncdfbf2 truncsfbf2 extendbfsf2
  divxc3 mulxc3
- crtbegin crtend floatdixf floatundixf fixxfdi fixxfti fixunsxfdi fixunsxfsi fixunsxfti floattixf floatuntixf powixf2"
+ crtbegin crtend floatdixf floatundixf fixxfdi fixxfti fixunsxfdi fixunsxfsi fixunsxfti floattixf floatuntixf powixf2
+ extendhfxf2 truncxfhf2"
 jobs=()
 for src in "$B"/*.c; do
   b=$(basename "$src" .c)

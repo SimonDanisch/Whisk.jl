@@ -21,11 +21,12 @@ function toolchain(file::AbstractString)
     return variables
 end
 
-function unify_lapack(substrate::AbstractString = @__DIR__)
-    tools = toolchain(joinpath(substrate, "toolchain.env"))
-    library_dir = joinpath(tools["WHISK_SYSROOT"], "lib", "wasm64-wasip1")
-    bitcode_dir = joinpath(substrate, "deps-src", "lapack-bc")
-    object_dir = joinpath(substrate, "deps-src", "lapack-obj")
+"`work` is the build directory of the running Julia's release (`work/<release>`, see env.sh)."
+function unify_lapack(work::AbstractString = joinpath(@__DIR__, "work", string(VersionNumber(VERSION.major, VERSION.minor, VERSION.patch))))
+    tools = toolchain(joinpath(work, "toolchain.env"))
+    library_dir = joinpath(work, "sysroot", "lib", "wasm64-wasip1")
+    bitcode_dir = joinpath(work, "deps-src", "lapack-bc")
+    object_dir = joinpath(work, "deps-src", "lapack-obj")
     # what LAPACK calls outside of itself: the BLAS, the libc and the compiler's
     # helpers, all of which the linker searches before liblapack.a
     known = Dict{String,Union{Nothing,Whisk.WasmSignature}}()

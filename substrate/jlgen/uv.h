@@ -406,7 +406,7 @@ struct uv_udp_send_s { WHISK_UV_REQ_FIELDS uv_udp_t *handle; uv_udp_send_cb cb; 
 struct uv_getaddrinfo_s { WHISK_UV_REQ_FIELDS uv_loop_t *loop; };
 struct uv_getnameinfo_s { WHISK_UV_REQ_FIELDS uv_loop_t *loop; };
 
-typedef enum { UV_TTY_MODE_NORMAL = 0, UV_TTY_MODE_RAW, UV_TTY_MODE_IO } uv_tty_mode_t;
+typedef enum { UV_TTY_MODE_NORMAL = 0, UV_TTY_MODE_RAW, UV_TTY_MODE_IO, UV_TTY_MODE_RAW_VT } uv_tty_mode_t;
 int uv_tty_init(uv_loop_t *loop, uv_tty_t *handle, uv_os_fd_t fd, int readable);
 int uv_tty_set_mode(uv_tty_t *handle, uv_tty_mode_t mode);
 int uv_tty_reset_mode(void);
@@ -442,6 +442,8 @@ typedef struct uv_stdio_container_s {
     uv_stdio_flags flags;
     union { uv_stream_t *stream; int fd; } data;
 } uv_stdio_container_t;
+typedef uid_t uv_uid_t;
+typedef gid_t uv_gid_t;
 typedef struct uv_process_options_s {
     uv_exit_cb exit_cb;
     const char *file;
@@ -451,7 +453,8 @@ typedef struct uv_process_options_s {
     unsigned int flags;
     int stdio_count;
     uv_stdio_container_t *stdio;
-    unsigned uid, gid;
+    uv_uid_t uid;
+    uv_gid_t gid;
     char *cpumask;
     size_t cpumask_size;
 } uv_process_options_t;

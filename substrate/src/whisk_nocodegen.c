@@ -68,6 +68,9 @@ int gc_heap_snapshot_enabled = 0;
 int g_alloc_profile_enabled = 0;
 jl_mutex_t heapsnapshot_lock;
 void _gc_heap_snapshot_record_root(jl_value_t *root, char *name) JL_NOTSAFEPOINT { (void)root; (void)name; }
+#if JULIA_VERSION_MINOR >= 13
+int _gc_heap_snapshot_try_claim_image(jl_value_t *a) JL_NOTSAFEPOINT { (void)a; return 0; }
+#endif
 void _gc_heap_snapshot_record_frame_to_object_edge(void *from, jl_value_t *to) JL_NOTSAFEPOINT { (void)from; (void)to; }
 void _gc_heap_snapshot_record_task_to_frame_edge(jl_task_t *from, void *to) JL_NOTSAFEPOINT { (void)from; (void)to; }
 void _gc_heap_snapshot_record_frame_to_frame_edge(jl_gcframe_t *from, jl_gcframe_t *to) JL_NOTSAFEPOINT { (void)from; (void)to; }

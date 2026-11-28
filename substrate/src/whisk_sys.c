@@ -44,17 +44,39 @@ void jl_task_frame_noreturn(jl_task_t *ct) JL_NOTSAFEPOINT
     }
 }
 
-// A fatal runtime error: say what is known and stop. There are no signals and no
-// native unwinder; the backtrace is the interpreter frames stackwalk.c can see.
+// A fatal runtime error: say what is known. There are no signals and no native
+// unwinder; the backtrace is the interpreter frames stackwalk.c can see.
+#if JULIA_VERSION_MINOR >= 13
+// (signal-handling.c's function without what it does about the signal: the caller
+// has recorded the backtrace)
+void jl_fprint_critical_error(ios_t *s, int sig, int si_code, bt_context_t *context, jl_task_t *ct)
+{
+    (void)sig; (void)si_code; (void)context;
+    jl_safe_fprintf(s, "in expression starting at %s:%d\n", jl_atomic_load_relaxed(&jl_filename), jl_atomic_load_relaxed(&jl_lineno));
+    if (ct) {
+        jl_bt_element_t *bt_data = ct->ptls->bt_data;
+        size_t n = ct->ptls->bt_size;
+        for (size_t i = 0; i < n; i += jl_bt_entry_size(bt_data + i))
+            jl_fprint_bt_entry_codeloc(s, bt_data + i);
+    }
+    jl_gc_debug_fprint_status(s);
+    jl_gc_debug_fprint_critical_error(s);
+}
+#else
 void jl_critical_error(int sig, int si_code, bt_context_t *context, jl_task_t *ct)
 {
     (void)sig; (void)si_code; (void)context; (void)ct;
     jl_safe_printf("fatal: error thrown and no exception handler available.\n");
     jlbacktrace();
 }
+#endif
 
 // --- signals-unix.c: inspecting another thread's stack; there is no other thread ----
+#if JULIA_VERSION_MINOR >= 13
+int jl_thread_suspend(int16_t tid, bt_context_t *ctx) JL_NOTSAFEPOINT { (void)tid; (void)ctx; return 0; }
+#else
 int jl_thread_suspend_and_get_state(int tid, int timeout, bt_context_t *ctx) JL_NOTSAFEPOINT { (void)tid; (void)timeout; (void)ctx; return 0; }
+#endif
 void jl_thread_resume(int tid) JL_NOTSAFEPOINT { (void)tid; }
 bt_context_t *jl_to_bt_context(void *sigctx) JL_NOTSAFEPOINT { return (bt_context_t*)sigctx; }
 void jl_with_stackwalk_lock(void (*f)(void*) JL_NOTSAFEPOINT, void *ctx) JL_NOTSAFEPOINT { f(ctx); }

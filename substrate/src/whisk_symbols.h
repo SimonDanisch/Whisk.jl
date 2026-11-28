@@ -18,5 +18,7 @@ typedef struct {
 const whisk_symbol_t *whisk_find_symbol(const char *name);
 // The symbol at `address`, or NULL.
 const whisk_symbol_t *whisk_symbol_at(void *address);
+// The address of the symbol called `name`; an error that names it if there is none.
+void *whisk_require_symbol(const char *name);
 
 #endif

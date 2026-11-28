@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the native libraries Julia's Base links, for wasm64, from the upstream sources
-# of the versions the Julia release pins (deps/*.version):
+# of the versions the Julia release pins (deps/*.version; here releases/<minor>.env):
 #   pcre2        regular expressions (Base uses one while initializing)
 #   utf8proc     Unicode character properties and case mapping
 #   suitesparse  the fill-reducing orderings AMD, CAMD, COLAMD and CCOLAMD
@@ -10,30 +10,20 @@
 #   gmp, mpfr    integers and floating-point numbers of any size (BigInt, BigFloat)
 #   cxx          what C++ libraries need: the headers of libc++ and a little of its runtime
 #   earcut       triangulation of polygons (EarCut_jll; Makie's legends, filled contours)
+#   zstd         decompression of a compressed system image (from Julia 1.13 on)
 # Output: <sysroot>/lib/wasm64-wasip1/lib<name>.a, the headers other builds need, and
 # lib<name>.variadic for a library with variadic functions.
 # Modules only contain what they call: the linker drops the rest.
 #
-#   ./build-deps.sh              all of them
+#   ./build-deps.sh              all the release has (LIBRARIES in releases/<minor>.env)
 #   ./build-deps.sh gmp mpfr     these only
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$HERE/toolchain.env"
-TOOL_LIBPATH="$WHISK_TOOL_LIBPATH:$WHISK_LLVM_TOOLS/../lib"
+source "$HERE/env.sh"          # the versions: releases/<minor>.env
 LIB="$WHISK_SYSROOT/lib/wasm64-wasip1"
 INC="$WHISK_SYSROOT/include/wasm64-wasip1"
-SRC="$HERE/deps-src"
-PCRE2_VERSION=10.44
-UTF8PROC_VERSION=2.10.0
-SUITESPARSE_VERSION=7.8.3
-BLIS_VERSION=2.1
-OPENBLAS_VERSION=0.3.29
-FREETYPE_VERSION=2.15.0
-GMP_VERSION=6.3.0
-MPFR_VERSION=4.2.2
-LIBCXX_VERSION=18.1.7        # the LLVM of the toolchain (toolchain.env)
-EARCUT_VERSION=2.2.4         # of EarCut_jll; its C wrapper is taken from Yggdrasil at
-EARCUT_WRAPPER=7e9ec714d786c4c841a80bdf75b84570c5bda7a1
+SRC="$WORK/deps-src"
+LIBCXX_VERSION="$LLVM_VERSION"   # the LLVM of the toolchain
 mkdir -p "$SRC"
 
 cc() {
@@ -269,7 +259,38 @@ build_cxx() {
   cp -r "$X/include" "$CXXINC"
   # the two headers libc++'s own build generates
   cp "$X/vendor/llvm/default_assertion_handler.in" "$CXXINC/__assertion_handler"
-  cat > "$CXXINC/__config_site" <<'CONFIG'
+  # (libc++ 20 states each setting as 0 or 1; before, a setting was a macro that is
+  # defined or not)
+  if grep -q 'cmakedefine01 _LIBCPP_HAS_THREADS' "$X/include/__config_site.in"; then
+    cat > "$CXXINC/__config_site" <<'CONFIG'
+#ifndef _LIBCPP___CONFIG_SITE
+#define _LIBCPP___CONFIG_SITE
+#define _LIBCPP_ABI_VERSION 1
+#define _LIBCPP_ABI_NAMESPACE __1
+#define _LIBCPP_ABI_FORCE_ITANIUM 0
+#define _LIBCPP_ABI_FORCE_MICROSOFT 0
+#define _LIBCPP_HAS_MUSL_LIBC 1
+#define _LIBCPP_HAS_THREADS 0
+#define _LIBCPP_HAS_THREAD_API_PTHREAD 0
+#define _LIBCPP_HAS_THREAD_API_EXTERNAL 0
+#define _LIBCPP_HAS_THREAD_API_WIN32 0
+#define _LIBCPP_HAS_THREAD_API_C11 0
+#define _LIBCPP_HAS_MONOTONIC_CLOCK 0
+#define _LIBCPP_HAS_TERMINAL 0
+#define _LIBCPP_HAS_FILESYSTEM 0
+#define _LIBCPP_HAS_RANDOM_DEVICE 0
+#define _LIBCPP_HAS_LOCALIZATION 0
+#define _LIBCPP_HAS_UNICODE 1
+#define _LIBCPP_HAS_WIDE_CHARACTERS 0
+#define _LIBCPP_HAS_TIME_ZONE_DATABASE 0
+#define _LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS 0
+#define _LIBCPP_INSTRUMENTED_WITH_ASAN 0
+#define _LIBCPP_PSTL_BACKEND_SERIAL
+#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
+#endif
+CONFIG
+  else
+    cat > "$CXXINC/__config_site" <<'CONFIG'
 #ifndef _LIBCPP___CONFIG_SITE
 #define _LIBCPP___CONFIG_SITE
 #define _LIBCPP_ABI_VERSION 1
@@ -286,6 +307,7 @@ build_cxx() {
 #define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
 #endif
 CONFIG
+  fi
   O="$SRC/cxx-obj"; rm -rf "$O"; mkdir -p "$O"
   cat > "$O/support.cpp" <<'SUPPORT'
 #include <cstdlib>
@@ -300,8 +322,12 @@ void operator delete(void *memory) noexcept { std::free(memory); }
 void operator delete[](void *memory) noexcept { std::free(memory); }
 void operator delete(void *memory, std::size_t) noexcept { std::free(memory); }
 void operator delete[](void *memory, std::size_t) noexcept { std::free(memory); }
+// (declared `noexcept` from libc++ 19 on, through this macro)
+#ifndef _LIBCPP_VERBOSE_ABORT_NOEXCEPT
+#define _LIBCPP_VERBOSE_ABORT_NOEXCEPT
+#endif
 namespace std { inline namespace __1 {
-[[noreturn]] void __libcpp_verbose_abort(const char *, ...) { std::abort(); }
+[[noreturn]] void __libcpp_verbose_abort(const char *, ...) _LIBCPP_VERBOSE_ABORT_NOEXCEPT { std::abort(); }
 } }
 SUPPORT
   cxx -c "$O/support.cpp" -o "$O/support.o"
@@ -324,7 +350,23 @@ build_earcut() {
   archive "$LIB/libearcut.a" "$O"
 }
 
-[ $# -gt 0 ] || set -- pcre2 utf8proc suitesparse blis lapack freetype gmp mpfr cxx earcut
+# zstd: the decoder only. From Julia 1.13 on a system image may be stored compressed.
+build_zstd() {
+  Z="$SRC/zstd-$ZSTD_VERSION"
+  if [ ! -d "$Z" ]; then
+    curl -fsSL "https://github.com/facebook/zstd/releases/download/v$ZSTD_VERSION/zstd-$ZSTD_VERSION.tar.gz" | tar -xz -C "$SRC"
+  fi
+  O="$SRC/zstd-obj"; rm -rf "$O"; mkdir -p "$O"
+  for f in "$Z"/lib/common/*.c "$Z"/lib/decompress/*.c; do
+    # (its assembly is for x86-64)
+    cc -DZSTD_DISABLE_ASM -c "$f" -o "$O/$(basename "${f%.c}").o" &
+  done
+  wait
+  archive "$LIB/libzstd.a" "$O"
+  cp "$Z/lib/zstd.h" "$Z/lib/zstd_errors.h" "$INC/"
+}
+
+[ $# -gt 0 ] || set -- $LIBRARIES
 for library in "$@"; do
   "build_$library"
 done
