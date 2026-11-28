@@ -2,7 +2,7 @@
 # message with the bytes reversed, until the message "stop". What follows "publish:" in
 # a message it publishes instead, and replies with the URL.
 
-include(joinpath(@__DIR__, "..", "..", "src", "host", "WhiskHost.jl"))
+include(joinpath(@__DIR__, "..", "..", "lib", "WhiskHost", "src", "WhiskHost.jl"))
 
 # A timer runs alongside, as background work the event loop has to keep serving while
 # the program waits for the host.

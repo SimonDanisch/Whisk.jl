@@ -1,11 +1,15 @@
 # WhiskHost — messages between a Julia program in a Whisk module and its host.
 #
-# Include this file in a program that keeps running: a notebook kernel, a user
-# interface. Such a program does not return to the host between events. It is started
-# once, through `julia.async`, and from then on Julia's event loop runs inside that one
-# call; the host and Julia talk by sending each other messages (byte vectors):
+# For a program that keeps running: a notebook kernel, a user interface. Such a program
+# does not return to the host between events. It is started once, through
+# `julia.async`, and from then on Julia's event loop runs inside that one call; the
+# host and Julia talk by sending each other messages (byte vectors).
 #
-#     include(".../WhiskHost.jl")
+# This file is a package (`using WhiskHost`, for programs whose packages are linked
+# into the module as package images) and can also be included as it is, which is the
+# way for a trimmed program:
+#
+#     include(".../lib/WhiskHost/src/WhiskHost.jl")
 #     Base.@ccallable function serve()::Cint
 #         for message in WhiskHost.messages()       # waits for the host
 #             WhiskHost.post(reply_to(message))

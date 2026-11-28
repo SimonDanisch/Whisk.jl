@@ -8,6 +8,8 @@
 #   lapack       the reference LAPACK, in the C translation OpenBLAS ships
 #   freetype     font loading and glyph rendering (FreeType2_jll)
 #   gmp, mpfr    integers and floating-point numbers of any size (BigInt, BigFloat)
+#   cxx          what C++ libraries need: the headers of libc++ and a little of its runtime
+#   earcut       triangulation of polygons (EarCut_jll; Makie's legends, filled contours)
 # Output: <sysroot>/lib/wasm64-wasip1/lib<name>.a, the headers other builds need, and
 # lib<name>.variadic for a library with variadic functions.
 # Modules only contain what they call: the linker drops the rest.
@@ -29,6 +31,9 @@ OPENBLAS_VERSION=0.3.29
 FREETYPE_VERSION=2.15.0
 GMP_VERSION=6.3.0
 MPFR_VERSION=4.2.2
+LIBCXX_VERSION=18.1.7        # the LLVM of the toolchain (toolchain.env)
+EARCUT_VERSION=2.2.4         # of EarCut_jll; its C wrapper is taken from Yggdrasil at
+EARCUT_WRAPPER=7e9ec714d786c4c841a80bdf75b84570c5bda7a1
 mkdir -p "$SRC"
 
 cc() {
@@ -248,7 +253,78 @@ build_mpfr() {
   echo "$LIB/libmpfr.a: $(LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-ar" t "$LIB/libmpfr.a" | wc -l) objects"
 }
 
-[ $# -gt 0 ] || set -- pcre2 utf8proc suitesparse blis lapack freetype gmp mpfr
+# C++. The libraries built here use the standard library through its headers only
+# (containers, algorithms), so libc++ itself is not built: its headers are configured
+# for a system without threads, files or locales, and libwhiskcxx.a has what such code
+# still calls at run time. That is allocation, and the function a failed check ends in:
+# the libraries are compiled without exceptions, so an error that would throw aborts.
+build_cxx() {
+  X="$SRC/libcxx-$LIBCXX_VERSION.src"
+  if [ ! -d "$X" ]; then
+    curl -fsSL "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LIBCXX_VERSION/libcxx-$LIBCXX_VERSION.src.tar.xz" \
+      | tar -xJ -C "$SRC" "libcxx-$LIBCXX_VERSION.src/include" "libcxx-$LIBCXX_VERSION.src/vendor"
+  fi
+  CXXINC="$INC/c++/v1"
+  rm -rf "$CXXINC"; mkdir -p "$(dirname "$CXXINC")"
+  cp -r "$X/include" "$CXXINC"
+  # the two headers libc++'s own build generates
+  cp "$X/vendor/llvm/default_assertion_handler.in" "$CXXINC/__assertion_handler"
+  cat > "$CXXINC/__config_site" <<'CONFIG'
+#ifndef _LIBCPP___CONFIG_SITE
+#define _LIBCPP___CONFIG_SITE
+#define _LIBCPP_ABI_VERSION 1
+#define _LIBCPP_ABI_NAMESPACE __1
+#define _LIBCPP_HAS_MUSL_LIBC
+#define _LIBCPP_HAS_NO_THREADS
+#define _LIBCPP_HAS_NO_MONOTONIC_CLOCK
+#define _LIBCPP_HAS_NO_FILESYSTEM
+#define _LIBCPP_HAS_NO_RANDOM_DEVICE
+#define _LIBCPP_HAS_NO_LOCALIZATION
+#define _LIBCPP_HAS_NO_WIDE_CHARACTERS
+#define _LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS
+#define _LIBCPP_PSTL_CPU_BACKEND_SERIAL
+#define _LIBCPP_HARDENING_MODE_DEFAULT _LIBCPP_HARDENING_MODE_NONE
+#endif
+CONFIG
+  O="$SRC/cxx-obj"; rm -rf "$O"; mkdir -p "$O"
+  cat > "$O/support.cpp" <<'SUPPORT'
+#include <cstdlib>
+#include <new>
+void *operator new(std::size_t size) {
+    void *memory = std::malloc(size ? size : 1);
+    if (memory == nullptr) std::abort();
+    return memory;
+}
+void *operator new[](std::size_t size) { return ::operator new(size); }
+void operator delete(void *memory) noexcept { std::free(memory); }
+void operator delete[](void *memory) noexcept { std::free(memory); }
+void operator delete(void *memory, std::size_t) noexcept { std::free(memory); }
+void operator delete[](void *memory, std::size_t) noexcept { std::free(memory); }
+namespace std { inline namespace __1 {
+[[noreturn]] void __libcpp_verbose_abort(const char *, ...) { std::abort(); }
+} }
+SUPPORT
+  cxx -c "$O/support.cpp" -o "$O/support.o"
+  archive "$LIB/libwhiskcxx.a" "$O"
+}
+cxx() {   # the C++ compiler for libraries; build_cxx provides its headers
+  cc -x c++ -std=c++17 -fno-exceptions -fno-rtti -nostdinc++ -isystem "$INC/c++/v1" "$@"
+}
+
+# EarCut: mapbox's earcut.hpp behind the C functions EarCut_jll exports.
+build_earcut() {
+  E="$SRC/earcut-$EARCUT_VERSION"
+  if [ ! -d "$E" ]; then
+    mkdir -p "$E"
+    curl -fsSL "https://raw.githubusercontent.com/mapbox/earcut.hpp/v$EARCUT_VERSION/include/mapbox/earcut.hpp" -o "$E/earcut.h"
+    curl -fsSL "https://raw.githubusercontent.com/JuliaPackaging/Yggdrasil/$EARCUT_WRAPPER/E/EarCut/bundled/cwrapper.cpp" -o "$E/cwrapper.cpp"
+  fi
+  O="$SRC/earcut-obj"; rm -rf "$O"; mkdir -p "$O"
+  cxx -c "$E/cwrapper.cpp" -o "$O/cwrapper.o"
+  archive "$LIB/libearcut.a" "$O"
+}
+
+[ $# -gt 0 ] || set -- pcre2 utf8proc suitesparse blis lapack freetype gmp mpfr cxx earcut
 for library in "$@"; do
   "build_$library"
 done

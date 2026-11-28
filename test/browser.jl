@@ -173,17 +173,18 @@ function type_text(page::BrowserPage, text::AbstractString)
 end
 
 """
-    paste_text(page, text)
+    insert_text(page, text)
 
-Paste `text` into whatever has the keyboard focus. Unlike `type_text` this leaves the
-text as it is: an editor does not complete brackets or quotes in pasted text.
+Insert `text` into whatever has the keyboard focus, the way a paste does: the text is
+left as it is (an editor does not complete brackets or quotes in it). It does not go
+through the clipboard, which answers late or not at all on a display without a
+window manager.
 """
-function paste_text(page::BrowserPage, text::AbstractString)
+function insert_text(page::BrowserPage, text::AbstractString)
     run(page.application, """
-    (() => {
-        const { BrowserWindow, clipboard } = require('electron');
-        clipboard.writeText($(repr(text)));
-        BrowserWindow.fromId($(page.window.id)).webContents.paste();
+    (async () => {
+        const { BrowserWindow } = require('electron');
+        await BrowserWindow.fromId($(page.window.id)).webContents.insertText($(repr(text)));
         return 1;
     })()
     """)

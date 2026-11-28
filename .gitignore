@@ -15,3 +15,6 @@ substrate/*.log
 # test and example builds
 test/out/
 Manifest.toml
+
+# what Julia compiled for the notebooks of the BonitoBook example (its build.jl)
+examples/bonitobook/BookPage/src/recorded.jl

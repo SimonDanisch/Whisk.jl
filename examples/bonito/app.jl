@@ -1,11 +1,7 @@
 # A Bonito app that runs in the browser, without a server: the Julia side of the app
-# is in a WebAssembly module, and the page talks to it by messages.
-#
-# The connection to the page: `connection.jl`, shared with the BonitoBook example.
+# is in a WebAssembly module, and the page talks to it by messages (WhiskBonito).
 
-using Bonito
-include(joinpath(@__DIR__, "..", "..", "src", "host", "WhiskHost.jl"))
-include("connection.jl")
+using Bonito, WhiskBonito
 
 function demo_app()
     return App() do

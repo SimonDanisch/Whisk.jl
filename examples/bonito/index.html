@@ -9,7 +9,7 @@
 import { JuliaWorker } from './whisk.mjs';
 
 const PAGE = 'P'.charCodeAt(0);
-// what the connection's JavaScript (setup_connection in app.jl) talks to; `early`
+// what the connection's JavaScript (WhiskBonito) talks to; `early`
 // holds Bonito messages that arrive before that JavaScript has run
 window.whisk = {
   post(bytes) { julia.post(bytes); return true; },

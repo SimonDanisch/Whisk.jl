@@ -1,0 +1,17 @@
+name = "BookPage"
+uuid = "88e5974e-2c7f-4195-867c-90dac7cc2ef0"
+version = "0.1.0"
+authors = ["Simon Danisch"]
+
+[deps]
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
+BonitoBook = "b416d416-7a6e-4336-8c1a-1f8a8cd59518"
+WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
+WhiskBonito = "edbca8c9-4684-4114-b9cc-a175013507c8"
+
+[sources]
+WhiskBonito = {path = "../../../lib/WhiskBonito"}
+
+[compat]
+Bonito = "5"
+julia = "1.12"

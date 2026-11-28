@@ -135,8 +135,7 @@ function side_by_side(f, items; jobs::Integer, memory::Integer = 3 * 2^30)
                 while running[] > 0 && available_memory() < memory
                     sleep(1)
                 end
-                # what the previous one needs only shows up a moment after it started
-                Threads.atomic_add!(running, 1) > 0 && sleep(2)
+                Threads.atomic_add!(running, 1)
             end
             try
                 f(item)

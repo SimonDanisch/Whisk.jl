@@ -76,10 +76,11 @@ This uses JavaScript Promise Integration (`WebAssembly.Suspending`). It was run 
 node 26 (V8); Safari does not have it. A task switch costs about 2 µs.
 
 A program that keeps running (a notebook kernel, a user interface) is started once
-and then exchanges messages with the page. `src/host/WhiskHost.jl` is the Julia side:
+and then exchanges messages with the page. `lib/WhiskHost` is the Julia side, a
+package that is also one file to include:
 
 ```julia
-include("WhiskHost.jl")
+include("lib/WhiskHost/src/WhiskHost.jl")
 Base.@ccallable function serve()::Cint
     for message in WhiskHost.messages()          # waits; tasks and timers keep running
         WhiskHost.post(reply_to(message))
@@ -94,11 +95,18 @@ julia.async.serve();          // runs until the page closes
 julia.post(bytes);            // at any time
 ```
 
-[examples/bonito](examples/bonito) uses this to run a [Bonito](https://github.com/SimonDanisch/Bonito.jl)
-app without a server: the app's Julia side is in the module, and Bonito's connection
-to its page is this message channel in place of a websocket. What a page loads by URL
-(scripts, style sheets, fonts) the program publishes with
+What a page loads by URL (scripts, style sheets, fonts) the program publishes with
 `WhiskHost.object_url(bytes, mime)`, which returns a URL of the browser's.
+
+`lib/WhiskBonito` builds on both to run a [Bonito](https://github.com/SimonDanisch/Bonito.jl)
+app without a server: the app's Julia side is in the module, Bonito's connection to
+its page is the message channel in place of a websocket, and its assets are object
+URLs. [examples/bonito](examples/bonito) is a complete page.
+
+```julia
+using Bonito, WhiskBonito
+Base.@ccallable serve()::Cint = (serve_page(App(() -> DOM.h1("no server"))); 0)
+```
 
 ## Running code the module was not built with
 
@@ -148,6 +156,13 @@ precompilation, with its precompile workload. The module holds their package ima
 and `using WGLMakie` in the module loads them the way native Julia loads a cache file,
 in seconds. The packages come from the active project; their dependencies are
 included. A change to one package rebuilds that package and what depends on it.
+
+What runs compiled in such a module is what the packages compiled when they were
+precompiled: their precompile workloads. Code that no workload ran is interpreted,
+which shows: a plot of a kind Makie's workload does not make takes seconds instead of
+milliseconds. A page closes that gap for what it does itself by running it natively
+once and compiling what Julia compiled for it (`Whisk.observe_compilation`); the
+notebook example below does that, see its `workload.jl`.
 
 `files` adds files of the host to the module's file system: data, the program's own
 sources (`"host/path" => "/path/in/module"`), caches that a package keeps in the depot.
@@ -232,7 +247,7 @@ Not available in a module yet:
 
 - a compiler at run time: new code is interpreted (untrimmed images) or an error
   (trimmed ones)
-- CHOLMOD, libcurl
+- CHOLMOD, libcurl, and C++ libraries that need more of libc++ than its headers
 - sockets, child processes, more than one thread; pipes exist between tasks of the
   program (`Pipe()`, `redirect_stdout`)
 - `llvmcall` in interpreted code
@@ -264,7 +279,7 @@ julia --project=<env with Clang_jll and LLVM_jll> toolchain.jl   # locate the to
 ./build-compiler-rt.sh      # compiler support routines
 ./fetch-julia-src.sh        # Julia's C sources of the version in JULIA_VERSION
 jlgen/gen.sh                # generated headers
-./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS, FreeType, GMP, MPFR, LAPACK bitcode
+./build-deps.sh             # PCRE2, utf8proc, SuiteSparse orderings, BLIS, FreeType, GMP, MPFR, EarCut, LAPACK bitcode
 julia --project=.. unify-lapack.jl   # LAPACK: consistent call types, then liblapack.a
 ./build64.sh                # the runtime, into dist/<version>/
 ```

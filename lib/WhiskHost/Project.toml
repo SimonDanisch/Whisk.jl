@@ -1,0 +1,7 @@
+name = "WhiskHost"
+uuid = "552f67b8-82bb-458d-9da7-509f644d7092"
+version = "0.1.0"
+authors = ["Simon Danisch"]
+
+[compat]
+julia = "1.12"

@@ -11,8 +11,7 @@ network and carry on.
 
 **Running cells.** Press ▶ in the toolbar to run all cells, or click into one and press
 `Shift+Enter`. Every cell can be edited, and the `+` between two cells adds a new one.
-Running all of them takes about a quarter of a minute; the section on what is fast and
-what is slow says why.
+Running all of them takes a few seconds.
 
 ## A plot
 
@@ -95,9 +94,11 @@ BigFloat(pi; precision = 600)
 
 ## What is fast and what is slow
 
-There is no compiler in the page. What the packages compiled ahead of time runs at
-full speed. Code that is new to the module, such as a function you write in a cell,
-runs in Julia's interpreter, which takes about a microsecond per operation.
+There is no compiler in the page. What was compiled ahead of time runs at full speed:
+the packages' own precompiled code, and everything this notebook does, because it was
+run once when the page was built and what Julia compiled for it then went into the
+module. Code that is new to the module, such as a function you write in a cell, runs
+in Julia's interpreter, which takes about a microsecond per operation.
 
 ```julia (editor=true, logging=false, output=true)
 x = rand(100_000)
@@ -122,8 +123,8 @@ compiled.
 **Works**
 
 - Makie through WGLMakie: `lines`, `scatter`, `heatmap`, `surface`, `meshscatter`,
-  `barplot`, `hist`, `density`, `band`, figures with several axes, and 3D scenes you
-  can rotate
+  `barplot`, `hist`, `density`, `band`, `pie`, `poly`, figures with several axes,
+  legends and colorbars, `Axis3`, and 3D scenes you can rotate
 - Bonito widgets and apps in a cell, as in the slider example
 - `LinearAlgebra`, `Statistics`, `Random`, `Dates`, `Printf` and the other standard
   libraries
@@ -134,13 +135,14 @@ compiled.
 **Slow**
 
 - loops and functions you write yourself, as shown above
-- a library function called in a way nobody compiled ahead of time. The first plot of
-  a kind can take a second or two, and `randn(10^6)` takes close to half a minute.
+- a library function called in a way nobody compiled ahead of time. A plot of a kind
+  this notebook does not make can take a second or two, and `randn(10^6)` takes close
+  to half a minute.
 
 **Not there**
 
-- legends, colorbars, `contourf`, `poly`, `pie` and `Axis3`: Makie triangulates
-  polygons with a C++ library that is not in the module yet
+- `contourf`: Makie computes filled contours with a C++ library that is not in the
+  module yet
 - installing packages: only what is in the module can be loaded
 - the network, threads and other processes
 - sparse factorizations
@@ -158,6 +160,19 @@ heatmap(grid, grid, [sin(x) * cos(y) for x in grid, y in grid])
 ```julia
 grid = -2:0.2:2
 surface(grid, grid, [exp(-(x^2 + y^2)) for x in grid, y in grid])
+```
+
+```julia
+surface(rand(4, 4); axis = (; type = Axis3))
+```
+
+```julia
+fig = Figure()
+ax = Axis(fig[1, 1]; title = "with a legend")
+lines!(ax, 0:0.1:6, sin; label = "sin")
+lines!(ax, 0:0.1:6, cos; label = "cos")
+axislegend(ax)
+fig
 ```
 
 ```julia

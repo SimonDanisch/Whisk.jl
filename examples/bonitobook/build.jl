@@ -5,8 +5,9 @@
 #
 # Then serve the directory `site` with any static file server (GitHub Pages will do: no
 # file is larger than 20 MB) and open it in a browser with JavaScript Promise
-# Integration (Chromium 137 or newer). Bonito, WGLMakie and BonitoBook must be part of
-# the active project.
+# Integration (Chromium 137 or newer). Bonito, WGLMakie, BonitoBook and the packages of
+# this repository that the page uses (lib/WhiskHost, lib/WhiskBonito and BookPage, next
+# to this file) must be part of the active project: `Pkg.develop(path = ...)`.
 
 using Whisk
 
@@ -15,6 +16,24 @@ function makie_atlases()
     scratch = joinpath(first(DEPOT_PATH), "scratchspaces", "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a", "makie")
     isdir(scratch) || return String[]
     return [joinpath(scratch, name) for name in readdir(scratch) if endswith(name, ".bin")]
+end
+
+"""
+    record_workload(builddir) -> recorded
+
+Run the notebooks of the page natively (`workload.jl`) and write the methods Julia
+compiled for them to `BookPage/src/recorded.jl`, for BookPage to compile into its
+package image. The file is only written when it changes: a new one makes Julia
+precompile BookPage again.
+"""
+function record_workload(builddir::AbstractString)
+    statements = Whisk.observe_compilation(joinpath(@__DIR__, "workload.jl"), joinpath(builddir, "workload"),
+                                           "exercise_notebooks()")
+    # the order in which Julia compiles is not always the same
+    text = join(sort!(unique!(readlines(statements))), '\n') * '\n'
+    recorded = joinpath(@__DIR__, "BookPage", "src", "recorded.jl")
+    isfile(recorded) && read(recorded, String) == text || write(recorded, text)
+    return recorded
 end
 
 """
@@ -27,9 +46,13 @@ both compressed and in parts of at most `part_size` bytes (see `Whisk.publish`):
 and 51 MB in all.
 
 The module is Julia with its interpreter (`kernel.jl`) and the package images of
-Bonito, WGLMakie and BonitoBook, 834 MB before compression. The first build
-precompiles some 330 packages and compiles each of them to WebAssembly, which takes
-about 12 minutes. `builddir` keeps what later builds reuse.
+Bonito, WGLMakie, BonitoBook and of the page's own program, `BookPage`: 834 MB before
+compression. The first build precompiles some 330 packages and compiles each of them
+to WebAssembly, which takes about 12 minutes. `builddir` keeps what later builds reuse.
+
+What the page's notebooks do is compiled into the module: `workload.jl` runs them
+natively first, Julia records the methods it compiles for them, and `BookPage` compiles
+those into its package image.
 """
 function build_book_page(site::AbstractString; builddir::AbstractString = site * "-build",
                          notebook::AbstractString = joinpath(@__DIR__, "demo.md"), jobs::Integer = 3,
@@ -39,12 +62,11 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
         # BonitoBook reads its assets and templates at run time, next to its sources
         joinpath(bonitobook, "src"), joinpath(bonitobook, "plugins"),
         makie_atlases()...,
-        joinpath(@__DIR__, "book.jl") => "/app/book.jl",
-        joinpath(@__DIR__, "..", "bonito", "connection.jl") => "/app/connection.jl",
         notebook => "/book/demo.md",
     ]
-    wasm = Whisk.build(joinpath(@__DIR__, "kernel.jl"), mkpath(builddir); exports = ["whisk_eval", "malloc", "free"],
-                       trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook"], files)
+    record_workload(mkpath(builddir))
+    wasm = Whisk.build(joinpath(@__DIR__, "kernel.jl"), builddir; exports = ["whisk_eval", "malloc", "free"],
+                       trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook", "BookPage"], files)
     mkpath(site)
     Whisk.publish(wasm, site; part_size)
     Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)

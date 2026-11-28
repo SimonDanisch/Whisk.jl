@@ -1,0 +1,19 @@
+name = "WhiskBonito"
+uuid = "edbca8c9-4684-4114-b9cc-a175013507c8"
+version = "0.1.0"
+authors = ["Simon Danisch"]
+
+[deps]
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
+MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
+PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+WhiskHost = "552f67b8-82bb-458d-9da7-509f644d7092"
+
+[sources]
+WhiskHost = {path = "../WhiskHost"}
+
+[compat]
+Bonito = "5"
+MsgPack = "1"
+PrecompileTools = "1"
+julia = "1.12"

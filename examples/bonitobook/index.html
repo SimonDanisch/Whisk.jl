@@ -92,7 +92,7 @@ if (typeof WebAssembly.Suspending !== 'function') {
     await julia.ready;
     progress.removeAttribute('value');      // from here on: busy, without a known end
     status.textContent = `Julia started after ${seconds()}. Opening the notebook…`;
-    const program = 'include("/app/book.jl"); serve_book("/book/demo.md")';
+    const program = 'using BookPage; serve_book("/book/demo.md")';
     stopped(await julia.call('whisk_eval', [program], 'string'));
   } catch (error) {
     stopped(error);

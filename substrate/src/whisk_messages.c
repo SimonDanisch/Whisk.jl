@@ -19,7 +19,7 @@
 // The two functions the host calls run while the module is suspended in the event
 // loop's wait. They touch the queue and the wake-up flags and nothing else: no Julia
 // object, no other part of the runtime.
-// The Julia side of this is src/host/WhiskHost.jl; the host's side is js/whisk.mjs.
+// The Julia side of this is lib/WhiskHost; the host's side is js/whisk.mjs.
 #include <stdlib.h>
 #include <string.h>
 #include "uv.h"

@@ -117,9 +117,11 @@ Julia's C sources of the exact release, compiled for wasm64:
 - **Libraries**: wasi-libc (a wasm64 port), compiler-rt, PCRE2, utf8proc, BLIS built
   with the symbol names libblastrampoline exports, LAPACK (OpenBLAS's C translation;
   its call types are made consistent by `unify-lapack.jl`), SuiteSparse's orderings,
-  FreeType, GMP and MPFR. Each is one recipe in `build-deps.sh`. A recipe also lists
-  the library's variadic functions, from its headers: a call has to know that a
-  function is variadic, and its wasm type does not say.
+  FreeType, GMP, MPFR and EarCut. Each is one recipe in `build-deps.sh`. A recipe
+  also lists the library's variadic functions, from its headers: a call has to know
+  that a function is variadic, and its wasm type does not say. C++ libraries are
+  compiled against the headers of libc++, without exceptions; `libwhiskcxx.a` has the
+  little of its runtime that header-only use still calls (allocation).
 
 One runtime is built per Julia release, because an image only fits the runtime of the
 version that wrote it.
@@ -167,7 +169,7 @@ switches tasks or waits without limit.
 While a program waits in the event loop it is inside one call that has not returned,
 so the host cannot call its exports, and one pending `julia.async` call is all there
 can be. Host and program exchange byte messages instead (`src/whisk_messages.c`,
-`src/host/WhiskHost.jl`): the host queues a message with two exports that touch only
+`lib/WhiskHost`): the host queues a message with two exports that touch only
 the queue and a libuv wake-up flag, which is safe while the module is suspended, and
 then ends the wait; a Julia task moves queued messages into a `Channel`. The other
 direction is the import `whisk.post`.
