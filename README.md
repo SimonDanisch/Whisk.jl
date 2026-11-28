@@ -30,7 +30,7 @@ using Pkg
 Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl")
 ```
 
-Whisk needs Julia 1.12.7 on Linux x86-64 and nothing else: no C compiler, no
+Whisk needs Julia 1.12.7 or 1.13.4 on Linux x86-64 and nothing else: no C compiler, no
 Emscripten, no node. The wasm build of Julia's runtime is downloaded the first time a
 module is built (5 MB), and the linker is the `lld` that comes with Julia. A module runs
 in browsers built on Chromium 137 or newer and in node 26.
@@ -270,10 +270,10 @@ slider): while a call is running it keeps only the newest request.
 
 ## Status
 
-Whisk builds modules with Julia 1.12.7 on Linux x86-64, and the tests run there.
+Whisk builds modules with Julia 1.12.7 and 1.13.4 on Linux x86-64, and the tests run there.
 
 - **Julia releases.** A system image only runs on the runtime of the Julia release that
-  wrote it, so there is one prebuilt runtime per release. Only 1.12.7 has one so far.
+  wrote it, so there is one prebuilt runtime per release: for 1.12.7 and for 1.13.4.
 - **Other hosts.** An image carries numbers of the operating system it was compiled on
   (the flags of `open`, error codes), and the runtime is built to speak them. The
   prebuilt runtime speaks Linux's. macOS needs a runtime of its own and has not been

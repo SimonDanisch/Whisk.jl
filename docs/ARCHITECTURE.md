@@ -20,7 +20,8 @@ Two rules shape everything:
 
 ## 1. Image (`src/image.jl`, `src/buildscript/`)
 
-`emit_image` starts `julia --trim --output-unopt-bc` with juliac's own build script.
+`emit_image` starts `julia --trim --output-unopt-bc` with juliac's own build script
+(shipped with Julia 1.12, part of the package JuliaC from 1.13 on).
 The result is Julia's native system-image layout as an archive of LLVM bitcode: code
 shards, the image's tables and the serialized heap. Unoptimized bitcode is still
 independent enough of the host CPU to be compiled for another target.
@@ -62,9 +63,10 @@ Whisk's own passes cover the places where native code generation assumes the hos
 | `strip_host_attributes!`, `retarget_multiversioning!` | functions carry the host's CPU name and features |
 | `drop_host_cpu_hints!` | `pause`/`wfe` inline assembly |
 | `lower_ptls!` | Julia's `LowerPTLS` emits host thread-local access; here the task pointer is loaded through the image's `jl_tls_offset` slot |
-| `lower_setjmp!` | `LowerExcHandlers` names the host's `setjmp` variant; the wasm backend implements `setjmp` on wasm exception handling |
+| `lower_setjmp!` | a `try` block names the host's `setjmp` variant; the wasm backend implements `setjmp` on wasm exception handling |
 | `widen_invoke_wrappers!` | the runtime calls `invoke` pointers with four arguments, `jfptr` wrappers take three; wasm checks call types |
-| `freeze_float16!` | LLVM 18's wasm backend cannot select `freeze` on `half` |
+| `declare_runtime_functions!` | an image may name a function of the runtime through a data declaration; a wasm function's address is a table index |
+| `freeze_float16!` (LLVM 18), `soften_float16!` (LLVM 20) | the wasm backend cannot select `freeze` on `half`. LLVM 20's also makes up freezes of its own and moves them onto `half` values, so there `Float16` computations are rewritten in `float` before the backend sees them (`src/float16.jl`) |
 | `privatize_image_symbols!` | hidden image symbols would collide with the runtime's when linked statically |
 
 ### `ccall`
@@ -90,8 +92,8 @@ module. Function names are kept for stack traces; DWARF only with `debuginfo = t
 
 Julia's C sources of the exact release, compiled for wasm64:
 
-- **Stock sources** with `patches/julia-wasm.patch` (17 hunks in 10 files, all behind
-  `__wasm__` or fixing declarations). Julia's own switches do most of the work:
+- **Stock sources** with `patches/julia-<minor>.patch` (17 or 18 hunks in 10 files,
+  all behind `__wasm__` or fixing declarations). Julia's own switches do most of the work:
   `JL_DISABLE_LIBUNWIND`, `JL_HAVE_UCONTEXT`, and the fallbacks of `codegen-stubs.c`.
 - **Stand-in headers** (`jlgen/`) for libraries that are not linked: libuv, signals,
   `dlfcn`, and so on. `jlgen/host_constants.jl` writes the numbers Base has baked in
@@ -104,7 +106,8 @@ Julia's C sources of the exact release, compiled for wasm64:
   - `whisk_posix.c`: anonymous `mmap` on wasm memory growth, for the collector's heap.
     Mapping a file copies it, which is exact for reading it as an array (`Mmap.mmap`);
     a shared writable mapping is refused.
-  - `whisk_sjlj.c`: the helpers LLVM 18's setjmp lowering calls.
+  - `whisk_sjlj.c`: the helpers LLVM's setjmp lowering calls, which differ between
+    LLVM 18 and LLVM 20.
   - `whisk_image_roots.c`: makes all image objects roots of the collector. A trimmed
     image has almost no bindings, so objects referenced only from compiled code are
     never visited; the write barrier then never fires for them, and what they point
@@ -117,14 +120,17 @@ Julia's C sources of the exact release, compiled for wasm64:
 - **Libraries**: wasi-libc (a wasm64 port), compiler-rt, PCRE2, utf8proc, BLIS built
   with the symbol names libblastrampoline exports, LAPACK (OpenBLAS's C translation;
   its call types are made consistent by `unify-lapack.jl`), SuiteSparse's orderings,
-  FreeType, GMP, MPFR and EarCut. Each is one recipe in `build-deps.sh`. A recipe
+  FreeType, GMP, MPFR, EarCut and, from Julia 1.13 on, the decoder of Zstandard. Each
+  is one recipe in `build-deps.sh`, in the version the Julia release pins. A recipe
   also lists the library's variadic functions, from its headers: a call has to know
   that a function is variadic, and its wasm type does not say. C++ libraries are
   compiled against the headers of libc++, without exceptions; `libwhiskcxx.a` has the
   little of its runtime that header-only use still calls (allocation).
 
 One runtime is built per Julia release, because an image only fits the runtime of the
-version that wrote it.
+version that wrote it, and each with the LLVM of that release: objects of two LLVM
+versions do not link with each other. What is built for a release is in
+`substrate/work/<release>`.
 
 ### The event loop
 
@@ -259,8 +265,13 @@ level in the recorded notebook.
 ## Versions and hosts
 
 Tied to the Julia version: the runtime sources and patch, the image format read in
-`whisk_processor.c` and `whisk_image_roots.c`, the dispatch-cache layout in
-`observe.jl`, juliac's build script and trim patches, and LLVM 18's setjmp ABI.
+`whisk_processor.c` and `whisk_image_roots.c` and the way the runtime finds an image
+(`whisk_dl.c`), the dispatch-cache layout in `observe.jl`, juliac's build script and
+trim patches, the passes of Julia's intrinsic lowering (`INTRINSIC_LOWERING`), and what
+comes with the LLVM version: the setjmp ABI, the width of function table indices
+(32 bits from LLVM 18, 64 bits from LLVM 20; the loader handles both) and the handling
+of `Float16`. In the platform layer the differences are `#if JULIA_VERSION_MINOR >= 13`
+sections; in Julia code, constants chosen by `VERSION`.
 
 So there is one runtime per Julia release, and `Runtime()` looks for the one of the
 running Julia (`src/runtime.jl`): a build in the checkout (`substrate/dist/<release>`),
@@ -270,8 +281,7 @@ a runtime is an error that names the releases which have one.
 
 Open points:
 
-- Julia 1.13 moves juliac's scripts to JuliaC.jl and uses LLVM 20 (a different setjmp
-  ABI).
+- Julia 1.14 (LLVM 23) has not been tried.
 - Only Linux x86-64 hosts have been run. An image carries a little of its host: the
   `setjmp` variant, `ccall` types of platform-dependent C types.
 - 128-bit integers in structs: the host and the wasm data layout may disagree on

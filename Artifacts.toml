@@ -5,3 +5,11 @@ lazy = true
     [["runtime-1.12.7".download]]
     sha256 = "75e9395c4dbe5313e6114995fb292e6be12641eecaecfb5bf0fbe0b91b351d9e"
     url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.12.7-1/whisk-runtime-1.12.7.tar.gz"
+
+["runtime-1.13.4"]
+git-tree-sha1 = "c97cdb24aed113ba5bdd1860eda0ad7b2dc91ae7"
+lazy = true
+
+    [["runtime-1.13.4".download]]
+    sha256 = "1353f072efc9b6daff2262d4b126cf8fe505f13072374037e3321ecb3dee6f8b"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.13.4-1/whisk-runtime-1.13.4.tar.gz"
