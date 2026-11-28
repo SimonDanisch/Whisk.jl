@@ -117,6 +117,27 @@ function k12_rational()
     return x + sum(mixed)
 end
 
+# 13. Float16: WebAssembly has no such type, so it is computed as Float32 and rounded.
+#     Comparisons combined with other conditions are what LLVM 20's backend stumbles
+#     over (src/float16.jl); subnormals and NaN are where a detour over Float32 shows.
+function k13_float16()
+    values = Float16[0.1, -2.5, 3.75, 6.0e-5, 1.0e-7, 65504, -0.0, Inf, NaN, 1 / 3]
+    s = 0.0
+    for a in values, b in values
+        c = a * b + a / (abs(b) + Float16(1)) - rem(a, b == 0 ? Float16(1) : b)
+        isnan(c) || isinf(c) || (s += Float64(c))
+        s += (a < b) + 2 * (a == b) + 4 * (isnan(a) || b > 0)
+        s += issubnormal(a) + 8 * signbit(b)
+    end
+    for x in values
+        isfinite(x) || continue
+        s += Float64(sqrt(abs(x))) + Float64(floor(x)) + Float64(round(x)) + Float64(trunc(x))
+        s += reinterpret(UInt16, x) / 65536 + Float64(Float16(round(Int, clamp(x, -100, 100))))
+        s += Float64(fma(x, x, Float16(0.5))) + Float64(x^3)
+    end
+    return s + Float64(sum(Float16.(1:50) ./ Float16(7))) + Float64(maximum(sort(filter(isfinite, values))))
+end
+
 # name => function, in suite order
 const KERNELS = [
     "test_k01" => k01_arith,
@@ -131,6 +152,7 @@ const KERNELS = [
     "test_k10" => k10_comprehension,
     "test_k11" => k11_nan,
     "test_k12" => k12_rational,
+    "test_k13" => k13_float16,
 ]
 
 end # module

@@ -106,7 +106,7 @@ try
 
     @testset "kernels" begin
             file = joinpath(@__DIR__, "kernel_userfile.jl")
-            names = ["test_k" * lpad(index, 2, '0') for index in 1:12]
+            names = ["test_k" * lpad(index, 2, '0') for index in 1:13]
             wasm = Whisk.build(file, mktempdir(scratch); exports = names, warmup = join(names .* "()", "; "))
             native = native_module(file)
             results = run_exports(wasm, names)
