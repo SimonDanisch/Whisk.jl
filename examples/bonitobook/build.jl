@@ -29,6 +29,23 @@ function package_directory(package::AbstractString, dependency::AbstractString)
     return dirname(dirname(Base.locate_package(id)))
 end
 
+"""
+    read_at_run_time(directory) -> entries for the `files` of `Whisk.build`
+
+The directory `directory` of a package whose code reads files from it at run time, at
+the places the module looks for it.
+
+`Whisk` puts a path of one of the host's depots into the module's depot, which is where
+Julia's loader checks the files a package was compiled from. Code that names a file by
+where its source was when it was compiled (`@__DIR__`) opens the host's path instead,
+so a directory in a depot goes there as well. A package under development lies outside
+the depots, and the two are one place.
+"""
+function read_at_run_time(directory::AbstractString)
+    in_depot = any(depot -> startswith(directory, joinpath(depot, "")), DEPOT_PATH)
+    return in_depot ? [directory, directory => directory] : [directory]
+end
+
 "The texture atlases Makie keeps in its scratch space: glyphs it would otherwise render at startup."
 function makie_atlases()
     scratch = joinpath(first(DEPOT_PATH), "scratchspaces", "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a", "makie")
@@ -79,9 +96,10 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
     record_workload(mkpath(builddir))
     bonitobook = package_directory("BonitoBook")
     files = [
-        # BonitoBook reads its assets and templates at run time, next to its sources,
-        # and its widgets (BonitoWidgets) their scripts
-        joinpath(bonitobook, "src"), joinpath(bonitobook, "plugins"),
+        # BonitoBook reads its assets and templates at run time, next to its sources
+        read_at_run_time(joinpath(bonitobook, "src"))..., read_at_run_time(joinpath(bonitobook, "plugins"))...,
+        # the scripts of its widgets (BonitoWidgets) are part of their package image;
+        # Julia's loader checks that the files are there
         joinpath(package_directory("BonitoBook", "BonitoWidgets"), "assets"),
         makie_atlases()...,
         notebook => "/book/demo.md",
