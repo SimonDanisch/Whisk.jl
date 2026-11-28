@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Julia ${{ matrix.julia }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        # A wasm runtime exists per Julia release (Artifacts.toml), and an image carries
+        # the numbers of the operating system it was compiled on.
+        julia: ['1.12.7']
+        os: [ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia }}
+      # the tests run the modules they build: memory64, exception handling and
+      # JavaScript Promise Integration
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - uses: julia-actions/cache@v2
+      - uses: julia-actions/julia-buildpkg@v1
+      # as a user runs them: the tests compare a module's results with native Julia's,
+      # so native code is compiled with Julia's defaults
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          coverage: false
+          check_bounds: auto
