@@ -122,8 +122,11 @@ rm -f "$DIST/libwhiskrt.a"
 cp "$OUT/whisk_interpreter.o" "$DIST/interpreter.o"
 LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-ar" rcs "$DIST/libwhiskrt.a" \
   $(ls "$OUT"/*.o | grep -v '/whisk_interpreter\.o$')
-cp "$LIB"/crt1-reactor.o "$LIB"/libc.a "$LIB"/libsetjmp.a "$LIB"/libclang_rt.builtins.a \
+cp "$LIB"/crt1-reactor.o "$LIB"/libc.a "$LIB"/libclang_rt.builtins.a \
    "$LIB"/libwasi-emulated-signal.a "$LIB"/libwasi-emulated-process-clocks.a "$DIST/"
+# longjmp for LLVM 18's setjmp lowering; for later LLVMs src/whisk_sjlj.c has all of it
+rm -f "$DIST/libsetjmp.a"
+[ "${LLVM_VERSION%%.*}" -ge 19 ] || cp "$LIB/libsetjmp.a" "$DIST/"
 for archive in $RUNTIME_ARCHIVES; do      # the release's libraries: releases/<minor>.env
   cp "$LIB/$archive" "$DIST/"
 done

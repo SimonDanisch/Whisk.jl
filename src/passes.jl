@@ -67,6 +67,33 @@ function drop_host_cpu_hints!(mod::LLVM.Module)
 end
 
 """
+    declare_runtime_functions!(mod, runtime) -> count
+
+Declare as a function what the image declares as data and the runtime defines as a
+function.
+
+Native code takes the address of a function and of a variable the same way, and the
+image of Julia 1.13 names the function that unpacks it through a variable
+(`jl_image_unpack_uncomp`, in aotcompile.cpp). The address of a wasm function is its
+index in the function table, which only a reference to a function symbol gives.
+"""
+function declare_runtime_functions!(mod::LLVM.Module, runtime::Runtime)
+    count = 0
+    for variable in collect(globals(mod))
+        LLVM.isdeclaration(variable) || continue
+        symbol = name(variable)
+        # `nothing` for data, and for what the runtime does not define
+        signature = get(runtime.symbols, symbol, nothing)
+        signature === nothing && continue
+        name!(variable, "")
+        replace_uses!(variable, LLVM.Function(mod, symbol, llvm_type(signature)))
+        erase!(variable)
+        count += 1
+    end
+    return count
+end
+
+"""
     lower_setjmp!(mod) -> count
 
 Rename the `setjmp` Julia's exception-handler lowering calls to the plain C `setjmp`.
@@ -262,9 +289,15 @@ end
 "The names of the system image."
 ImageSymbols() = ImageSymbols("jlimage.", false)
 
-"The symbols Julia's loader asks an image's library for (staticdata.c, `get_image_buf`)."
-const IMAGE_LOADER_SYMBOLS = ("get_jl_RTLD_DEFAULT_handle_addr", "jl_system_image_size",
-                              "jl_system_image_data", "jl_image_pointers")
+"""
+The symbols Julia's loader asks an image's library for (staticdata.c, `get_image_buf`;
+from Julia 1.13 on also `jl_image_unpack_uncomp`), in the order of the fields of
+`whisk_image_t` (substrate/src/whisk_dl.c).
+"""
+const IMAGE_LOADER_SYMBOLS = VERSION < v"1.13-" ?
+    ("get_jl_RTLD_DEFAULT_handle_addr", "jl_system_image_size", "jl_system_image_data", "jl_image_pointers") :
+    ("get_jl_RTLD_DEFAULT_handle_addr", "jl_system_image_size", "jl_system_image_data", "jl_image_pointers",
+     "jl_system_image_checksum", "jl_image_unpack")
 
 """
     privatize_image_symbols!(mod, image)

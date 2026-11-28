@@ -58,20 +58,15 @@ end
 "Make every method recorded in the file `roots` an entry point of the image."
 function add_entrypoints(roots::String)
     signatures, unnamed = traced_signatures(read(roots, String))
-    added = 0
-    for signature in signatures
-        # what Base.Experimental.entrypoint does, for a signature instead of (f, types)
-        added += ccall(:jl_add_entrypoint, Int32, (Any,), signature)
-    end
-    println(stderr, "[whisk] warm-up: ", length(signatures), " dynamically dispatched methods recorded, ",
-            added, " added as entry points")
+    foreach(Base.Experimental.entrypoint, signatures)
+    println(stderr, "[whisk] warm-up: ", length(signatures), " dynamically dispatched methods recorded and made entry points")
     if !isempty(unnamed)
         println(stderr, "[whisk] ", length(unnamed), " recorded signatures could not be read back and were not added:")
         for line in unnamed
             println(stderr, "    ", line)
         end
     end
-    return added
+    return length(signatures)
 end
 
 """

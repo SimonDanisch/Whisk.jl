@@ -70,10 +70,8 @@ function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget())
             entry = if signature === nothing
                 LLVM.Constant[literal(name), GlobalVariable(mod, LLVM.Int8Type(), name), LLVM.null(pointer)]
             else
-                result = isempty(signature.results) ? LLVM.VoidType() : llvm_type(only(signature.results))
-                type = LLVM.FunctionType(result, LLVM.LLVMType[llvm_type(type) for type in signature.params])
                 letters = signature_string(signature, get(runtime.variadic, name, nothing))
-                LLVM.Constant[literal(name), LLVM.Function(mod, name, type),
+                LLVM.Constant[literal(name), LLVM.Function(mod, name, llvm_type(signature)),
                               get!(() -> literal(letters), signatures, letters)]
             end
             push!(entries, ConstantStruct(entry))

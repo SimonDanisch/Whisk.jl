@@ -99,12 +99,14 @@ build_pcre2() {
   cp "$P/src/config.h.generic" "$O/config.h"
   cp "$P/src/pcre2.h.generic" "$O/pcre2.h"
   cp "$P/src/pcre2_chartables.c.dist" "$O/pcre2_chartables.c"
-  for f in auto_possess chkdint compile config context convert dfa_match error extuni find_bracket \
-           jit_compile maketables match match_data newline ord2utf pattern_info script_run \
-           serialize string_utils study substitute substring tables ucd valid_utf xclass; do
+  # the library's source files: all but the table generator, the test programs and
+  # (up to 10.44) the parts that other files include
+  for source in "$P"/src/pcre2_*.c; do
+    f="$(basename "$source" .c)"
+    case "$f" in pcre2_dftables|pcre2_fuzzsupport|pcre2_jit_test|pcre2_jit_match|pcre2_jit_misc|pcre2_printint|pcre2_ucptables) continue;; esac
     cc -DHAVE_CONFIG_H -DPCRE2_CODE_UNIT_WIDTH=8 -DSUPPORT_UNICODE -DPCRE2_STATIC \
        -DHAVE_MEMMOVE=1 -DHAVE_STDINT_H=1 -DHAVE_INTTYPES_H=1 \
-       -I"$O" -I"$P/src" -c "$P/src/pcre2_$f.c" -o "$O/pcre2_$f.o" &
+       -I"$O" -I"$P/src" -c "$source" -o "$O/$f.o" &
   done
   cc -DHAVE_CONFIG_H -DPCRE2_CODE_UNIT_WIDTH=8 -DSUPPORT_UNICODE -DPCRE2_STATIC \
      -I"$O" -I"$P/src" -c "$O/pcre2_chartables.c" -o "$O/pcre2_chartables.o" &

@@ -1,23 +1,34 @@
 # Step 1: have stock Julia compile the program to a system image in bitcode form.
 
-"The build script `juliac` runs in its compile process; shipped with Julia."
-function juliac_buildscript()
-    script = joinpath(Sys.BINDIR, Base.DATAROOTDIR, "julia", "juliac", "juliac-buildscript.jl")
-    isfile(script) || error("""
-        juliac's build script was not found at $script.
-        Julia $VERSION does not ship it; Whisk currently supports Julia 1.12.""")
-    return script
-end
+"Where Julia keeps juliac's scripts, if it ships them: Julia 1.12 does."
+shipped_juliac_scripts() = joinpath(Sys.BINDIR, Base.DATAROOTDIR, "julia", "juliac")
 
 """
-The method patches juliac applies to Base and the standard libraries when it trims an
-image; shipped with Julia next to its build script.
+The directory of juliac's scripts: the build script that runs in its compile process,
+and the method patches it applies to Base and the standard libraries when it trims an
+image. From Julia 1.13 on they are part of the package JuliaC.
 """
-function juliac_trim_patches()
-    directory = dirname(juliac_buildscript())
-    patches = [joinpath(directory, name) for name in ("juliac-trim-base.jl", "juliac-trim-stdlib.jl")]
-    all(isfile, patches) || error("juliac's trim patches were not found in $directory")
-    return patches
+function juliac_scripts()
+    shipped = shipped_juliac_scripts()
+    isdir(shipped) && return shipped
+    juliac = Base.locate_package(Base.identify_package(Whisk, "JuliaC"))
+    return joinpath(dirname(juliac), "scripts")
+end
+
+"The build script `juliac` runs in its compile process."
+juliac_buildscript() = joinpath(juliac_scripts(), "juliac-buildscript.jl")
+
+"The method patches juliac applies to Base and the standard libraries when it trims an image."
+juliac_trim_patches() = [joinpath(juliac_scripts(), name) for name in ("juliac-trim-base.jl", "juliac-trim-stdlib.jl")]
+
+"""
+The arguments with which juliac's build script compiles `userfile` as a library with
+its `Base.@ccallable` functions as entry points: by position for the script Julia 1.12
+ships, by name for JuliaC's.
+"""
+function juliac_arguments(userfile::AbstractString)
+    isdir(shipped_juliac_scripts()) && return [userfile, "--output-lib", "true"]
+    return ["--scripts-dir", juliac_scripts(), "--source", userfile, "--output-lib", "--compile-ccallable"]
 end
 
 """
@@ -141,11 +152,11 @@ function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::R
     # the methods' source and metadata are left out. An untrimmed one keeps them.
     trim === :no || (cmd = `$cmd --strip-ir --strip-metadata --experimental --trim=$trim`)
     project === nothing || (cmd = `$cmd --project=$project`)
-    # Whisk's build program wraps juliac's (buildscript/buildscript.jl) and takes
-    # juliac's arguments (source file, output kind, compile ccallables), the roots,
-    # which native symbols the runtime provides, and where to list the source files
+    # Whisk's build program wraps juliac's (buildscript/buildscript.jl). It takes the
+    # roots, which native symbols the runtime provides, and where to list the source
+    # files; then juliac's arguments (source file, output kind, compile ccallables)
     program = joinpath(@__DIR__, "buildscript", "buildscript.jl")
-    cmd = `$cmd $program $(abspath(userfile)) --output-lib true $roots $(joinpath(runtime.dir, "symbols.txt")) $(image_sources(outdir))`
+    cmd = `$cmd $program $roots $(joinpath(runtime.dir, "symbols.txt")) $(image_sources(outdir)) $(juliac_arguments(abspath(userfile)))`
     cmd = addenv(cmd, "WHISK_JULIAC_BUILDSCRIPT" => juliac_buildscript())
     # the compiling process reports its own errors; a thrown ProcessFailedException
     # would only add the command line and environment

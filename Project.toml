@@ -5,6 +5,7 @@ authors = ["Simon Danisch"]
 
 [deps]
 Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
+JuliaC = "acedd4c2-ced6-4a15-accc-2607eb759ba2"
 LLD_jll = "d55e3150-da41-5e91-b323-ecfd1eec6109"
 LLVM = "929cbde3-209d-540e-8aea-75f648917ca0"
 LazyArtifacts = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
@@ -14,6 +15,7 @@ Zlib_jll = "83775a58-1f1d-513f-b197-d71354ab007a"
 
 [compat]
 Artifacts = "1"
+JuliaC = "0.3.12"
 LLVM = "9"
 LazyArtifacts = "1"
 TOML = "1"

@@ -20,6 +20,22 @@
 const LOOKUP_FUNCTIONS = ("ijl_load_and_lookup", "jl_load_and_lookup")
 
 """
+    defined_name(runtime, name) -> String or nothing
+
+The name under which `runtime` defines the C symbol that Julia code calls `name`, or
+`nothing` if it has none. A function that libjulia exports is defined in the runtime
+with an `i` in front (`ijl_gc_counted_malloc`; jl_exported_funcs.inc), and code may
+still ask for it by its public name (`cglobal(:jl_gc_counted_malloc)`). The lookup at
+run time knows that too (`whisk_find_symbol` in substrate/src/whisk_dl.c).
+"""
+function defined_name(runtime::Runtime, name::AbstractString)
+    haskey(runtime.symbols, name) && return String(name)
+    internal = "i" * name
+    startswith(name, "jl_") && haskey(runtime.symbols, internal) && return internal
+    return nothing
+end
+
+"""
     CcallBindings(modules, runtime)
 
 The foreign symbols a set of image modules binds lazily: for every pointer cache
@@ -58,8 +74,8 @@ function CcallBindings(modules::Vector{Vector{UInt8}}, runtime::Runtime)
         @dispose ctx = Context() begin
             mod = parse(LLVM.Module, bitcode)
             for lookup in lookup_calls(mod)
-                symbol = get(names, name(operands(lookup)[2]), nothing)
-                symbol !== nothing && haskey(runtime.symbols, symbol) || continue
+                symbol = looked_up(lookup, names, runtime)
+                symbol === nothing && continue
                 for cache in caches_of(lookup)
                     caches[name(cache)] = symbol
                 end
@@ -67,6 +83,12 @@ function CcallBindings(modules::Vector{Vector{UInt8}}, runtime::Runtime)
         end
     end
     return CcallBindings(caches, names, Channel{String}(Inf))
+end
+
+"The runtime's symbol that `lookup` asks for, or `nothing` if the runtime does not have it."
+function looked_up(lookup::LLVM.CallInst, names::Dict{String,String}, runtime::Runtime)
+    asked_for = get(names, name(operands(lookup)[2]), nothing)
+    return asked_for === nothing ? nothing : defined_name(runtime, asked_for)
 end
 
 "The contents of a constant C string, or `nothing` for any other constant."
@@ -135,8 +157,8 @@ function bind_ccalls!(mod::LLVM.Module, bindings::CcallBindings, runtime::Runtim
         end
     end
     for lookup in lookup_calls(mod)
-        symbol = get(bindings.names, name(operands(lookup)[2]), nothing)
-        symbol !== nothing && haskey(runtime.symbols, symbol) || continue
+        symbol = looked_up(lookup, bindings.names, runtime)
+        symbol === nothing && continue
         bind_value!(mod, lookup, symbol, bindings, runtime)
         count += 1
     end
@@ -348,6 +370,12 @@ function llvm_type(type::Symbol)
     type === :f32 && return LLVM.FloatType()
     type === :f64 && return LLVM.DoubleType()
     error("no C type is passed as wasm $type")
+end
+
+"The type of a function that has the wasm `signature`."
+function llvm_type(signature::WasmSignature)
+    result = isempty(signature.results) ? LLVM.VoidType() : llvm_type(only(signature.results))
+    return LLVM.FunctionType(result, LLVM.LLVMType[llvm_type(parameter) for parameter in signature.params])
 end
 
 "Convert an integer or pointer `value` to the integer or pointer type `wanted`."

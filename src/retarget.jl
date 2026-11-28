@@ -33,6 +33,19 @@ function julia_datalayout(tm::LLVM.TargetMachine)
 end
 
 """
+Julia's intrinsic lowering (`buildIntrinsicLoweringPipeline` in its pipeline.cpp, at
+optimization level 2 and above) as two pipelines: what runs before `LowerPTLS` and what
+runs after it. The passes are those of the running Julia, and so is their order: up to
+Julia 1.12 a pass lowers the exception handlers, which the code generator does itself
+from 1.13 on.
+"""
+const INTRINSIC_LOWERING = VERSION < v"1.13-" ?
+    ("function(LowerExcHandlers),RemoveNI,function(LateLowerGCFrame,FinalLowerGC,dse,gvn,sccp,dce)",
+     "RemoveJuliaAddrspaces,function(instcombine<no-verify-fixpoint>,simplifycfg)") :
+    ("RemoveNI,function(LateLowerGCFrame,FinalLowerGC,ExpandAtomicModify)",
+     "RemoveJuliaAddrspaces,function(dse,gvn,sccp,dce,instcombine<no-verify-fixpoint>,simplifycfg)")
+
+"""
     retarget(bitcode, bindings, runtime, target = WasmTarget(); optlevel = 3, image = ImageSymbols()) -> Vector{UInt8}
 
 Compile one module of a Julia image (as emitted by `emit_image`, or by precompiling a
@@ -61,6 +74,7 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
     strip_host_attributes!(mod)
     retarget_multiversioning!(mod, target)
     drop_host_cpu_hints!(mod)
+    declare_runtime_functions!(mod, runtime)
     bind_ccalls!(mod, bindings, runtime)
 
     # Julia's optimization pipeline (the one `julia --output-o` runs), with
@@ -73,11 +87,10 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
 
     # Julia's intrinsic lowering, in pipeline.cpp's order, with LowerPTLS replaced
     # by the wasm version.
-    run_passes!(mod, tm, "function(LowerExcHandlers),RemoveNI," *
-        "function(LateLowerGCFrame,FinalLowerGC,dse,gvn,sccp,dce)")
+    before_ptls, after_ptls = INTRINSIC_LOWERING
+    run_passes!(mod, tm, before_ptls)
     lower_ptls!(mod)
-    run_passes!(mod, tm, "RemoveJuliaAddrspaces," *
-        "function(instcombine<no-verify-fixpoint>,simplifycfg)")
+    run_passes!(mod, tm, after_ptls)
 
     # all pointers are plain now: vectorize for wasm SIMD, then Julia's cleanup stage
     run_passes!(mod, tm, "function(loop-vectorize,slp-vectorizer,instcombine<no-verify-fixpoint>," *

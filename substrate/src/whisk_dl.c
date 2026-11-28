@@ -242,10 +242,12 @@ static void *system_image_symbol(const char *symbol) JL_NOTSAFEPOINT
 #endif
 }
 
-// The address of `symbol` in the module (`handle` is SELF) or in a package image.
+// The address of `symbol` in the module or in a package image. The module is SELF and
+// also the default handle, NULL, with which Julia is started on an image that is
+// linked into the program (jl_init_with_image_handle).
 static void *find_in(jl_libhandle handle, const char *symbol) JL_NOTSAFEPOINT
 {
-    if (handle == SELF) {
+    if (handle == SELF || handle == NULL) {
         void *address = system_image_symbol(symbol);
         return address != NULL ? address : find_address(symbol);
     }

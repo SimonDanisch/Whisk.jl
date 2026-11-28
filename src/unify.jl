@@ -82,8 +82,7 @@ function unify_declaration!(mod::LLVM.Module, f::LLVM.Function, signature::WasmS
         instruction isa LLVM.CallInst && LLVM.called_operand(instruction) == f || return false
         push!(calls, instruction)
     end
-    type = LLVM.FunctionType(isempty(signature.results) ? LLVM.VoidType() : llvm_type(only(signature.results)),
-                             LLVM.LLVMType[llvm_type(parameter) for parameter in signature.params])
+    type = llvm_type(signature)
     adapted = LLVM.CallInst[adapt_call!(call, symbol, signature, notes; coerced_struct_result = false) for call in calls]
     # a call adapt_call! could not handle keeps its own type and would still disagree
     all(call -> wasm_signature(LLVM.called_type(call)) == signature, adapted) || return false
