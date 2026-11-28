@@ -9,9 +9,10 @@ was compiled to one WebAssembly module by
 too: a cell is parsed, evaluated and plotted in this tab. You can switch off your
 network and carry on.
 
-**Running cells.** Press ▶ in the toolbar to run all cells, or click into one and press
-`Shift+Enter`. Every cell can be edited, and the `+` between two cells adds a new one.
-Running all of them takes a few seconds.
+**Running cells.** Press ▶ in the toolbar to run all cells. To run one, click into it and
+press `Shift+Enter`, or use the ▶ among the cell's own buttons: they appear when the
+mouse is over the cell, and on a phone when you tap it. Every cell can be edited, and
+the `+` between two cells adds a new one. Running all of them takes a few seconds.
 
 ## A plot
 
@@ -49,7 +50,8 @@ end
 ## Three dimensions
 
 The Lorenz attractor, integrated by a loop written right here. Drag the plot to rotate
-it, scroll to zoom.
+it, scroll to zoom. On a phone, tap the plot first: until then a finger on it scrolls
+the page.
 
 ```julia (editor=true, logging=false, output=true)
 function lorenz(n; sigma = 10.0, rho = 28.0, beta = 8 / 3, dt = 0.01)

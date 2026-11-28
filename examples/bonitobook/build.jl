@@ -16,6 +16,19 @@
 
 using Whisk
 
+"""
+    package_directory(package) -> directory
+    package_directory(package, dependency) -> directory
+
+Where the sources of `package` are, a package of the active project; or those of
+`dependency`, a package that `package` depends on.
+"""
+package_directory(package::AbstractString) = dirname(dirname(Base.find_package(package)))
+function package_directory(package::AbstractString, dependency::AbstractString)
+    id = Base.identify_package(Base.identify_package(package), dependency)
+    return dirname(dirname(Base.locate_package(id)))
+end
+
 "The texture atlases Makie keeps in its scratch space: glyphs it would otherwise render at startup."
 function makie_atlases()
     scratch = joinpath(first(DEPOT_PATH), "scratchspaces", "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a", "makie")
@@ -64,10 +77,12 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
                          part_size::Integer = 20 * 2^20)
     # first: running the notebooks also makes Makie write the atlases, where it has none yet
     record_workload(mkpath(builddir))
-    bonitobook = dirname(dirname(Base.find_package("BonitoBook")))
+    bonitobook = package_directory("BonitoBook")
     files = [
-        # BonitoBook reads its assets and templates at run time, next to its sources
+        # BonitoBook reads its assets and templates at run time, next to its sources,
+        # and its widgets (BonitoWidgets) their scripts
         joinpath(bonitobook, "src"), joinpath(bonitobook, "plugins"),
+        joinpath(package_directory("BonitoBook", "BonitoWidgets"), "assets"),
         makie_atlases()...,
         notebook => "/book/demo.md",
     ]
