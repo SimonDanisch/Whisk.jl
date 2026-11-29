@@ -1,57 +1,131 @@
 # Julia in your browser
 
-Nothing on this page talks to a server. Your browser has just downloaded Julia itself:
-its runtime with the garbage collector and the task scheduler, an interpreter, BLAS and
-LAPACK, and about 330 packages, among them [Makie](https://docs.makie.org). All of it
-was compiled to one WebAssembly module by
-[Whisk](https://github.com/SimonDanisch/Whisk.jl). The notebook you are looking at is
-[BonitoBook](https://github.com/SimonDanisch/BonitoBook.jl), and it runs in that module
-too: a cell is parsed, evaluated and plotted in this tab. You can switch off your
-network and carry on.
+Everything on this page is computed in this tab: Julia's own runtime, BLAS and LAPACK,
+[Makie](https://docs.makie.org) and about 330 packages, compiled to one WebAssembly
+module by [Whisk](https://github.com/SimonDanisch/Whisk.jl), with
+[BonitoBook](https://github.com/SimonDanisch/BonitoBook.jl) as the notebook. No server
+takes part: you can switch off your network and carry on.
 
-**Running cells.** Press ▶ in the toolbar to run all cells. To run one, click into it and
-press `Shift+Enter`, or use the ▶ among the cell's own buttons: they appear when the
-mouse is over the cell, and on a phone when you tap it. Every cell can be edited, and
-the `+` between two cells adds a new one. Running all of them takes a few seconds.
+## A fractal that follows your hand
 
-## A plot
-
-Makie computes the plot in the module and draws it with WebGL. Change the function and
-run the cell again.
+Every move of a slider iterates `z = z² + c` sixty times for 144 000 complex numbers,
+in Julia, and Makie draws the Julia set with WebGL.
 
 ```julia (editor=true, logging=false, output=true)
 using WGLMakie
-xs = range(0, 4pi; length = 200)
-ys = sin.(xs) .* exp.(-xs ./ 8)
-lines(xs, ys; linewidth = 3, axis = (; title = "computed in the browser"))
+App() do
+    cr, ci = Bonito.Slider(-1:0.005:1; value = -0.8), Bonito.Slider(-1:0.005:1; value = 0.155)
+    xs, ys = range(-1.7, 1.7; length = 480), range(-1.05, 1.05; length = 300)
+    escape = map(cr.value, ci.value) do a, b
+        z = complex.(xs, ys')
+        steps = zeros(Float32, size(z))
+        for _ in 1:60
+            z .= z .* z .+ complex(a, b)
+            steps .+= abs2.(z) .< 4
+        end
+        steps
+    end
+    fig = Figure(size = (760, 470), figure_padding = 4)
+    ax = Axis(fig[1, 1]; aspect = DataAspect())
+    hidedecorations!(ax)
+    heatmap!(ax, xs, ys, escape; colormap = :inferno, interpolate = true)
+    DOM.div("c = ", cr.value, " + ", ci.value, "i ", cr, ci, fig)
+end
 ```
 
-## A plot that reacts
+Every cell on this page is live. Change the code and press `Shift+Enter` in the cell,
+or use the ▶ among the cell's buttons (they appear when the mouse is over a cell, and
+on a phone when you tap it). ▶ in the toolbar runs all cells, and the `+` between two
+cells adds a new one.
 
-The sliders live in the page. The function they call is Julia code in the module: it
-computes the new curve on every move.
+## A surface in motion
+
+A task advances the time thirty times a second; each frame is a new surface of 6400
+points. Drag to rotate it while it moves, scroll to zoom. On a phone, tap the plot
+first: until then a finger on it scrolls the page.
 
 ```julia (editor=true, logging=false, output=true)
-App() do
-    frequency = Bonito.Slider(1:0.25:12; value = 3)
-    damping = Bonito.Slider(0:0.02:0.6; value = 0.12)
-    xs = range(0, 4pi; length = 400)
-    wave = map(frequency.value, damping.value) do f, d
-        sin.(f .* xs) .* exp.(-d .* xs)
+App() do session
+    grid = range(-12f0, 12f0; length = 80)
+    radius = hypot.(grid, grid')
+    clock = Observable(0f0)
+    height = map(t -> sin.(radius .- t) ./ (1 .+ radius ./ 3), clock)
+    fig = Figure(size = (760, 460), figure_padding = 4)
+    ax = Axis3(fig[1, 1]; aspect = (1, 1, 0.35), elevation = 0.5, azimuth = 0.9,
+               limits = (nothing, nothing, (-1, 1)), protrusions = 0)
+    hidedecorations!(ax)
+    surface!(ax, grid, grid, height; colormap = :deep, colorrange = (-0.6, 0.9))
+    play = Bonito.Button("▶ play again")
+    frames = Observable(0)
+    function animate()
+        frames[] > 0 && return
+        frames[] = 360
+        @async while frames[] > 0 && isopen(session)
+            clock[] += 0.12f0
+            frames[] -= 1
+            sleep(1 / 30)
+        end
     end
-    fig = Figure(size = (720, 320))
-    ax = Axis(fig[1, 1]; title = "move the sliders")
-    lines!(ax, xs, wave; linewidth = 3)
-    ylims!(ax, -1.1, 1.1)
-    DOM.div("frequency ", frequency, " damping ", damping, fig)
+    on(_ -> animate(), play.value)
+    animate()
+    DOM.div(fig, play)
+end
+```
+
+## A simulation that never repeats
+
+Two chemicals that diffuse and react (the Gray-Scott model) grow from a few seeds into
+a coral. The loop below takes 40 steps of the simulation for every frame. `feed` and
+`kill` decide what kind of pattern lives, also while it runs: try `feed` 0.037 with
+`kill` 0.065 for spots that divide like cells, or 0.029 with 0.057 for a maze.
+
+```julia (editor=true, logging=false, output=true)
+App() do session
+    n = 160
+    feed = Bonito.Slider(0.01:0.001:0.08; value = 0.055)
+    kill = Bonito.Slider(0.045:0.001:0.07; value = 0.062)
+    u, v = ones(Float32, n, n), zeros(Float32, n, n)
+    for _ in 1:24                                   # a few seeds
+        i, j = rand(10:n-10), rand(10:n-10)
+        v[i-3:i+3, j-3:j+3] .= 0.5f0
+        u[i-3:i+3, j-3:j+3] .= 0.25f0
+    end
+    neighbours(a) = circshift(a, (1, 0)) .+ circshift(a, (-1, 0)) .+ circshift(a, (0, 1)) .+ circshift(a, (0, -1)) .- 4 .* a
+    function step!(f, k)
+        reaction = u .* v .* v
+        u .+= 0.16f0 .* neighbours(u) .- reaction .+ f .* (1 .- u)
+        v .+= 0.08f0 .* neighbours(v) .+ reaction .- (f + k) .* v
+    end
+    picture = Observable(copy(v))
+    fig = Figure(size = (560, 560), figure_padding = 4)
+    ax = Axis(fig[1, 1]; aspect = DataAspect())
+    hidedecorations!(ax)
+    heatmap!(ax, picture; colormap = :magma, colorrange = (0, 0.4), interpolate = true)
+    more = Bonito.Button("▶ run on")
+    frames = Observable(0)
+    function simulate()
+        frames[] > 0 && return
+        frames[] = 900
+        @async while frames[] > 0 && isopen(session)
+            f, k = Float32(feed.value[]), Float32(kill.value[])
+            for _ in 1:40
+                step!(f, k)
+            end
+            picture[] = v
+            frames[] -= 1
+            sleep(1 / 30)
+        end
+    end
+    on(_ -> simulate(), more.value)
+    simulate()
+    DOM.div("feed ", feed, " kill ", kill, fig, more)
 end
 ```
 
 ## Three dimensions
 
 The Lorenz attractor, integrated by a loop written right here. Drag the plot to rotate
-it, scroll to zoom. On a phone, tap the plot first: until then a finger on it scrolls
-the page.
+it.
 
 ```julia (editor=true, logging=false, output=true)
 function lorenz(n; sigma = 10.0, rho = 28.0, beta = 8 / 3, dt = 0.01)
@@ -66,20 +140,41 @@ function lorenz(n; sigma = 10.0, rho = 28.0, beta = 8 / 3, dt = 0.01)
     end
     return points
 end
-lines(lorenz(5000); color = 1:5000, colormap = :turbo, linewidth = 2)
+lines(lorenz(6000); color = 1:6000, colormap = :turbo, linewidth = 2)
 ```
 
 ## Linear algebra
 
 The eigenvalues of a random matrix fill a disk (the circular law). LAPACK computes
-them, compiled to WebAssembly like everything else.
+them, compiled to WebAssembly like everything else; the title says how long it took.
 
 ```julia (editor=true, logging=false, output=true)
 using LinearAlgebra
-n = 300
-values = eigvals(randn(n, n) ./ sqrt(n))
-scatter(real.(values), imag.(values); markersize = 7,
-        axis = (; aspect = DataAspect(), title = "eigenvalues of a random matrix"))
+n = 400
+seconds = @elapsed values = eigvals(randn(n, n) ./ sqrt(n))
+scatter(real.(values), imag.(values); markersize = 6, color = abs.(values), colormap = :viridis,
+        axis = (; aspect = DataAspect(), title = "$n eigenvalues in $(round(Int, 1000 * seconds)) ms"))
+```
+
+## One figure, several views
+
+A figure is a grid of axes, as in Makie everywhere else: a surface, the same function
+as contour lines over a heat map with its color bar, and two histograms.
+
+```julia (editor=true, logging=false, output=true)
+xs = ys = range(-3, 3; length = 90)
+x, y = xs, ys'
+peaks = @. 3 * (1 - x)^2 * exp(-x^2 - (y + 1)^2) - 10 * (x / 5 - x^3 - y^5) * exp(-x^2 - y^2) -
+           exp(-(x + 1)^2 - y^2) / 3
+fig = Figure(size = (760, 620))
+surface(fig[1, 1], xs, ys, peaks; colormap = :viridis, axis = (; type = Axis3, title = "surface"))
+ax, map2d = heatmap(fig[1, 2], xs, ys, peaks; colormap = :viridis, axis = (; title = "heat map and contours"))
+contour!(ax, xs, ys, peaks; color = :white, levels = 12, linewidth = 1)
+Colorbar(fig[1, 3], map2d)
+samples = randn(5000)
+hist(fig[2, 1], samples; bins = 50, color = (:teal, 0.8), axis = (; title = "5000 normal numbers"))
+hist(fig[2, 2:3], cumsum(randn(5000)) ./ 30; bins = 50, color = (:orange, 0.8), axis = (; title = "where a random walk has been"))
+fig
 ```
 
 ## Numbers of any size
@@ -94,13 +189,25 @@ factorial(big(60)), big(2)^127 - 1
 BigFloat(pi; precision = 600)
 ```
 
-## What is fast and what is slow
+## How fast is it
 
-There is no compiler in the page. What was compiled ahead of time runs at full speed:
-the packages' own precompiled code, and everything this notebook does, because it was
-run once when the page was built and what Julia compiled for it then went into the
-module. Code that is new to the module, such as a function you write in a cell, runs
-in Julia's interpreter, which takes about a microsecond per operation.
+Library code runs as compiled WebAssembly. These are the times in your browser, in
+milliseconds, for a matrix product, a system of equations, and sorting and adding a
+million numbers:
+
+```julia (editor=true, logging=false, output=true)
+A = rand(400, 400)
+million = rand(10^6)
+milliseconds(seconds) = round(1000 * seconds; digits = 1)
+(; product_400x400 = milliseconds(@elapsed A * A), solve_400x400 = milliseconds(@elapsed A \ million[1:400]),
+   sort_million = milliseconds(@elapsed sort(million)), sum_million = milliseconds(@elapsed sum(million)))
+```
+
+There is no compiler in the page, though. What was compiled ahead of time runs at full
+speed: the packages' own code, and everything this notebook does, because it was run
+once when the page was built and what Julia compiled for it then went into the module.
+Code that is new to the module, such as a function you write in a cell, runs in Julia's
+interpreter, which takes about a microsecond per operation:
 
 ```julia (editor=true, logging=false, output=true)
 x = rand(100_000)
@@ -116,23 +223,25 @@ interpreted = @elapsed mysum(x)     # written in this cell, run by the interpret
 (; compiled, interpreted, factor = round(Int, interpreted / compiled))
 ```
 
-So keep your own loops short and let library functions do the heavy work: `sum`,
-`sort`, `A * B`, `A \ b`, `eigen`, `svd` and what Makie does with your data are all
-compiled.
+So let library functions do the heavy work, as the cells above do: a line like
+`z .= z .* z .+ c` is one call of compiled code for the whole array, and so are `sum`,
+`sort`, `A * B`, `A \ b`, `eigen` and what Makie does with your data.
 
 ## What to expect
 
 **Works**
 
-- Makie through WGLMakie: `lines`, `scatter`, `heatmap`, `surface`, `meshscatter`,
-  `barplot`, `hist`, `density`, `band`, `pie`, `poly`, figures with several axes,
-  legends and colorbars, `Axis3`, and 3D scenes you can rotate
-- Bonito widgets and apps in a cell, as in the slider example
+- Makie through WGLMakie: `lines`, `scatter`, `heatmap`, `contour`, `surface`,
+  `meshscatter`, `barplot`, `hist`, `density`, `band`, `pie`, `poly`, figures with
+  several axes, legends and color bars, `Axis3`, and 3D scenes you can rotate
+- Bonito widgets and apps in a cell: sliders, buttons, anything built from `DOM`
 - `LinearAlgebra`, `Statistics`, `Random`, `Dates`, `Printf` and the other standard
   libraries
-- tasks, `@async`, `sleep` and timers
+- tasks, `@async`, `sleep` and timers, as in the animations above
 - `BigInt`, `BigFloat`
 - files, in a file system that lives in memory until you reload the page
+- the notebook itself: edit its style with the paint can in the toolbar, open the
+  outline, export it
 
 **Slow**
 
@@ -152,17 +261,11 @@ compiled.
 
 ## Things to try
 
-Run the first cell before these: it holds the `using WGLMakie` they need. Then add a
-cell with `+` and paste one:
+Add a cell with `+` and paste one of these:
 
 ```julia
 grid = range(-3, 3; length = 60)
 heatmap(grid, grid, [sin(x) * cos(y) for x in grid, y in grid])
-```
-
-```julia
-grid = -2:0.2:2
-surface(grid, grid, [exp(-(x^2 + y^2)) for x in grid, y in grid])
 ```
 
 ```julia
@@ -184,11 +287,6 @@ meshscatter(rand(Point3f, 50); markersize = 0.05, color = rand(50))
 
 ```julia
 hist(randn(2000); bins = 40)
-```
-
-```julia
-A = rand(500, 500)
-@elapsed A * A
 ```
 
 ```julia

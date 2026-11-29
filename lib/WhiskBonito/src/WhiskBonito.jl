@@ -95,11 +95,23 @@ end
 
 """
     serve_page(app::App)
+    serve_page(loaded, app::App)
 
 Render `app`, hand the page to the page that hosts this module, and pass the
 frontend's messages to the app's session: until the page is closed.
+
+`loaded(session)` is called, in a task of its own, when the page has loaded the app:
+the place to start what the reader should find running.
 """
-serve_page(app::App) = relay(open_page(app), WhiskHost.messages())
+function serve_page(loaded, app::App)
+    session = open_page(app)
+    Base.errormonitor(@async begin
+        Bonito.wait_for_ready(session)
+        loaded(session)
+    end)
+    return relay(session, WhiskHost.messages())
+end
+serve_page(app::App) = serve_page(Returns(nothing), app)
 
 """
 The frontend of a session that [`exercise`](@ref) serves: a page that is not there.

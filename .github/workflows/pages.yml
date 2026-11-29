@@ -5,6 +5,8 @@ name: Demo site
 # request builds the site and keeps it as an artifact of the run (`github-pages`), to
 # download and look at.
 
+# The page is rebuilt for every change of what it is made of: the example, Whisk itself
+# with its loader and its packages, and the runtime it links (Artifacts.toml).
 on:
   workflow_dispatch:
   push:
@@ -12,11 +14,19 @@ on:
     paths:
       - 'examples/bonitobook/**'
       - 'lib/**'
+      - 'src/**'
+      - 'js/**'
+      - 'Project.toml'
+      - 'Artifacts.toml'
       - '.github/workflows/pages.yml'
   pull_request:
     paths:
       - 'examples/bonitobook/**'
       - 'lib/**'
+      - 'src/**'
+      - 'js/**'
+      - 'Project.toml'
+      - 'Artifacts.toml'
       - '.github/workflows/pages.yml'
 
 permissions:
@@ -46,6 +56,12 @@ jobs:
             @time build_book_page("site/bonitobook"; builddir = "build")'
           du -sh site/bonitobook build
           ls -l site/bonitobook
+      # the address of the site itself leads to the page
+      - name: Redirect the site's root to the page
+        run: |
+          printf '%s\n' '<!doctype html>' '<meta charset="utf-8">' '<title>Whisk</title>' \
+            '<meta http-equiv="refresh" content="0; url=bonitobook/">' \
+            '<a href="bonitobook/">Julia in your browser</a>' > site/index.html
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

@@ -22,11 +22,14 @@ export serve_book
     serve_book(path)
 
 Open the notebook at `path` (Markdown or Jupyter) and serve it to the page that hosts
-this module, until the page is closed.
+this module, until the page is closed. Its cells are run once the page shows it, so a
+reader finds the results and not a list of code to run.
 """
 function serve_book(path::AbstractString)
     book = BonitoBook.create_book(path)
-    serve_page(App(() -> book; title = first(splitext(basename(path)))))
+    serve_page(App(() -> book; title = first(splitext(basename(path))))) do session
+        BonitoBook.run_all!(book)
+    end
     return nothing
 end
 

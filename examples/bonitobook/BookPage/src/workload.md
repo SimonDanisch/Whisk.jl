@@ -143,6 +143,78 @@ sin.(f .* xs) .* exp.(-d .* xs)
 Point3f(1.0, 2.0, 3.0)
 ```
 
+The widgets of the page's notebook belong to its apps. Here the same apps have theirs
+in global variables, which `workload.jl` finds: it moves the sliders and presses the
+buttons.
+
+```julia (editor=true, logging=false, output=true)
+cr, ci = Bonito.Slider(-1:0.005:1; value = -0.8), Bonito.Slider(-1:0.005:1; value = 0.155)
+fx, fy = range(-1.7, 1.7; length = 480), range(-1.05, 1.05; length = 300)
+escape = map(cr.value, ci.value) do a, b
+    z = complex.(fx, fy')
+    steps = zeros(Float32, size(z))
+    for _ in 1:60
+        z .= z .* z .+ complex(a, b)
+        steps .+= abs2.(z) .< 4
+    end
+    steps
+end
+App() do
+    fig = Figure(size = (760, 470), figure_padding = 4)
+    ax = Axis(fig[1, 1]; aspect = DataAspect())
+    hidedecorations!(ax)
+    heatmap!(ax, fx, fy, escape; colormap = :inferno, interpolate = true)
+    DOM.div("c = ", cr.value, " + ", ci.value, "i ", cr, ci, fig)
+end
+```
+
+```julia (editor=true, logging=false, output=true)
+play = Bonito.Button("▶ play again")
+clock = Observable(0f0)
+on(_ -> (clock[] += 0.12f0), play.value)
+App() do
+    grid = range(-12f0, 12f0; length = 80)
+    radius = hypot.(grid, grid')
+    height = map(t -> sin.(radius .- t) ./ (1 .+ radius ./ 3), clock)
+    fig = Figure(size = (760, 460), figure_padding = 4)
+    ax = Axis3(fig[1, 1]; aspect = (1, 1, 0.35), elevation = 0.5, azimuth = 0.9,
+               limits = (nothing, nothing, (-1, 1)), protrusions = 0)
+    hidedecorations!(ax)
+    surface!(ax, grid, grid, height; colormap = :deep, colorrange = (-0.6, 0.9))
+    DOM.div(fig, play)
+end
+```
+
+The lines of those apps and of the simulation, each on its own:
+
+```julia (editor=true, logging=false, output=true)
+z = complex.(fx, fy')
+steps = zeros(Float32, size(z))
+c = complex(-0.8, 0.155)
+z .= z .* z .+ c
+steps .+= abs2.(z) .< 4
+grid = range(-12f0, 12f0; length = 80)
+radius = hypot.(grid, grid')
+t = 0.5f0
+sin.(radius .- t) ./ (1 .+ radius ./ 3)
+```
+
+```julia (editor=true, logging=false, output=true)
+u, v = ones(Float32, 160, 160), zeros(Float32, 160, 160)
+i, j = rand(10:150), rand(10:150)
+v[i-3:i+3, j-3:j+3] .= 0.5f0
+u[i-3:i+3, j-3:j+3] .= 0.25f0
+spread = circshift(u, (1, 0)) .+ circshift(u, (-1, 0)) .+ circshift(u, (0, 1)) .+ circshift(u, (0, -1)) .- 4 .* u
+f, k = Float32(0.037), Float32(0.065)
+reaction = u .* v .* v
+u .+= 0.16f0 .* spread .- reaction .+ f .* (1 .- u)
+v .+= 0.08f0 .* spread .+ reaction .- (f + k) .* v
+picture = Observable(copy(v))
+picture[] = v
+milliseconds(seconds) = round(1000 * seconds; digits = 1)
+milliseconds(0.0123)
+```
+
 ```julia (editor=true, logging=false, output=true)
 error("an error in a cell")
 ```
