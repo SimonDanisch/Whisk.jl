@@ -29,6 +29,14 @@ private:
     size_t bytes = 0;
 };
 
+// The addresses of `symbols`, as soon as they are in `state`: the lookup the layer
+// makes for what an object refers to. Julia's JIT defines it (the patch of
+// jitlayers.cpp), because how one waits for an answer is its business: its tasks run
+// where they are dispatched in one release and from a queue in the next.
+llvm::Expected<llvm::orc::SymbolMap> whisk_lookup(llvm::orc::ExecutionSession &ES,
+                                                  const llvm::orc::JITDylibSearchOrder &order,
+                                                  llvm::orc::SymbolLookupSet symbols, llvm::orc::SymbolState state);
+
 // What code generation for wasm needs of a module of Julia code before the backend
 // sees it; the JIT calls this last.
 void whisk_prepare_module(llvm::Module &M);

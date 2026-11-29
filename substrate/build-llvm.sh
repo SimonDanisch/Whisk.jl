@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build LLVM, with the WebAssembly backend only, and lld for wasm64: the compiler of a
-# module that compiles at run time. A module that only runs what it was built with
-# needs none of this.
+# Build LLVM, with the WebAssembly backend only, and Julia's code generator for wasm64:
+# the compiler of a module that compiles at run time. A module that only runs what it
+# was built with needs none of this.
 #
 #   ./build-llvm.sh              all steps
 #   ./build-llvm.sh cxx llvm     these only
@@ -15,13 +15,12 @@
 #   cxx      libc++ and libc++abi for wasm64, without exceptions, on the C library's
 #            stand-in for threads (LLVM is C++ throughout; the runtime itself only
 #            needs libc++'s headers, build-deps.sh cxx)
-#   llvm     the libraries of LLVM and lld
-#   codegen  (not part of "all" yet) Julia's code generator, built against them, with
-#            Whisk's linker of the code it compiles (compiler/)
-#   probe    (not part of "all") a module of LLVM and lld alone that compiles a function
-#            and links it, run in node: whether the compiler works on wasm64
-# Output: work/<release>/llvm-wasm (the libraries in lib/, the headers in include/ and
-# in the source), and libc++ in work/<release>/llvm-cxx/install.
+#   llvm     the libraries of LLVM
+#   codegen  Julia's code generator, built against them, with Whisk's linker of the
+#            code it compiles (compiler/), and all of it as one object
+# Output: dist/<release>/compiler/compiler.o. On the way: work/<release>/llvm-wasm (the
+# libraries in lib/, the headers in include/ and in the source), and libc++ in
+# work/<release>/llvm-cxx/install.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/env.sh"
@@ -36,11 +35,20 @@ JOBS="$(nproc)"
 TARGET=wasm64-wasip1
 LIB="$WHISK_SYSROOT/lib/$TARGET"
 
+# Only what is built is checked out: LLVM itself and the C++ library, without their
+# tests. The whole repository is 150 000 files, more than half of them tests.
 fetch_source() {
   [ -d "$SRC/llvm" ] && return 0
   rm -rf "$SRC"
-  git clone --quiet --depth 1 --branch "$LLVM_BRANCH" https://github.com/JuliaLang/llvm-project.git "$SRC"
-  git -C "$SRC" apply "$HERE/patches/llvm-${LLVM_VERSION%%.*}-wasi.patch"
+  git clone --quiet --depth 1 --branch "$LLVM_BRANCH" --filter=blob:none --no-checkout \
+    https://github.com/JuliaLang/llvm-project.git "$SRC"
+  git -C "$SRC" sparse-checkout set --no-cone \
+    '/llvm/' '/libcxx/' '/libcxxabi/' '/libc/' '/runtimes/' '/cmake/' '/third-party/' \
+    '!/llvm/test/' '!/llvm/unittests/' '!/llvm/docs/' '!/llvm/benchmarks/' '!/llvm/examples/' \
+    '!/libcxx/test/' '!/libcxxabi/test/' '!/libc/test/'
+  git -C "$SRC" checkout --quiet
+  # (the WASI patch also changes clang, which is not checked out)
+  git -C "$SRC" apply --exclude='clang/*' "$HERE/patches/llvm-${LLVM_VERSION%%.*}-wasi.patch"
   git -C "$SRC" apply "$HERE/patches/llvm-wasm-jit.patch"
 }
 
@@ -79,8 +87,9 @@ make_tools() {
 # what LLVM's support library and libc++ expect of a POSIX system. Programs are linked
 # for real in the checks of what the C library has, with the libraries named in full
 # (clang looks for its runtime library elsewhere).
-# (llvm/stdint64.h: the constants of 64-bit integers with the types of those integers)
-EMULATED="-D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_PTHREAD -include $HERE/llvm/stdint64.h"
+# (llvm/stdint64.h: the constants of 64-bit integers with the types of those integers;
+# include/: resource limits, which the C library does not declare)
+EMULATED="-D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_PTHREAD -include $HERE/llvm/stdint64.h -I$HERE/include"
 EMULATED_LIBS="-lc -lwasi-emulated-signal -lwasi-emulated-mman -lwasi-emulated-process-clocks -lwasi-emulated-pthread"
 toolchain_file() {
   local file="$WORK/llvm-toolchain-$1.cmake"
@@ -133,14 +142,14 @@ build_cxx() {
 }
 
 build_llvm() {
-  [ -f "$OUT/lib/libLLVMOrcJIT.a" ] && [ -f "$OUT/lib/liblldWasm.a" ] && return 0
+  [ -f "$OUT/lib/libLLVMOrcJIT.a" ] && return 0
   make_tools
   local toolchain
   toolchain="$(toolchain_file llvm "-nostdinc++ -isystem $CXX/install/include/c++/v1" "$CXX/install/lib/libc++.a $CXX/install/lib/libc++abi.a")"
   cmake -S "$SRC/llvm" -B "$OUT" -G "Unix Makefiles" \
     -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_BUILD_TYPE=Release \
     -DLLVM_NATIVE_TOOL_DIR="$NATIVE/bin" -DLLVM_TABLEGEN="$NATIVE/bin/llvm-tblgen" \
-    -DLLVM_ENABLE_PROJECTS=lld -DLLVM_TARGETS_TO_BUILD=WebAssembly \
+    -DLLVM_TARGETS_TO_BUILD=WebAssembly \
     -DLLVM_DEFAULT_TARGET_TRIPLE=wasm64-unknown-wasi -DLLVM_HOST_TRIPLE=wasm64-unknown-wasi \
     -DLLVM_BUILD_SHARED_LIBS=OFF -DLLVM_ENABLE_PIC=OFF -DLLVM_ENABLE_THREADS=OFF \
     -DLLVM_BUILD_TOOLS=OFF -DLLVM_INCLUDE_TOOLS=ON -DLLVM_BUILD_UTILS=OFF -DLLVM_INCLUDE_UTILS=OFF \
@@ -151,9 +160,9 @@ build_llvm() {
     -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DLLVM_ENABLE_PLUGINS=OFF -DLLVM_ENABLE_BINDINGS=OFF \
     -DLLVM_ENABLE_ASSERTIONS="$([ "$ASSERTS" = "1" ] && echo ON || echo OFF)" -DLLVM_ENABLE_RTTI=OFF -DLLVM_ENABLE_EH=OFF \
     > "$WORK/llvm-wasm-configure.log" 2>&1 || { tail -40 "$WORK/llvm-wasm-configure.log"; exit 1; }
-  # every library of LLVM (Julia's code generator uses most of them) and the WebAssembly
-  # flavor of lld; -k: all the errors of a first build at once
-  make -C "$OUT" -k -j"$JOBS" llvm-libraries lldWasm lldCommon \
+  # every library of LLVM (Julia's code generator uses most of them); -k: all the
+  # errors of a first build at once
+  make -C "$OUT" -k -j"$JOBS" llvm-libraries \
     > "$WORK/llvm-wasm-build.log" 2>&1 \
     || { grep -n "error:" "$WORK/llvm-wasm-build.log" | head -40; tail -5 "$WORK/llvm-wasm-build.log"; exit 1; }
   ls "$OUT/lib" | wc -l
@@ -211,22 +220,7 @@ build_codegen() {
   ls -l "$DIST/compiler/compiler.o"
 }
 
-# A module that compiles LLVM IR and links the result, run in node (llvm/probe.cpp).
-build_probe() {
-  make_tools
-  local probe="$OUT-probe"; mkdir -p "$probe"
-  "$TOOLS/c++" -std=c++17 -O2 -fno-exceptions -fno-rtti $EMULATED \
-    -nostdinc++ -isystem "$CXX/install/include/c++/v1" \
-    -I"$OUT/include" -I"$SRC/llvm/include" -I"$SRC/lld/include" \
-    -c "$HERE/llvm/probe.cpp" -o "$probe/probe.o"
-  "$TOOLS/c++" -mexec-model=reactor -nodefaultlibs -Wl,--export=malloc,--export=free,-z,stack-size=8388608 \
-    "$probe/probe.o" "$OUT"/lib/*.a "$CXX/install/lib/libc++.a" "$CXX/install/lib/libc++abi.a" \
-    $EMULATED_LIBS "$LIB/libclang_rt.builtins.a" -o "$probe/probe.wasm"
-  ls -l "$probe/probe.wasm"
-  node "$HERE/llvm/probe.mjs" "$probe/probe.wasm"
-}
-
-steps=("$@"); [ ${#steps[@]} -eq 0 ] && steps=(source native cxx llvm)
+steps=("$@"); [ ${#steps[@]} -eq 0 ] && steps=(source native cxx llvm codegen)
 for step in "${steps[@]}"; do
   case "$step" in
     source) fetch_source ;;
@@ -234,7 +228,6 @@ for step in "${steps[@]}"; do
     cxx) build_cxx ;;
     llvm) build_llvm ;;
     codegen) build_codegen ;;
-    probe) build_probe ;;
     *) echo "unknown step: $step" >&2; exit 1 ;;
   esac
 done

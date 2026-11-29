@@ -9,6 +9,7 @@
 #   src/            Whisk's wasm platform layer: what libuv, the OS, the JIT and the
 #                   dynamic linker provide natively
 #   jlgen/          stand-ins for libraries that are not linked
+#   include/        stand-ins for C library headers that the build of LLVM uses as well
 #   work/<release>/gen
 #                   headers generated from Julia's sources (jlgen/gen.sh)
 #
@@ -48,7 +49,7 @@ $WHISK_FEATURES -msimd128
 -DJL_SYSTEM_IMAGE_PATH=\"/dev/null\"
 -DJL_STACK_SIZE=2097152
 -include stdint.h -include limits.h
--I$HERE/jlgen -I$GEN -I$JULIA_SRC -I$JULIA_SRC/support -I$JULIA_SRC/flisp
+-I$HERE/include -I$HERE/jlgen -I$GEN -I$JULIA_SRC -I$JULIA_SRC/support -I$JULIA_SRC/flisp
 $OPT -fno-strict-aliasing
 -Wno-macro-redefined -Wno-nullability-completeness -Wno-address-of-packed-member
 -ferror-limit=8
@@ -87,7 +88,7 @@ done
 # (no per-file dependency tracking; a full build takes seconds).
 STAMP="$OUT/build.stamp"
 if [ ! -f "$STAMP" ] || ! cmp -s "$OUT/cflags.rsp" "$OUT/cflags.rsp.prev" \
-   || [ -n "$(find "$HERE/jlgen" "$GEN" "$HERE/src" "$JULIA_SRC" \( -name '*.h' -o -name '*.inc' \) -newer "$STAMP" -print -quit)" ]; then
+   || [ -n "$(find "$HERE/include" "$HERE/jlgen" "$GEN" "$HERE/src" "$JULIA_SRC" \( -name '*.h' -o -name '*.inc' \) -newer "$STAMP" -print -quit)" ]; then
   rm -f "$OUT"/*.o; cp "$OUT/cflags.rsp" "$OUT/cflags.rsp.prev"; touch "$STAMP"
 fi
 

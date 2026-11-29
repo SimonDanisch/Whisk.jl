@@ -1,7 +1,7 @@
 // whisk_posix.c — POSIX calls the Julia runtime makes that WASI has no equivalent of.
 // Each one reports the honest answer for a wasm module ("not supported", "none").
-// Declarations: the stand-in headers in jlgen/ (stdlib.h, dlfcn.h, sys/resource.h,
-// signal.h).
+// Declarations: the stand-in headers in jlgen/ (stdlib.h, dlfcn.h, signal.h) and
+// include/ (sys/resource.h).
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>

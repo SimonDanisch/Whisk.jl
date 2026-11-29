@@ -1,23 +1,31 @@
 ["compiler-1.12.7"]
-git-tree-sha1 = "81ec7b3e3419674fa171a3ef371302e246aa0004"
+git-tree-sha1 = "250f0bc50145102638df99d8221fc7c973ac659b"
 lazy = true
 
     [["compiler-1.12.7".download]]
-    sha256 = "7eea20a90a650e96c74b07255a376e284b445e761f80e2559a91645e310ac2d9"
-    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/compiler-1.12.7-2/whisk-compiler-1.12.7.tar.gz"
+    sha256 = "26ba73ac6ce8b81b5ea548786af8be349ab78d81f56cc928c0f87440b178b037"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/compiler-1.12.7-3/whisk-compiler-1.12.7.tar.gz"
+
+["compiler-1.13.4"]
+git-tree-sha1 = "190ccafed7d0b710f7c959a448e0be92e0ff69ec"
+lazy = true
+
+    [["compiler-1.13.4".download]]
+    sha256 = "99d65d45b54137630e54dd85529d1b11b4cc33f9e2b89954a74ca7e53b809756"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/compiler-1.13.4-1/whisk-compiler-1.13.4.tar.gz"
 
 ["runtime-1.12.7"]
-git-tree-sha1 = "ea62096c7251d60fe9b807d76bef75ce5ba4ed6b"
+git-tree-sha1 = "3a9577cf8245568e24c775776820a83ebb004b3f"
 lazy = true
 
     [["runtime-1.12.7".download]]
-    sha256 = "6fca9d5842f6afd8cac44c50d75746be5bdc984532c0c807f98a71401197f556"
-    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.12.7-5/whisk-runtime-1.12.7.tar.gz"
+    sha256 = "0d9ec310c85b639e310e3051e885d436ec131756b6dca7183029011287d9ef27"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.12.7-6/whisk-runtime-1.12.7.tar.gz"
 
 ["runtime-1.13.4"]
-git-tree-sha1 = "abfe386ddff4b2f3e9000da738d665fbe089497d"
+git-tree-sha1 = "e0c1e348d7f1d62155479aff96cc1d339ca7205d"
 lazy = true
 
     [["runtime-1.13.4".download]]
-    sha256 = "90f0d275b71e606fbd29ea90d4d468cc7e0f12a6b0cc60f68bbffb4840f897c9"
-    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.13.4-5/whisk-runtime-1.13.4.tar.gz"
+    sha256 = "506a3d7cca8073704bfb932f9730d49780dbd30c8cada7c97efb3d6964ac4c26"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.13.4-6/whisk-runtime-1.13.4.tar.gz"

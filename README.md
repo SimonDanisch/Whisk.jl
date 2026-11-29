@@ -217,8 +217,7 @@ code, and the same methods are compiled into the module.
 
 ### Compiling in the module
 
-With `compiler = true` the module contains Julia's code generator and LLVM (for Julia
-1.12 so far):
+With `compiler = true` the module contains Julia's code generator and LLVM:
 
 ```julia
 Whisk.build("cell.jl", "out"; exports = ["whisk_eval"], trim = :no, compiler = true)
@@ -385,8 +384,8 @@ Whisk builds modules with Julia 1.12.7 and 1.13.4 on Linux x86-64, and the tests
 
 Not available in a module yet:
 
-- a compiler at run time for Julia 1.13 (1.12 has one, `compiler = true`): new code is
-  interpreted there; in a trimmed image, of either release, it is an error
+- new code in a trimmed image: there it is an error (an untrimmed one interprets it,
+  or compiles it with `compiler = true`)
 - CHOLMOD, libcurl, and C++ libraries that need more of libc++ than its headers
 - sockets, child processes, more than one thread; pipes exist between tasks of the
   program (`Pipe()`, `redirect_stdout`)

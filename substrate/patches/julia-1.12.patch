@@ -483,7 +483,7 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
  
  #ifdef _OS_OPENBSD_
      orc::SymbolMap i128_crt;
-@@ -2035,8 +2065,24 @@
+@@ -2035,7 +2065,23 @@
      cantFail(JD.define(orc::absoluteSymbols({{mangle(Name), {ExecutorAddr::fromPtr((void*)Addr), JITSymbolFlags::Exported}}})));
  }
  
@@ -491,8 +491,8 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
 +// LLVM's passes need more stack than a Julia task has in a wasm module, where nothing
 +// notices a stack that runs over: they run on a stack of their own (whisk_codegen.c).
 +extern "C" void whisk_on_compiler_stack(void (*body)(void*), void *data);
- void JuliaOJIT::addModule(orc::ThreadSafeModule TSM)
- {
++void JuliaOJIT::addModule(orc::ThreadSafeModule TSM)
++{
 +    std::pair<JuliaOJIT*, orc::ThreadSafeModule*> call{this, &TSM};
 +    whisk_on_compiler_stack([](void *data) {
 +        auto &call = *(std::pair<JuliaOJIT*, orc::ThreadSafeModule*>*)data;
@@ -502,12 +502,11 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
 +
 +void JuliaOJIT::addModuleOnStack(orc::ThreadSafeModule TSM)
 +#else
-+void JuliaOJIT::addModule(orc::ThreadSafeModule TSM)
+ void JuliaOJIT::addModule(orc::ThreadSafeModule TSM)
 +#endif
-+{
+ {
      JL_TIMING(LLVM_JIT, JIT_Total);
      ++ModulesAdded;
-     TSM = selectOptLevel(std::move(TSM));
 @@ -2044,6 +2090,9 @@
      TSM = (*JITPointers)(std::move(TSM));
      auto Lock = TSM.getContext().getLock();
@@ -518,7 +517,25 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
  
      for (auto &f : M) {
          if (!f.isDeclaration()){
-@@ -2188,7 +2237,13 @@
+@@ -2090,6 +2139,17 @@
+     return CompileLayer.add(JD.getDefaultResourceTracker(), std::move(TSM));
+ }
+ 
++#ifdef __wasm__
++// The lookup of Whisk's link layer (whisk_link.h), made the way this JIT makes its own:
++// on one thread, with tasks that run where they are dispatched, a lookup has its
++// answer when it returns.
++Expected<orc::SymbolMap> whisk_lookup(orc::ExecutionSession &ES, const orc::JITDylibSearchOrder &order,
++                                      orc::SymbolLookupSet symbols, orc::SymbolState state)
++{
++    return ES.lookup(order, std::move(symbols), orc::LookupKind::Static, state);
++}
++#endif
++
+ Error JuliaOJIT::addObjectFile(orc::JITDylib &JD, std::unique_ptr<MemoryBuffer> Obj) {
+     assert(Obj && "Can not add null object");
+     // OrcJIT requires that all modules / files have unique names:
+@@ -2188,7 +2248,13 @@
      return *fname;
  }
  
@@ -533,7 +550,7 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
  #define addAbsoluteToMap(map,name) \
      (map[mangle(#name)] = {ExecutorAddr::fromPtr(&name), JITSymbolFlags::Exported | JITSymbolFlags::Callable}, orc::ExecutorAddr::fromPtr(&name))
  
-@@ -2293,7 +2348,9 @@
+@@ -2293,7 +2359,9 @@
  size_t JuliaOJIT::getTotalBytes() const
  {
      auto bytes = jl_atomic_load_relaxed(&jit_bytes_size);

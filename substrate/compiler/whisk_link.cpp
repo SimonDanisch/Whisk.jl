@@ -257,6 +257,10 @@ struct Placement {
     }
 };
 
+// Whether the function table is indexed with 64-bit numbers: for wasm64 it is from
+// LLVM 19 on. (Function pointers are 64 bits wide either way.)
+static const bool WIDE_TABLE = LLVM_VERSION_MAJOR >= 19;
+
 // The import section with what the object leaves to a linker added.
 //
 // The function table: an object that calls nothing through the table does not import
@@ -282,7 +286,7 @@ Bytes linked_imports(const Placement &placement, ArrayRef<uint8_t> imports)
         put_name(content, "__indirect_function_table");
         content.push_back(wasm::WASM_EXTERNAL_TABLE);
         content.push_back(wasm::WASM_TYPE_FUNCREF);
-        content.push_back(wasm::WASM_LIMITS_FLAG_NONE);
+        content.push_back(WIDE_TABLE ? wasm::WASM_LIMITS_FLAG_IS_64 : wasm::WASM_LIMITS_FLAG_NONE);
         put_unsigned(content, 0);
     }
     for (const wasm::WasmTag &tag : tags) {
@@ -301,8 +305,14 @@ Bytes table_initializer(const Placement &placement)
     Bytes content;
     put_unsigned(content, 1);                           // one segment
     put_unsigned(content, 0);                           // of table 0, active, a list of functions
-    content.push_back(wasm::WASM_OPCODE_I32_CONST);     // from this index on
-    put_signed(content, int32_t(placement.first_slot));
+    if (WIDE_TABLE) {                                   // from this index on
+        content.push_back(wasm::WASM_OPCODE_I64_CONST);
+        put_signed(content, int64_t(placement.first_slot));
+    }
+    else {
+        content.push_back(wasm::WASM_OPCODE_I32_CONST);
+        put_signed(content, int32_t(placement.first_slot));
+    }
     content.push_back(wasm::WASM_OPCODE_END);
     put_unsigned(content, placement.table_functions.size());
     for (uint32_t function : placement.table_functions)
@@ -457,7 +467,7 @@ void WhiskLinkLayer::emit(std::unique_ptr<orc::MaterializationResponsibility> R,
     if (!wanted.empty()) {
         orc::JITDylibSearchOrder order;
         R->getTargetJITDylib().withLinkOrderDo([&](const orc::JITDylibSearchOrder &link_order) { order = link_order; });
-        auto found = ES.lookup(order, std::move(wanted), orc::LookupKind::Static, orc::SymbolState::Resolved);
+        auto found = whisk_lookup(ES, order, std::move(wanted), orc::SymbolState::Resolved);
         if (!found)
             return fail(found.takeError());
         for (size_t i = 0; i < placement.symbols.size(); i++) {
@@ -481,8 +491,15 @@ void WhiskLinkLayer::emit(std::unique_ptr<orc::MaterializationResponsibility> R,
     if (whisk_host_load(module->data(), module->size(), imported.data(), imported.size()) != 0)
         return fail(link_error("the host could not instantiate it"));
     bytes += module->size() + placement.data_size;
+#if LLVM_VERSION_MAJOR >= 19
+    // (no dependencies to name: what this object refers to was at least resolved, and
+    // on one thread it is loaded before anyone calls into this object)
+    if (Error error = R->notifyEmitted({}))
+        return fail(std::move(error));
+#else
     if (Error error = R->notifyEmitted())
         return fail(std::move(error));
+#endif
 }
 
 // Call what another object defines through the function table. `callee.address` holds

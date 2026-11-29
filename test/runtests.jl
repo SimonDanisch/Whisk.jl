@@ -296,8 +296,8 @@ try
             end
             # The same image in a module with Julia's code generator and LLVM in it: what the
             # image has no compiled version of is compiled when it is first called, where the
-            # module above interprets it. Only the link differs. (Not every Julia release
-            # that has a runtime has a compiler for it yet.)
+            # module above interprets it. Only the link differs. (A runtime built in a
+            # checkout has a compiler only if that was built as well.)
             if Whisk.has_compiler()
                 compiling = build(; compiler = true)
                 @testset "compiled in the module: $cell" for (cell, result, wanted) in zip(cells, evaluate(compiling), expected)
