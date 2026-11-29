@@ -6,7 +6,7 @@ figures do when they change and when a reader takes the mouse to them.
 module WhiskBonitoWGLMakieExt
 
 using WhiskBonito, Bonito, WGLMakie
-using WhiskBonito: Frontend, WhiskConnection
+using WhiskBonito: Frontend, WhiskConnection, inpage
 using Bonito: Observables
 using WGLMakie: Makie
 
@@ -76,8 +76,15 @@ scenes(scene::Makie.Scene) = Makie.Scene[scene; mapreduce(scenes, vcat, scene.ch
 # and a click). Then every attribute of its plots counts as changed once, so that the
 # change of any one of them is something the module has compiled.
 function WhiskBonito.operate(frontend::Frontend, canvas::Canvas)
-    # the messages of WGLMakie's JavaScript, at the pace it sends them
-    event(message::Pair) = (frontend[canvas.events] = Dict{String,Any}(message); sleep(0.04))
+    inpage(frontend, canvas.events) || return nothing
+    # the messages of WGLMakie's JavaScript, at the pace it sends them; none once the
+    # part of the page that had the figure is gone
+    function event(message::Pair)
+        inpage(frontend, canvas.events) || return nothing
+        frontend[canvas.events] = Dict{String,Any}(message)
+        sleep(0.04)
+        return nothing
+    end
     for area in unique(map(scene -> viewport(scene)[], scenes(canvas.scene)))
         # a JavaScript array arrives as a `Vector{Any}`
         path = [Any[(minimum(area) .+ along .* widths(area))...] for along in (0.3, 0.4, 0.5, 0.6, 0.7)]

@@ -19,6 +19,7 @@ on:
       - 'src/**'
       - 'ext/**'
       - 'js/**'
+      - 'test/*.cjs'
       - 'Project.toml'
       - 'Artifacts.toml'
       - '.github/workflows/pages.yml'
@@ -30,6 +31,7 @@ on:
       - 'src/**'
       - 'ext/**'
       - 'js/**'
+      - 'test/*.cjs'
       - 'Project.toml'
       - 'Artifacts.toml'
       - '.github/workflows/pages.yml'
@@ -76,6 +78,14 @@ jobs:
           printf '%s\n' '<!doctype html>' '<meta charset="utf-8">' '<title>Whisk</title>' \
             '<meta http-equiv="refresh" content="0; url=bonitobook/">' \
             '<a href="bonitobook/">Julia in your browser</a>' > site/index.html
+      # Both pages as a reader finds them, in a browser engine: a page that does not
+      # start Julia, draw its figures and answer is not published.
+      - name: Check the pages in a browser
+        run: |
+          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/browser" electron@38
+          electron="$RUNNER_TEMP/browser/node_modules/.bin/electron"
+          xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 examples/bonitobook/check.cjs site/bonitobook
+          xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/app-page.cjs site/app
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

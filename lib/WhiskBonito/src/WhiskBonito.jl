@@ -35,13 +35,16 @@ export serve_page, exercise, interact, WhiskConnection
 The connection of a session whose frontend is the page hosting this module.
 
 `widgets` is what a reader can operate in that page, as far as the app's DOM shows it
-(`Bonito.extract_widgets`): what [`interact`](@ref) operates.
+(`Bonito.extract_widgets`): what [`interact`](@ref) operates. `watched` are the
+observables of the DOM that hold a part of the page: the widgets of what they come to
+hold are noted as well.
 """
 mutable struct WhiskConnection <: Bonito.FrontendConnection
     open::Bool
     const widgets::Vector{Any}
+    const watched::Base.IdSet{Observable}
 end
-WhiskConnection() = WhiskConnection(true, Any[])
+WhiskConnection() = WhiskConnection(true, Any[], Base.IdSet{Observable}())
 
 Base.isopen(connection::WhiskConnection) = connection.open
 Base.close(connection::WhiskConnection) = (connection.open = false; nothing)
@@ -99,13 +102,27 @@ isoperated(::Union{Bonito.Button,Bonito.TextField,Bonito.NumberInput,Bonito.Rang
 
 "Note the widgets of `dom`, which still has them as objects, for [`interact`](@ref)."
 function note_widgets!(session::Session{WhiskConnection}, dom)
-    known = session.connection.widgets
-    Bonito.walk_dom(dom) do x
-        isoperated(x) && !any(widget -> widget === x, known) && push!(known, x)
-        return nothing
-    end
+    Bonito.walk_dom(x -> (note!(session, x); nothing), dom)
     return dom
 end
+
+function note!(session::Session{WhiskConnection}, x)
+    known = session.connection.widgets
+    isoperated(x) && !any(widget -> widget === x, known) && push!(known, x)
+    return nothing
+end
+# An observable in the DOM shows what it holds, and a part of the page it holds has
+# widgets of its own: those of now, and those of every part it shows later.
+function note!(session::Session{WhiskConnection}, observable::Observable)
+    watched = session.connection.watched
+    observable in watched && return nothing
+    push!(watched, observable)
+    note_widgets!(session, observable[])
+    on(value -> note_widgets!(session, value), session, observable)
+    return nothing
+end
+# (a number or a text is no part of a page that could have widgets)
+note!(::Session{WhiskConnection}, ::Observable{<:Union{Number,AbstractString,Symbol,Nothing}}) = nothing
 
 """
 A page with Julia in it needs no recorded states: every state is computed when it is
@@ -163,37 +180,55 @@ The frontend of a session that [`exercise`](@ref) serves: a page that is not the
 `frontend[observable] = value` does what the page does when a widget changes, for
 example `frontend[slider.index] = 4` (a slider's page side sets its `index`).
 """
-struct Frontend
-    session::Session{WhiskConnection}
-    messages::Channel{Vector{UInt8}}
+mutable struct Frontend
+    const session::Session{WhiskConnection}
+    const messages::Channel{Vector{UInt8}}
+    "How many of the connection's widgets [`interact`](@ref) has got to."
+    reached::Int
+    "The most widgets it operates."
+    const most::Int
+    "The figures it has shown."
+    const shown::Vector{Any}
 end
+Frontend(session::Session{WhiskConnection}, messages::Channel{Vector{UInt8}}; most::Int = 200) =
+    Frontend(session, messages, 0, most, Any[])
 
 "Send `message`, as Bonito's JavaScript would, to the session of `frontend`."
 send(frontend::Frontend, message::Dict{String,Any}) = put!(frontend.messages, MsgPack.pack(message))
 
-function Base.setindex!(frontend::Frontend, value, observable::Observable)
+"""
+Whether the page of `frontend` has `observable`: the session sent it, and the part of
+the page it came with has not been replaced since.
+"""
+function inpage(frontend::Frontend, observable::Observable)
     # the root session knows every object that was sent to the page
+    return haskey(frontend.session.session_objects, Bonito.cache_key(frontend.session, observable))
+end
+
+function Base.setindex!(frontend::Frontend, value, observable::Observable)
+    inpage(frontend, observable) ||
+        error("the page does not have this observable: the session never sent it, or the part of the page it was in is gone")
     key = Bonito.cache_key(frontend.session, observable)
-    haskey(frontend.session.session_objects, key) || error("the page does not have this observable: the session never sent it")
     send(frontend, Dict{String,Any}("msg_type" => Bonito.UpdateObservable, "id" => key, "payload" => value))
     return value
 end
 
 """
-    exercise(f = Returns(nothing), app::App)
+    exercise(f = Returns(nothing), app::App; most = 200)
 
 Serve `app` the way [`serve_page`](@ref) does, to a page that is not there: render it,
-answer as a loaded page would, call `f(frontend)`, and close the session.
+answer as a loaded page would, call `f(frontend)`, and close the session. `most` is the
+number of widgets that [`interact`](@ref) operates at most.
 
 This is for the precompile workload of a package whose app runs in a module. Call it
 in a `PrecompileTools.@compile_workload` block with the app, and act in `f` as its
 users will: set what the app's widgets set (`frontend[slider.index] = 4`), call the
 app's own functions. `frontend.session` is the app's session.
 """
-function exercise(f, app::App)
+function exercise(f, app::App; most::Int = 200)
     messages = Channel{Vector{UInt8}}(Inf)
     session = open_page(app)
-    frontend = Frontend(session, messages)
+    frontend = Frontend(session, messages; most)
     relaying = @async relay(session, messages)
     try
         # what the page sends when it has loaded; the session then sends what it queued
@@ -207,7 +242,7 @@ function exercise(f, app::App)
     end
     return nothing
 end
-exercise(app::App) = exercise(Returns(nothing), app)
+exercise(app::App; options...) = exercise(Returns(nothing), app; options...)
 
 """
     operate(frontend, widget)
@@ -222,43 +257,86 @@ Other things in a page are operated the same way by the packages they are from
 function operate(frontend::Frontend, slider::Bonito.Slider; places::Int = 5)
     count = length(slider.values[])
     for index in unique(round.(Int, range(1, count; length = min(count, places))))
-        frontend[slider.index] = index
-        sleep(0.2)
+        act(frontend, slider.index, index) || break
     end
     return nothing
 end
 function operate(frontend::Frontend, dropdown::Bonito.Dropdown)
     for index in eachindex(dropdown.options[])
-        frontend[dropdown.option_index] = index
-        sleep(0.2)
+        act(frontend, dropdown.option_index, index) || break
     end
     return nothing
 end
 function operate(frontend::Frontend, checkbox::Bonito.Checkbox)
     for value in (!checkbox.value[], checkbox.value[])
-        frontend[checkbox.value] = value
-        sleep(0.2)
+        act(frontend, checkbox.value, value) || break
     end
     return nothing
 end
-operate(frontend::Frontend, button::Bonito.Button) = (frontend[button.value] = true; sleep(0.2); nothing)
+operate(frontend::Frontend, button::Bonito.Button) = (act(frontend, button.value, true); nothing)
 # What a reader enters is not known: the page reports the value that is there, which
 # makes the app do with it what it does with any other.
-function operate(frontend::Frontend, input::Union{Bonito.TextField,Bonito.NumberInput,Bonito.RangeSlider})
-    frontend[input.value] = input.value[]
-    sleep(0.2)
-    return nothing
-end
+operate(frontend::Frontend, input::Union{Bonito.TextField,Bonito.NumberInput,Bonito.RangeSlider}) =
+    (act(frontend, input.value, input.value[]); nothing)
 # A widget of another package that takes part in Bonito's export of states
 # (`Bonito.is_widget`, `value_range`, `to_watch`): what the page sets is not known
 # here, so the value it leads to is set, which is what the app reacts to.
-function operate(::Frontend, widget; places::Int = 5)
+function operate(frontend::Frontend, widget; places::Int = 5)
     Bonito.is_widget(widget) || return nothing
     values = collect(Bonito.value_range(widget))
     for index in unique(round.(Int, range(1, length(values); length = min(length(values), places))))
         Bonito.to_watch(widget)[] = values[index]
-        sleep(0.2)
+        settle(frontend)
     end
+    return nothing
+end
+
+"""
+    act(frontend, observable, value) -> Bool
+
+Set `observable` to `value` as the page does, and let the app react
+([`settle`](@ref)). `false`, with nothing done, if the page no longer has the
+observable: the part of the page it was in has been replaced.
+"""
+function act(frontend::Frontend, observable::Observable, value)
+    inpage(frontend, observable) || return false
+    frontend[observable] = value
+    settle(frontend)
+    return true
+end
+
+"""
+    settle(frontend)
+
+Give the app the time to react to what the page did, and then do in the page what that
+brought up: an observable that now shows another part of the page, with widgets and
+figures of its own. They are operated right away, because the reader's next step may
+replace that part again.
+"""
+function settle(frontend::Frontend)
+    # what the app does in answer runs before this timer does
+    sleep(0.2)
+    appeared = show_figures(frontend)
+    operate_widgets(frontend)
+    foreach(figure -> operate(frontend, figure), appeared)
+    return nothing
+end
+
+"Show the figures of the page that `frontend` has not shown yet, and return them."
+function show_figures(frontend::Frontend)
+    appeared = filter(figure -> !(figure in frontend.shown), collect(figures(frontend.session)))
+    append!(frontend.shown, appeared)
+    foreach(figure -> display_figure(frontend, figure), appeared)
+    return appeared
+end
+
+"Operate the widgets of the page that `frontend` has not got to yet."
+function operate_widgets(frontend::Frontend)
+    widgets = frontend.session.connection.widgets
+    appeared = frontend.reached+1:min(length(widgets), frontend.most)
+    # operating one of them may bring up more: those are for whoever looks then
+    frontend.reached = max(frontend.reached, last(appeared))
+    foreach(index -> operate(frontend, widgets[index]), appeared)
     return nothing
 end
 
@@ -292,11 +370,20 @@ export of an app runs to find out what the module has to compile, and what a
 It operates one thing after the other. What an app computes from several widgets
 together is computed with the others at rest, which compiles the same code as any
 other combination unless the app branches on their values.
+
+Operating a widget can bring up more of the page: an observable that shows another
+part of it, with widgets and figures of its own. Those are operated as soon as they
+appear, before the widget that brought them up moves on ([`settle`](@ref)), up to the
+number of widgets [`exercise`](@ref) was given: that is where an app which makes new
+ones without end is left alone.
 """
 function interact(frontend::Frontend)
-    shown = figures(frontend.session)
-    foreach(figure -> display_figure(frontend, figure), shown)
-    foreach(widget -> operate(frontend, widget), frontend.session.connection.widgets)
+    # the figures the page has from the start are operated last, when the widgets are through
+    shown = show_figures(frontend)
+    operate_widgets(frontend)
+    widgets = frontend.session.connection.widgets
+    length(widgets) > frontend.most &&
+        @warn "The app showed more than $(frontend.most) widgets, and the rest were not operated: what only they make it do is not compiled into the module."
     foreach(figure -> operate(frontend, figure), shown)
     # the app's tasks draw their frames, and the session sends what they produced
     sleep(1.0)
