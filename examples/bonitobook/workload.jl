@@ -54,6 +54,10 @@ function canvases(session::Session)
         end)
         push!(found, Canvas(sized.scene, size, sized.scene_serialized, sized.done_init, events))
     end
+    # a figure is sent through one observable of this type, whatever its listeners are called
+    figures = count(observable -> observable isa Observable{Union{Nothing,Dict{Symbol,Any}}}, observables)
+    length(found) == figures ||
+        error("the session shows $figures figures, and the page's part was found for $(length(found)) of them: WGLMakie's `three_display` has changed")
     return found
 end
 
