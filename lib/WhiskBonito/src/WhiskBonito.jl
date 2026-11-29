@@ -458,7 +458,7 @@ function compile_recorded(loaded::Module, file::AbstractString)
 end
 
 """
-    build_page(html_file, script, app; loaded, builddir, jobs, part_size) -> html_file
+    build_page(html_file, script, app; loaded, builddir, jobs, part_size, compiler, preview) -> html_file
 
 Build the page of `app`, which `script` exports, with `html_file` as its document.
 `loaded` are the packages the script had loaded when it exported the app. The build is
@@ -471,7 +471,7 @@ const WHISK = Base.PkgId(Base.UUID("5b8e3c11-c6c3-4a7d-9b5d-6f1d2c8e7a01"), "Whi
 
 """
     Bonito.export_static(html_file, app; connection = WhiskConnection())
-    Bonito.export_static(html_file, app, WhiskConnection(); builddir, jobs, part_size)
+    Bonito.export_static(html_file, app, WhiskConnection(); builddir, jobs, part_size, compiler, preview)
 
 Export `app` as a page that needs no server and still has Julia behind it: the Julia
 side of the app runs in the page, in a WebAssembly module. `html_file` is the page's
@@ -490,6 +490,14 @@ widget of the app's DOM, and every figure with the mouse), and compiles what Jul
 compiled for that into the module. This is the counterpart of `Bonito.record_states`
 for a page with Julia in it: no state is recorded, the code that computes the states is
 compiled. An app that calls `record_states` works unchanged.
+
+Until Julia has started, the page shows a still copy of the app, `preview.html` next to
+it: Bonito's ordinary static export of the same app, which looks like the app and does
+not answer (it answers by itself where the app records states with `record_states`).
+`preview = false` leaves it out, and the page then says that it is loading.
+
+`compiler = true` puts Julia's compiler into the module: code that the build did not
+see is then compiled in the page, where it is interpreted otherwise.
 
 `builddir` keeps what later builds reuse (by default a directory of the first depot,
 one per project): the first build of a project compiles every package the app loads to

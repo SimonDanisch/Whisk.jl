@@ -160,7 +160,13 @@ Bonito, Whisk, WhiskHost and WhiskBonito next to what the app uses.
   buttons, and takes the mouse to every figure (`WhiskBonito.interact`). Julia records
   what it compiles for that, and the same methods are compiled into the module. What
   an app computes from several widgets together needs no combination of their states:
-  one run of the code compiles it. An app that calls `record_states` works unchanged.
+  one run of the code compiles it. A part of the page that only appears when a widget
+  is operated (an observable that shows it) is operated when it appears. An app that
+  calls `record_states` works unchanged.
+- **The page is there at once.** Next to the page the export writes a still copy of
+  it, `preview.html`: Bonito's ordinary static export of the same app, figures
+  included. The page shows it, paled, while Julia loads, and replaces it with the app
+  when Julia has started (`preview = false` leaves it out).
 - **Builds are incremental.** The first export of a project compiles every package the
   app loads to WebAssembly (a quarter of an hour with Makie); after that an export
   takes a minute or two. What is reused is kept in `Whisk.builddir()`, or where the

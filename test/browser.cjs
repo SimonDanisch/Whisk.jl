@@ -237,4 +237,4 @@ const MESSAGES = `(() => {
 // Whether Julia has stopped: the hosts say so in the page, on top of what it shows.
 const STOPPED = `document.body !== null && document.body.innerText.includes('Julia stopped')`;
 
-module.exports = { run, check, pause, colors, difference, MESSAGES, STOPPED };
+module.exports = { run, openPage, check, pause, colors, difference, MESSAGES, STOPPED };

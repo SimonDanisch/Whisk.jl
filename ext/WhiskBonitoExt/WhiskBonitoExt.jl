@@ -12,7 +12,7 @@ there, the project's own with these two added.
 module WhiskBonitoExt
 
 using Whisk, WhiskBonito
-using Bonito: App
+using Bonito: Bonito, App
 import TOML
 
 "Write `text` to `path` unless that is what the file holds: a file that is written again is compiled again."
@@ -181,7 +181,7 @@ end
 function WhiskBonito.build_page(html_file::AbstractString, script::AbstractString, app::App;
                                 loaded::Vector{Base.PkgId}, project::AbstractString = Base.active_project(),
                                 builddir::AbstractString = Whisk.builddir(project), jobs::Integer = 3,
-                                part_size::Integer = 20 * 2^20, compiler::Bool = false)
+                                part_size::Integer = 20 * 2^20, compiler::Bool = false, preview::Bool = true)
     builddir = mkpath(abspath(builddir))
     packages = program_packages(builddir, abspath(script), project, loaded)
     environment = program_environment(builddir, project, packages)
@@ -193,9 +193,14 @@ function WhiskBonito.build_page(html_file::AbstractString, script::AbstractStrin
     site = mkpath(dirname(abspath(html_file)))
     Whisk.publish(wasm, site; part_size)
     Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)
+    # The page as it is without Julia, to look at until Julia has started: Bonito's own
+    # export of it, one file with everything in it.
+    preview && Bonito.export_static(joinpath(site, "preview.html"), app)
+    frame = """<iframe id="preview" src="preview.html" title="A still copy of the page, shown while Julia loads"></iframe>"""
     title = replace(app.title, '&' => "&amp;", '<' => "&lt;", '>' => "&gt;")
     page = replace(read(joinpath(@__DIR__, "page.html"), String),
-                   "__TITLE__" => title, "__PROGRAM__" => "using WhiskAppCompiled; WhiskAppCompiled.serve()")
+                   "__TITLE__" => title, "__PROGRAM__" => "using WhiskAppCompiled; WhiskAppCompiled.serve()",
+                   "__LAYOUT__" => (preview ? "preview" : "plain"), "__PREVIEW__" => (preview ? frame : ""))
     write(html_file, page)
     cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)
     return html_file

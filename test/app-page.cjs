@@ -3,10 +3,11 @@
 //
 //     electron --ozone-platform=x11 test/app-page.cjs <directory or URL of the page>
 //
-// The page has to start Julia and show the app. If the app has a figure, something has
-// to be drawn there; if it has sliders and dropdowns, Julia has to answer when they are
-// operated; and with both, the figure has to look different afterwards. Ends with
-// status 1 if any of this fails (test/browser.cjs).
+// The page has to start Julia and show the app, and before that the still copy of it
+// if it was built with one. If the app has a figure, something has to be drawn there;
+// if it has sliders and dropdowns, Julia has to answer when they are operated; and
+// with both, the figure has to look different afterwards. Ends with status 1 if any of
+// this fails (test/browser.cjs).
 const { run, check, pause, colors, difference, MESSAGES, STOPPED } = require('./browser.cjs');
 
 // Operate the `index`-th of the elements that match `selector` (move a slider to its
@@ -31,6 +32,16 @@ async function operate(page, selector, index) {
 }
 
 run(async (page) => {
+  // a page with a still copy of the app shows it long before Julia has started
+  await page.waitFor(`document.readyState !== 'loading'`, 30);
+  if (await page.evaluate(`document.getElementById('preview') !== null`)) {
+    const shown = await page.waitFor(`(() => {
+      const copy = document.getElementById('preview')?.contentDocument;
+      return copy && copy.readyState === 'complete' && (copy.body.innerText.trim().length > 0 || copy.querySelector('canvas') !== null);
+    })()`, 30);
+    check(shown, `the still copy of the app is shown while Julia loads (after ${page.seconds()} s)`);
+  }
+
   const started = await page.waitFor(`window.whisk && window.whisk.startup || ${STOPPED}`, 900);
   if (!check(started && !(await page.evaluate(STOPPED)), `Julia started and sent the page (after ${page.seconds()} s)`)) return;
 
