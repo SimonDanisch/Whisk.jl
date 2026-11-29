@@ -346,6 +346,135 @@ diff -ruN julia-src.orig/src/gf.c julia-src/src/gf.c
      // Ok, compilation is enabled. We'll need to try to compile something (probably).
  
      // Everything from here on is considered (user facing) compile time
+@@ -4267,6 +4280,66 @@
+ }
+ #endif
+ 
++#if defined(__wasm__)
++// The call cache on wasm. Natively the address a call returns to tells the call sites
++// apart and picks the slots of the cache that a call looks into, and the cache holds
++// calls of concrete types only. wasm code cannot observe that address, and with a
++// constant in its place every call of the program would share four slots. So the slots
++// are picked by what the cache compares, the types of the call. With that the cache
++// can also hold calls that have a type as the function or as an argument (`T(x)`,
++// `convert(T, x)`), told apart by the type that is passed, and the calls of builtin
++// functions, which have one method for whatever they are called with. Natively each
++// of those builds its tuple type and looks it up in a hash table or searches the
++// method cache, which is what the interpreter spends much of its time with: all that
++// a function it runs does is a call, `getfield` and `===` included.
++
++// What tells calls apart: the types of the function and of the arguments, and of an
++// argument that is a type, the type itself.
++STATIC_INLINE uint32_t whisk_call_hash(jl_value_t *F, jl_value_t **args, uint32_t nargs) JL_NOTSAFEPOINT
++{
++    uint64_t hash = 0;
++    jl_value_t *a = F;
++    for (uint32_t i = 0; ; i++) {
++        jl_value_t *type = jl_typeof(a);
++        hash = (hash ^ (uintptr_t)(jl_is_kind(type) ? a : type)) * 0x9E3779B97F4A7C15ull;
++        if (i == nargs)
++            break;
++        a = args[i];
++    }
++    return (uint32_t)(hash >> 32);
++}
++
++// Whether the type of the call `F(args...)` is the tuple type with the parameters
++// `sig`, a type that dispatch tells apart from all others (`isdispatchtuple`): each
++// parameter is the concrete type of its argument, or `Type{T}` where the argument is
++// `T`. (An argument that is the same type as `T` in another object is taken for a
++// different one, and found the long way.)
++STATIC_INLINE int whisk_sig_match(jl_value_t *F, jl_value_t **args, jl_value_t **sig, size_t n) JL_NOTSAFEPOINT
++{
++    jl_value_t *a = F;
++    for (size_t i = 0; ; ) {
++        jl_value_t *decl = sig[i];
++        if (jl_typeof(a) != decl && !(jl_is_type_type(decl) && jl_tparam0(decl) == a))
++            return 0;
++        if (++i == n)
++            return 1;
++        a = args[i - 1];
++    }
++}
++
++// Whether `entry` is for a function of one concrete type with any arguments at all,
++// `Tuple{typeof(f), Vararg{Any}}`: the one method of a builtin function.
++STATIC_INLINE int whisk_takes_any_arguments(jl_typemap_entry_t *entry) JL_NOTSAFEPOINT
++{
++    jl_value_t *sig = (jl_value_t*)entry->sig;
++    if (!entry->va || !jl_is_datatype(sig) || jl_nparams(sig) != 2)
++        return 0;
++    jl_value_t *function = jl_tparam0(sig), *rest = jl_tparam1(sig);
++    return jl_is_concrete_type(function) && !jl_is_kind(function) && jl_is_vararg(rest) &&
++           jl_unwrap_vararg(rest) == (jl_value_t*)jl_any_type && jl_unwrap_vararg_num(rest) == NULL;
++}
++#endif
++
+ STATIC_INLINE jl_method_instance_t *jl_lookup_generic_(jl_value_t *F, jl_value_t **args, uint32_t nargs,
+                                                        uint32_t callsite, size_t world)
+ {
+@@ -4309,11 +4382,19 @@
+     //for (i = 0; i < 4; i++) {
+     //    LOOP_BODY(i);
+     //}
++#if defined(__wasm__)
++// (an entry with `va` is in the cache only if it takes any arguments)
++#define CALL_CACHE_MATCH(ENTRY, TYPES) \
++    (ENTRY->va ? FT == TYPES[0] : \
++     nargs == jl_svec_len(ENTRY->sig->parameters) && whisk_sig_match(F, args, TYPES, nargs))
++#else
++#define CALL_CACHE_MATCH(ENTRY, TYPES) \
++    (nargs == jl_svec_len(ENTRY->sig->parameters) && sig_match_fast(FT, args, TYPES, nargs))
++#endif
+ #define LOOP_BODY(_i) do { \
+             i = _i; \
+             entry = jl_atomic_load_relaxed(&call_cache[cache_idx[i]]); \
+-            if (entry && nargs == jl_svec_len(entry->sig->parameters) && \
+-                sig_match_fast(FT, args, jl_svec_data(entry->sig->parameters), nargs) && \
++            if (entry && CALL_CACHE_MATCH(entry, jl_svec_data(entry->sig->parameters)) && \
+                 world >= jl_atomic_load_relaxed(&entry->min_world) && world <= jl_atomic_load_relaxed(&entry->max_world)) { \
+                 goto have_entry; \
+             } \
+@@ -4323,6 +4404,7 @@
+     LOOP_BODY(2);
+     LOOP_BODY(3);
+ #undef LOOP_BODY
++#undef CALL_CACHE_MATCH
+     i = 4;
+     if (i == 4) {
+         // if no method was found in the associative cache, check the full cache
+@@ -4352,7 +4434,15 @@
+                 }
+             }
+         }
+-        if (entry != NULL && entry->isleafsig && entry->simplesig == (void*)jl_nothing && entry->guardsigs == jl_emptysvec) {
++#if defined(__wasm__)
++        // Every signature that a call's type can be compared with (whisk_sig_match). One
++        // with a `Type{T}` has a `simplesig`, the same with the kind of `T` in its place:
++        // a quick test that a call which has the signature itself need not pass.
++        int cacheable = entry != NULL && (jl_is_dispatch_tupletype((jl_value_t*)entry->sig) || whisk_takes_any_arguments(entry));
++#else
++        int cacheable = entry != NULL && entry->isleafsig && entry->simplesig == (void*)jl_nothing;
++#endif
++        if (cacheable && entry->guardsigs == jl_emptysvec) {
+             // put the entry into the cache if it's valid for a leafsig lookup,
+             // using pick_which to slightly randomize where it ends up
+             // (intentionally not atomically synchronized, since we're just using it for randomness)
+@@ -4403,8 +4493,13 @@
+ JL_DLLEXPORT jl_value_t *jl_apply_generic(jl_value_t *F, jl_value_t **args, uint32_t nargs)
+ {
+     size_t world = jl_current_task->world_age;
++#if defined(__wasm__)
++    uint32_t callsite = whisk_call_hash(F, args, nargs);
++#else
++    uint32_t callsite = jl_int32hash_fast(jl_return_address());
++#endif
+     jl_method_instance_t *mfunc = jl_lookup_generic_(F, args, nargs,
+-                                                     jl_int32hash_fast(jl_return_address()),
++                                                     callsite,
+                                                      world);
+     JL_GC_PROMISE_ROOTED(mfunc);
+     return _jl_invoke(F, args, nargs, mfunc, world);
 diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
 --- a/src/interpreter.c
 +++ b/src/interpreter.c
@@ -398,7 +527,72 @@ diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
      }
      jl_errorf("unsupported or misplaced expression %s", jl_symbol_name(head));
      abort();
-@@ -752,8 +790,20 @@
+@@ -467,6 +505,22 @@
+     return ip;
+ }
+ 
++#if defined(__wasm__)
++// The body of a `try` block runs in a call of its own, which a `leave` or an exception
++// ends with a longjmp to where the block was entered. In a wasm function that calls
++// setjmp, every call is one that an exception may come back from, and the function
++// that runs every statement pays for that with every statement. So the setjmp is here.
++static NOINLINE void eval_try(jl_array_t *stmts, interpreter_state *s, size_t ip, int toplevel,
++                              jl_handler_t *eh, jl_task_t *ct)
++{
++    if (!jl_setjmp(eh->eh_ctx, 0)) {
++        ct->eh = eh;
++        eval_body(stmts, s, ip, toplevel);
++        jl_unreachable();
++    }
++}
++#endif
++
+ static jl_value_t *eval_body(jl_array_t *stmts, interpreter_state *s, size_t ip, int toplevel)
+ {
+     jl_handler_t __eh;
+@@ -545,19 +599,27 @@
+                 JL_GC_PUSH1(&old_scope);
+                 ct->scope = eval_value(jl_enternode_scope(stmt), s);
+                 jl_gc_wb_current_task(ct, ct->scope);
++#if defined(__wasm__)
++                eval_try(stmts, s, next_ip, toplevel, &__eh, ct);
++#else
+                 if (!jl_setjmp(__eh.eh_ctx, 0)) {
+                     ct->eh = &__eh;
+                     eval_body(stmts, s, next_ip, toplevel);
+                     jl_unreachable();
+                 }
++#endif
+                 JL_GC_POP();
+             }
+             else {
++#if defined(__wasm__)
++                eval_try(stmts, s, next_ip, toplevel, &__eh, ct);
++#else
+                 if (!jl_setjmp(__eh.eh_ctx, 0)) {
+                     ct->eh = &__eh;
+                     eval_body(stmts, s, next_ip, toplevel);
+                     jl_unreachable();
+                 }
++#endif
+             }
+ 
+             if (s->continue_at) { // means we reached a :leave expression
+@@ -692,6 +754,13 @@
+         else {
+             eval_stmt_value(stmt, s);
+         }
++#if defined(__wasm__)
++        // (after most statements comes an expression, which is where `eval_phi` stops looking)
++        if (next_ip < ns && jl_is_expr(jl_array_ptr_ref(stmts, next_ip))) {
++            ip = next_ip;
++            continue;
++        }
++#endif
+         ip = eval_phi(stmts, s, ns, next_ip);
+     }
+     abort();
+@@ -752,8 +821,20 @@
  
  // interpreter entry points
  
@@ -684,22 +878,7 @@ diff -ruN julia-src.orig/src/julia_internal.h julia-src/src/julia_internal.h
  #else
      #warning No cycleclock() definition for your platform
      // copy from https://github.com/google/benchmark/blob/v1.5.0/src/cycleclock.h
-@@ -366,7 +372,14 @@
- // Global *atomic* integer controlling *process-wide* task timing.
- extern JL_DLLEXPORT _Atomic(uint8_t) jl_task_metrics_enabled;
- 
-+#if defined(__wasm__)
-+// wasm code cannot observe its return address. It only seeds the hash that picks
-+// call-site cache slots in jl_apply_generic, so a constant is correct (all call
-+// sites then share one set of slots).
-+#define jl_return_address() ((uintptr_t)0)
-+#else
- #define jl_return_address() ((uintptr_t)__builtin_return_address(0))
-+#endif
- 
- STATIC_INLINE uint32_t jl_int32hash_fast(uint32_t a)
- {
-@@ -887,6 +900,16 @@
+@@ -887,6 +893,16 @@
  JL_DLLEXPORT int jl_type_morespecific_no_subtype(jl_value_t *a, jl_value_t *b);
  JL_DLLEXPORT jl_value_t *jl_instantiate_type_with(jl_value_t *t, jl_value_t **env, size_t n);
  JL_DLLEXPORT jl_value_t *jl_instantiate_type_in_env(jl_value_t *ty, jl_unionall_t *env, jl_value_t **vals);

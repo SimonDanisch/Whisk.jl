@@ -197,9 +197,9 @@ evaluates source text and returns what a REPL would print. `Whisk.kernel()` is t
 as a program that comes with Whisk, for modules whose own program is a package.
 
 - Code that was compiled into the image runs at full speed. New code runs in Julia's
-  interpreter, which is slow (microseconds per statement): fine for glue, not for
-  number crunching. A module built with `compiler = true` compiles it instead, see
-  [Compiling in the module](#compiling-in-the-module).
+  interpreter, which is some hundred times slower than compiled code: fine for glue,
+  not for number crunching. A module built with `compiler = true` compiles it instead,
+  see [Compiling in the module](#compiling-in-the-module).
 - `ccall` and `@cfunction` work in interpreted code too: the module keeps every
   function of the runtime findable by name.
 - The module has a file system, in memory. `build` writes an archive with the sources
@@ -238,9 +238,9 @@ they call it.
 
 | | interpreted | compiled in the module | native Julia |
 |---|---|---|---|
-| `fib(25)` | 135 ms | 0.23 ms | 0.27 ms |
-| Mandelbrot set, 100 × 100 points | 1333 ms | 0.79 ms | 0.37 ms |
-| sum of 10⁶ square roots | 2113 ms | 2.3 ms | 1.7 ms |
+| `fib(25)` | 58 ms | 0.70 ms | 0.27 ms |
+| Mandelbrot set, 100 × 100 points | 502 ms | 0.76 ms | 0.36 ms |
+| sum of 10⁶ square roots | 872 ms | 2.3 ms | 1.6 ms |
 
 (node 26, the best of seven runs; the functions are typed into a module built from
 [test/apps/cell.jl](test/apps/cell.jl).)

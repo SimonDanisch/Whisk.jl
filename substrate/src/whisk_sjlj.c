@@ -80,27 +80,30 @@ static uint32_t temp_ret0 = 0;
 void setTempRet0(uint32_t value) { temp_ret0 = value; }
 uint32_t getTempRet0(void) { return temp_ret0; }
 
+// A jmp_buf that is set again at the same place takes the place of its earlier
+// registration, which it names in its first word. Emscripten's helper adds a
+// registration every time, so the table of an invocation grows with every pass through
+// a loop that has a `try` in it, and every pass searches all of it: a million passes
+// never end.
 TableEntry *saveSetjmp(uintptr_t *env, uint32_t label, TableEntry *table, uint32_t size)
 {
-    uint32_t i = 0;
+    uintptr_t earlier = *env;            // (anything, if the jmp_buf was never set)
     if (++setjmp_id == 0)                // 0 marks the end of a table
         setjmp_id = 1;
     *env = setjmp_id;                    // the jmp_buf carries its registration id
-    while (i < size) {
-        if (table[i].id == 0) {
-            table[i].id = setjmp_id;
-            table[i].label = label;
-            table[i + 1].id = 0;         // keep the table terminated
-            setTempRet0(size);
-            return table;
-        }
+    uint32_t i = 0;
+    while (i < size && table[i].id != 0 && !(table[i].id == earlier && table[i].label == label))
         i++;
+    if (i == size) {
+        size *= 2;
+        table = (TableEntry*)realloc(table, sizeof(TableEntry) * (size + 1));
+        if (table == NULL)
+            abort();
     }
-    size *= 2;
-    table = (TableEntry*)realloc(table, sizeof(TableEntry) * (size + 1));
-    if (table == NULL)
-        abort();
-    table = saveSetjmp(env, label, table, size);
+    if (table[i].id == 0)
+        table[i + 1].id = 0;             // keep the table terminated
+    table[i].id = setjmp_id;
+    table[i].label = label;
     setTempRet0(size);
     return table;
 }

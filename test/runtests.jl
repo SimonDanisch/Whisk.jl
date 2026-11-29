@@ -286,6 +286,23 @@ try
                 # Float16, which wasm has no type for
                 "h = Float16(1.5); (h * h, Float32(h), Float16(2.25) + h, typeof(h * 2))",
                 "half_sum(v) = (s = zero(Float16); for x in v; s += x * x; end; s); (half_sum(Float16[1, 2, 3.5]), sqrt(Float16(2)), Float16(1/3) + 1.0)",
+                # Calls that the call cache of the wasm runtime tells apart by a type that is
+                # passed (gf.c in the patch of Julia): types as arguments and as the function,
+                # the same type in two objects, a kind next to `Type{T}`, builtin functions,
+                # and methods that are defined again after they were called.
+                "conv(T, x) = T(x); [(conv(Float64, i), conv(Int, i + 0.0), conv(Float32, i), conv(UInt8, i)) for i in 1:3]",
+                "kind_of(::DataType) = \"datatype\"; kind_of(::Type{Int}) = \"Int\"; kind_of(::UnionAll) = \"unionall\"; kind_of(::Union) = \"union\"; [kind_of(T) for T in Any[Float64, Int, Vector, Union{Int,String}, Float64, Int, Tuple{Int}, typeof(Union{})]]",
+                "first_parameter(T) = T.parameters[1]; [first_parameter(T) for T in Any[Tuple{Int,Float64}, Tuple{Int,Float64}, Tuple{String}, Tuple{Int, Float64}, Vector{Tuple{Int,Float64}}]]",
+                "made(::Type{Int}) = 1; made(::Type{Float64}) = 1.5; before = (made(Int), made(Float64), made(Int)); made(::Type{Int}) = 2; (before, made(Int), made(Float64), made(Int))",
+                "struct Remade; x::Int; end; Remade() = Remade(1); before = Remade().x + Remade().x; Remade() = Remade(2); (before, Remade().x, Remade(7).x)",
+                "tell(x) = \"any\"; told = [tell(v) for v in Any[1, 2.0, \"s\"]]; tell(x::Int) = \"int\"; tell(::Type{Int}) = \"the type\"; (told, [tell(v) for v in Any[1, 2.0, \"s\", Int, Float64, 1]])",
+                "pair = (1, 2.0); named = (a = 1, b = \"two\"); [(getfield(pair, i), getfield(named, i), tuple(), tuple(i), tuple(i, 2.0, \"c\"), isa(i, Int), isa(pair, Tuple), typeof(i) === Int, Core.sizeof(Int32), i === 1) for i in 1:2]",
+                "same(x) = x; sum(length(string(same(v))) for v in Any[1, 2.0, \"s\", :s, 'c', 1//2, nothing, missing, (1, 2), [1], Int, Float64, Vector{Int}, 1im, big(1), Int, 1, Vector{Int}])",
+                # `try` in a loop: every pass sets the same jmp_buf again, which must not
+                # cost more the more passes there were (substrate/src/whisk_sjlj.c)
+                "function tried(n); s = 0; for i in 1:n; try; i % 1000 == 0 && error(\"thousand\"); s += 1; catch; s -= 1; end; end; s; end; tried(300_000)",
+                "function nested(n); s = 0; for i in 1:n; try; try; i % 3 == 0 && error(\"three\"); s += 1; finally; s += 10; end; catch; s -= 1; end; end; s; end; (nested(10), nested(100_000))",
+                "function locked(lock_, n); s = 0; for i in 1:n; lock(lock_); try; s += i; finally; unlock(lock_); end; end; s; end; locked(ReentrantLock(), 300_000)",
             ]
             node = Sys.which("node")
             evaluate(wasm) = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))
