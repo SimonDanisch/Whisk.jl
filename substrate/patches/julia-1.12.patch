@@ -298,6 +298,36 @@ diff -ruN julia-src.orig/src/gc-stock.c julia-src/src/gc-stock.c
          }
          if (isfreed || isold) {
              // remove from this list
+diff -ruN julia-src.orig/src/gf.c julia-src/src/gf.c
+--- a/src/gf.c
++++ b/src/gf.c
+@@ -3377,6 +3377,9 @@
+     jl_add_codeinst_to_cache(codeinst, src);
+ }
+ 
++#if defined(__wasm__)
++jl_code_instance_t *whisk_interpret_first(jl_method_instance_t *mi, size_t world);
++#endif
+ jl_code_instance_t *jl_compile_method_internal(jl_method_instance_t *mi, size_t world)
+ {
+     // quick check if we already have a compiled result
+@@ -3488,6 +3491,16 @@
+         }
+     }
+ 
++#if defined(__wasm__)
++    // wasm, in a module with a compiler: a method is interpreted first and compiled once
++    // that is worth it (whisk_tier.c in Whisk's platform layer)
++    {
++        jl_code_instance_t *interpreted = whisk_interpret_first(mi, world);
++        if (interpreted != NULL)
++            return interpreted;
++    }
++#endif
++
+     // Ok, compilation is enabled. We'll need to try to compile something (probably).
+ 
+     // Everything from here on is considered (user facing) compile time
 diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
 --- a/src/interpreter.c
 +++ b/src/interpreter.c
@@ -337,6 +367,27 @@ diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
      }
      jl_errorf("unsupported or misplaced expression %s", jl_symbol_name(head));
      abort();
+@@ -766,8 +791,20 @@
+ 
+ // interpreter entry points
+ 
++#if defined(__wasm__)
++jl_code_instance_t *whisk_tier_up(jl_code_instance_t *interpreted);
++#endif
+ jl_value_t *NOINLINE jl_fptr_interpret_call(jl_value_t *f, jl_value_t **args, uint32_t nargs, jl_code_instance_t *codeinst)
+ {
++#if defined(__wasm__)
++    // wasm, in a module with a compiler: a method that keeps being interpreted is
++    // compiled, and its compiled code is called from then on (whisk_tier.c)
++    {
++        jl_code_instance_t *compiled = whisk_tier_up(codeinst);
++        if (compiled != NULL)
++            return jl_atomic_load_relaxed(&compiled->invoke)(f, args, nargs, compiled);
++    }
++#endif
+     interpreter_state *s;
+     jl_method_instance_t *mi = jl_get_ci_mi(codeinst);
+     jl_task_t *ct = jl_current_task;
 diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
 --- a/src/jitlayers.cpp
 +++ b/src/jitlayers.cpp

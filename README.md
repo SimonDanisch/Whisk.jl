@@ -224,26 +224,32 @@ With `compiler = true` the module contains Julia's code generator and LLVM (for 
 Whisk.build("cell.jl", "out"; exports = ["whisk_eval"], trim = :no, compiler = true)
 ```
 
-Code that the image has no compiled version of is then compiled when it is first
-called, as Julia does natively: inferred, optimized by Julia's and LLVM's passes, and
-turned into WebAssembly by LLVM's own backend, all inside the module. Each piece of
-compiled code is loaded as a small wasm module of its own that shares the memory, the
-function table and the stack of the running one, so it calls the runtime and the
-image's code directly, and they call it.
+Code that the image has no compiled version of is then compiled by Julia's own
+compiler: inferred, optimized by Julia's and LLVM's passes, and turned into WebAssembly
+by LLVM's own backend, all inside the module. Each piece of compiled code is loaded as
+a small wasm module of its own that shares the memory, the function table and the
+stack of the running one, so it calls the runtime and the image's code directly, and
+they call it.
 
 | | interpreted | compiled in the module | native Julia |
 |---|---|---|---|
-| `fib(25)` | 135 ms | 0.71 ms | 0.28 ms |
-| Mandelbrot set, 100 × 100 points | 1357 ms | 0.81 ms | 0.42 ms |
-| sum of 10⁶ square roots | 2263 ms | 10.6 ms | 4.1 ms |
+| `fib(25)` | 135 ms | 0.23 ms | 0.27 ms |
+| Mandelbrot set, 100 × 100 points | 1333 ms | 0.79 ms | 0.37 ms |
+| sum of 10⁶ square roots | 2113 ms | 2.3 ms | 1.7 ms |
 
-(node 26; the functions are typed into a module built from [test/apps/cell.jl](test/apps/cell.jl).)
+(node 26, the best of seven runs; the functions are typed into a module built from
+[test/apps/cell.jl](test/apps/cell.jl).)
 
-What it costs: the module grows by 36 MB (10 MB gzip), and the first call of a function
-takes the time to compile it, a few milliseconds for a small one
-(`f(x) = x^2 + 1; f(3)` is evaluated in 7 ms, where the interpreter takes 1 ms) and
-hundreds for a call that pulls in much of Base. What a `warmup` or a package's
-precompilation compiled into the module is not compiled again.
+Compiling takes longer in a module than natively, since LLVM is itself running as
+WebAssembly, and much of what a program calls once or twice is not worth it. So a
+method is interpreted first and compiled when it has a loop, or when it has been
+called 30 times. `ccall(:whisk_compile_after, Cvoid, (UInt64,), n)` sets that number;
+with 0 every method is compiled on its first call, as Julia does natively.
+
+What it costs: the module grows by 36 MB (10 MB gzip), and a function is slow until it
+is compiled, which takes a few milliseconds for a small one and seconds for a plot of
+a kind nobody compiled ahead of time. What a `warmup` or a package's precompilation
+compiled into the module is not compiled again.
 
 ### Packages
 
