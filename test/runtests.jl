@@ -280,6 +280,12 @@ try
                 "triple = x -> x * Cint(3); callback = @cfunction(\$triple, Cint, (Cint,)); GC.@preserve callback ccall(Base.unsafe_convert(Ptr{Cvoid}, callback), Cint, (Cint,), 5)",
                 "struct CellPair; a::Int32; b::Float64; end; flipped(pair::CellPair) = CellPair(pair.a + Int32(1), -pair.b); ccall(@cfunction(flipped, CellPair, (CellPair,)), CellPair, (CellPair,), CellPair(2, 0.5))",
                 "task = @async poll_file(path, 0.1, 3); sleep(0.3); write(path, \"ccc\"); previous, current = fetch(task); previous.size, current.size",
+                # closures of fixed type, which are called through a pointer of one of three types
+                "increment = Base.Experimental.@opaque (x::Int) -> 2x + 1; increment(3)",
+                "add_four(y) = (Base.Experimental.@opaque (x::Int) -> x + y)(4); add_four(10)",
+                # Float16, which wasm has no type for
+                "h = Float16(1.5); (h * h, Float32(h), Float16(2.25) + h, typeof(h * 2))",
+                "half_sum(v) = (s = zero(Float16); for x in v; s += x * x; end; s); (half_sum(Float16[1, 2, 3.5]), sqrt(Float16(2)), Float16(1/3) + 1.0)",
             ]
             node = Sys.which("node")
             evaluate(wasm) = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))

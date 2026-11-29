@@ -236,6 +236,23 @@ diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
  JL_DLLEXPORT void jl_get_llvm_mis_fallback(void *native_code, size_t *num_elements, jl_method_instance_t **data) UNAVAILABLE
  JL_DLLEXPORT void jl_get_llvm_cis_fallback(void *native_code, size_t *num_elements, jl_code_instance_t **data) UNAVAILABLE
  JL_DLLEXPORT jl_value_t *jl_dump_method_asm_fallback(jl_method_instance_t *linfo, size_t world,
+@@ -53,8 +53,15 @@
+ 
+ JL_DLLEXPORT void jl_emit_codeinst_to_jit_fallback(jl_code_instance_t *codeinst, jl_code_info_t *src)
+ {
++#if defined(__wasm__)
++    // new_opaque_closure asks for the wrapper of a code instance that has no source.
++    // Without a code generator there is no wrapper, and nothing to keep for one; the
++    // closure is then called through the interpreter.
++    if (src == NULL)
++        return;
++#endif
+     jl_value_t *inferred = jl_atomic_load_relaxed(&codeinst->inferred);
+-    if (jl_is_code_info(inferred))
++    if (inferred != NULL && jl_is_code_info(inferred))
+         return;
+     if (jl_is_svec(src->edges)) {
+         jl_atomic_store_release(&codeinst->inferred, (jl_value_t*)src->edges);
 diff -ruN julia-src.orig/src/debuginfo.cpp julia-src/src/debuginfo.cpp
 --- a/src/debuginfo.cpp
 +++ b/src/debuginfo.cpp
@@ -399,7 +416,23 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
  
      // Make sure SectionMemoryManager::getSymbolAddressInProcess can resolve
      // symbols in the program as well. The nullptr argument to the function
-@@ -2035,8 +2063,24 @@
+@@ -1948,6 +1976,7 @@
+     ExternalJD.addToLinkOrder(GlobalJD, orc::JITDylibLookupFlags::MatchExportedSymbolsOnly);
+     ExternalJD.addToLinkOrder(JD, orc::JITDylibLookupFlags::MatchExportedSymbolsOnly);
+ 
++#ifndef __wasm__ // (wasm: the conversions are compiler-rt's, with the types the backend calls them by)
+     orc::SymbolAliasMap jl_crt = {
+         // Float16 conversion routines
+ #if defined(_CPU_X86_64_) && defined(_OS_DARWIN_)
+@@ -1970,6 +1999,7 @@
+         { mangle("__truncdfbf2"),   { mangle("julia__truncdfbf2"),    JITSymbolFlags::Exported } },
+     };
+     cantFail(GlobalJD.define(orc::symbolAliases(jl_crt)));
++#endif
+ 
+ #ifdef _OS_OPENBSD_
+     orc::SymbolMap i128_crt;
+@@ -2035,8 +2065,24 @@
      cantFail(JD.define(orc::absoluteSymbols({{mangle(Name), {ExecutorAddr::fromPtr((void*)Addr), JITSymbolFlags::Exported}}})));
  }
  
@@ -424,7 +457,7 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
      JL_TIMING(LLVM_JIT, JIT_Total);
      ++ModulesAdded;
      TSM = selectOptLevel(std::move(TSM));
-@@ -2044,6 +2088,9 @@
+@@ -2044,6 +2090,9 @@
      TSM = (*JITPointers)(std::move(TSM));
      auto Lock = TSM.getContext().getLock();
      Module &M = *TSM.getModuleUnlocked();
@@ -434,7 +467,7 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
  
      for (auto &f : M) {
          if (!f.isDeclaration()){
-@@ -2188,7 +2235,13 @@
+@@ -2188,7 +2237,13 @@
      return *fname;
  }
  
@@ -449,7 +482,7 @@ diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
  #define addAbsoluteToMap(map,name) \
      (map[mangle(#name)] = {ExecutorAddr::fromPtr(&name), JITSymbolFlags::Exported | JITSymbolFlags::Callable}, orc::ExecutorAddr::fromPtr(&name))
  
-@@ -2293,7 +2346,9 @@
+@@ -2293,7 +2348,9 @@
  size_t JuliaOJIT::getTotalBytes() const
  {
      auto bytes = jl_atomic_load_relaxed(&jit_bytes_size);
@@ -647,6 +680,30 @@ diff -ruN julia-src.orig/src/llvm-ptls.cpp julia-src/src/llvm-ptls.cpp
          // Workaround LLVM bug by hiding the offset computation
          // (and therefore the optimization opportunity) from LLVM.
          // Ref https://github.com/JuliaLang/julia/issues/17288
+diff -ruN julia-src.orig/src/opaque_closure.c julia-src/src/opaque_closure.c
+--- a/src/opaque_closure.c
++++ b/src/opaque_closure.c
+@@ -224,5 +224,20 @@
+             typ = jl_unwrap_vararg(typ);
+         jl_typeassert(args[i], typ);
+     }
++#if defined(__wasm__)
++    // wasm: `invoke` is called with the type it has, which native calling conventions do
++    // not ask for. It is one of the three C functions new_opaque_closure puts there
++    // (they take the number of arguments as a size_t), the closure's function itself
++    // (then `specptr` is the same), or what the code instance had as its `invoke`: a
++    // wrapper with the four parameters of jl_callptr_t.
++    if (oc->invoke == (jl_fptr_args_t)jl_interpret_opaque_closure ||
++        oc->invoke == (jl_fptr_args_t)jl_fptr_const_opaque_closure ||
++        oc->invoke == (jl_fptr_args_t)jl_fptr_const_opaque_closure_typeerror)
++        return ((jl_value_t *(*)(jl_opaque_closure_t*, jl_value_t**, size_t))oc->invoke)(oc, args, nargs);
++    if ((void*)oc->invoke == oc->specptr)
++        return oc->invoke(F, args, nargs);
++    return ((jl_callptr_t)oc->invoke)(F, args, nargs, NULL);
++#else
+     return oc->invoke(F, args, nargs);
++#endif
+ }
 diff -ruN julia-src.orig/src/options.h julia-src/src/options.h
 --- a/src/options.h
 +++ b/src/options.h

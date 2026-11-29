@@ -203,14 +203,13 @@ milliseconds(seconds) = round(1000 * seconds; digits = 1)
    sort_million = milliseconds(@elapsed sort(million)), sum_million = milliseconds(@elapsed sum(million)))
 ```
 
-There is no compiler in the page, though. What was compiled ahead of time runs at full
-speed: the packages' own code, and everything this notebook does, because it was run
-once when the page was built and what Julia compiled for it then went into the module.
-Code that is new to the module, such as a function you write in a cell, runs in Julia's
-interpreter, which takes about a microsecond per operation:
+Julia's compiler is in the page as well: its code generator and LLVM, compiled to
+WebAssembly like everything else. What this notebook does was compiled when the page was
+built. What is new, such as a function you write in a cell, is compiled here, in your
+browser, when it is first called, as Julia does on your own computer:
 
 ```julia (editor=true, logging=false, output=true)
-x = rand(100_000)
+x = rand(1_000_000)
 function mysum(values)
     total = 0.0
     for value in values
@@ -218,14 +217,13 @@ function mysum(values)
     end
     return total
 end
-compiled = @elapsed sum(x)          # Base's sum, compiled ahead of time
-interpreted = @elapsed mysum(x)     # written in this cell, run by the interpreter
-(; compiled, interpreted, factor = round(Int, interpreted / compiled))
+first_call = @elapsed mysum(x)      # compiles mysum, in this tab
+second_call = @elapsed mysum(x)
+library = @elapsed sum(x)           # Base's sum, compiled when the page was built
+(; first_call, second_call, library)
 ```
 
-So let library functions do the heavy work, as the cells above do: a line like
-`z .= z .* z .+ c` is one call of compiled code for the whole array, and so are `sum`,
-`sort`, `A * B`, `A \ b`, `eigen` and what Makie does with your data.
+Change `mysum` and run the cell again (Shift+Enter): the new version is compiled anew.
 
 ## What to expect
 
@@ -243,12 +241,12 @@ So let library functions do the heavy work, as the cells above do: a line like
 - the notebook itself: edit its style with the paint can in the toolbar, open the
   outline, export it
 
-**Slow**
+**Takes a moment**
 
-- loops and functions you write yourself, as shown above
-- a library function called in a way nobody compiled ahead of time. A plot of a kind
-  this notebook does not make can take a second or two, and `randn(10^6)` takes close
-  to half a minute.
+- the first call of code that nobody compiled ahead of time, because Julia compiles it
+  then: a few milliseconds for a small function of your own, a second for a plot of a
+  kind this notebook does not make, several seconds for the first histogram. The
+  second call is fast.
 
 **Not there**
 

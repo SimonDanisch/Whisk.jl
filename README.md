@@ -165,6 +165,9 @@ Bonito, Whisk, WhiskHost and WhiskBonito next to what the app uses.
   app loads to WebAssembly (a quarter of an hour with Makie); after that an export
   takes a minute or two. What is reused is kept in `Whisk.builddir()`, or where the
   `builddir` keyword says.
+- **What the build did not see is interpreted**, a branch that only some input takes,
+  for instance. `export_static(...; compiler = true)` puts Julia's compiler into the
+  page for that, see [Compiling in the module](#compiling-in-the-module).
 
 With a Bonito whose `export_static` hands its session on to
 `export_static(file, app, session)`, the call reads like any other export:
@@ -276,15 +279,16 @@ loads, and calling its library raises an error unless the runtime has that libra
 [WGLMakie](https://docs.makie.org) on a static page: the editor, the evaluation of
 the cells and Makie run in the module, and the plots are drawn with WebGL. Its notebook
 runs when the page opens: a Julia set that follows two sliders, an animated surface, a
-reaction-diffusion simulation, LAPACK, and timings taken in your browser. It is online
-at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (225 MB, Chromium 137 or newer),
-built and published by [pages.yml](.github/workflows/pages.yml) on every push to `main`
-that changes what the page is made of.
+reaction-diffusion simulation, LAPACK, and timings taken in your browser. The page has
+the compiler in it (`compiler = true`): what a reader writes in a cell is compiled
+there. It is online at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (235 MB,
+Chromium 137 or newer), built and published by [pages.yml](.github/workflows/pages.yml)
+on every push to `main` that changes what the page is made of.
 
 ```julia
 # julia --project=examples/bonitobook, after `Pkg.instantiate()`
 include("examples/bonitobook/build.jl")
-build_book_page("site")        # then serve the directory with any static file server
+build_book_page("site"; compiler = true)   # then serve the directory with any static file server
 ```
 
 The online page is built from this repository by the workflow
@@ -292,12 +296,14 @@ The online page is built from this repository by the workflow
 
 | | |
 |---|---|
-| module | 834 MB, about 330 package images |
-| files | 136 MB |
-| the site: both compressed, in parts of 20 MB | 214 MB |
+| module | 883 MB, about 330 package images and the compiler |
+| files | 131 MB |
+| the site: both compressed, in parts of 20 MB | 234 MB |
 | first build | 12 minutes (6 of them Julia's precompilation) |
 | Julia started | 3.6 s after the page (Chromium 140, files from localhost) |
-| notebook shown | 11 s |
+| notebook shown | 12 s |
+| a function typed into a cell | compiled in milliseconds, then at the speed of compiled code: 160 000 points of the Mandelbrot set in 28 ms |
+| a plot of a kind the notebook does not make | 1 to 7 s the first time |
 | all cells of the notebook, four plots among them | 2.1 s |
 | a plot follows a slider | 50 ms |
 

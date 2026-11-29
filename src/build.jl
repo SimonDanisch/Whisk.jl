@@ -154,7 +154,7 @@ function base_image(userfile::AbstractString, outdir::AbstractString, objdir::Ab
         native && write(image_stamp, image_inputs(userfile, outdir, runtime; warmup, trim))
     end
 
-    objects_source = string(mtime(archive), '\0', optlevel, '\0', binding_inputs(runtime))
+    objects_source = string(mtime(archive), '\0', optlevel, '\0', compilation_inputs(runtime))
     objects_stamp = joinpath(outdir, "objects-built-from")
     listing = joinpath(outdir, "base-image-objects")
     if native && isfile(objects_stamp) && read(objects_stamp, String) == objects_source && isfile(listing)

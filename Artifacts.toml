@@ -1,23 +1,23 @@
 ["compiler-1.12.7"]
-git-tree-sha1 = "c37b5776e29a5aac8056a4b8fafe96e087acf441"
+git-tree-sha1 = "81ec7b3e3419674fa171a3ef371302e246aa0004"
 lazy = true
 
     [["compiler-1.12.7".download]]
-    sha256 = "d4f9fa369f9da8ead18e449299d4d7364da78af7b09244d759eeab93bb44e9a3"
-    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/compiler-1.12.7-1/whisk-compiler-1.12.7.tar.gz"
+    sha256 = "7eea20a90a650e96c74b07255a376e284b445e761f80e2559a91645e310ac2d9"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/compiler-1.12.7-2/whisk-compiler-1.12.7.tar.gz"
 
 ["runtime-1.12.7"]
-git-tree-sha1 = "8ef7b850beff95d5225348ac8201569a6977656c"
+git-tree-sha1 = "35ad66ca00f4261ac8eee4ba4d597df5f454ca4b"
 lazy = true
 
     [["runtime-1.12.7".download]]
-    sha256 = "ee1cad170f74963ccef6875dcb812668086c8cd49d810f1df71c96015050b3b1"
-    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.12.7-3/whisk-runtime-1.12.7.tar.gz"
+    sha256 = "2908c892340ca2919510d5fa3b945d36502a8981e95be676a472e458061d8403"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.12.7-4/whisk-runtime-1.12.7.tar.gz"
 
 ["runtime-1.13.4"]
-git-tree-sha1 = "e703f6279981af7c446bc18e4ace0757c59911f1"
+git-tree-sha1 = "d95a819cb9c09969f138ad5fec5627457414ceed"
 lazy = true
 
     [["runtime-1.13.4".download]]
-    sha256 = "b10a43ca3a6f14e29d4a76a881146acaac0e8aeba5092bfed27e326fd7a4a58c"
-    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.13.4-3/whisk-runtime-1.13.4.tar.gz"
+    sha256 = "54d30967ff187b17de6bd2d6ff709c23273ac302962f6b04748c678e153936c6"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/runtime-1.13.4-4/whisk-runtime-1.13.4.tar.gz"

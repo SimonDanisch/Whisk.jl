@@ -181,14 +181,15 @@ end
 function WhiskBonito.build_page(html_file::AbstractString, script::AbstractString, app::App;
                                 loaded::Vector{Base.PkgId}, project::AbstractString = Base.active_project(),
                                 builddir::AbstractString = Whisk.builddir(project), jobs::Integer = 3,
-                                part_size::Integer = 20 * 2^20)
+                                part_size::Integer = 20 * 2^20, compiler::Bool = false)
     builddir = mkpath(abspath(builddir))
     packages = program_packages(builddir, abspath(script), project, loaded)
     environment = program_environment(builddir, project, packages)
     # first: operating the app also makes Makie write its atlases, where it has none yet
     record_interactions(builddir, environment, last(last(packages)))
     wasm = Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
-                       trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(), project = environment)
+                       trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(), project = environment,
+                       compiler)
     site = mkpath(dirname(abspath(html_file)))
     Whisk.publish(wasm, site; part_size)
     Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)

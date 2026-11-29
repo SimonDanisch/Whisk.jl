@@ -509,8 +509,36 @@ static void call_through_table(Module &M)
     }
 }
 
+// Freeze `Float16` values as `Float32`: LLVM 18's WebAssembly backend cannot select a
+// `freeze` of a `half` (it stops with "Do not know how to promote this operator's
+// result"). Widening and narrowing again is exact for every Float16 value. Whisk does
+// the same when it builds a module (`freeze_float16!`, src/passes.jl).
+static void freeze_float16(Module &M)
+{
+    for (Function &F : M) {
+        for (BasicBlock &block : F) {
+            for (Instruction &instruction : make_early_inc_range(block)) {
+                auto *freeze = dyn_cast<FreezeInst>(&instruction);
+                if (freeze == nullptr || !freeze->getType()->getScalarType()->isHalfTy())
+                    continue;
+                Type *narrow = freeze->getType();
+                Type *wide = Type::getFloatTy(M.getContext());
+                if (auto *vector = dyn_cast<VectorType>(narrow))
+                    wide = VectorType::get(wide, vector->getElementCount());
+                auto *widened = CastInst::Create(Instruction::FPExt, freeze->getOperand(0), wide, "", freeze);
+                auto *frozen = new FreezeInst(widened, "", freeze);
+                freeze->replaceAllUsesWith(CastInst::Create(Instruction::FPTrunc, frozen, narrow, "", freeze));
+                freeze->eraseFromParent();
+            }
+        }
+    }
+}
+
 void whisk_prepare_module(Module &M)
 {
+#if LLVM_VERSION_MAJOR < 19
+    freeze_float16(M);
+#endif
     whisk_fit_foreign_calls(M);
     call_through_table(M);
     // for whoever works on the compiler: the code as the backend gets it

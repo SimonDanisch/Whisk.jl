@@ -73,7 +73,7 @@ end
 
 """
     build_book_page(site; builddir = site * "-build", notebook = "demo.md", jobs = 3,
-                    part_size = 20 * 2^20) -> site
+                    part_size = 20 * 2^20, compiler = false) -> site
 
 Build the page into the directory `site`, ready for a static host: `index.html`, the
 loader `whisk.mjs`, and the module and the files it reads (which include `notebook`),
@@ -87,11 +87,13 @@ to WebAssembly, which takes about 12 minutes. `builddir` keeps what later builds
 
 What the page's notebooks do is compiled into the module: `workload.jl` runs them
 natively first, Julia records the methods it compiles for them, and `BookPage` compiles
-those into its package image.
+those into its package image. What a reader types beyond that is interpreted, or, with
+`compiler`, compiled in the page by Julia's own compiler (`Whisk.build`), which adds
+36 MB to the module.
 """
 function build_book_page(site::AbstractString; builddir::AbstractString = site * "-build",
                          notebook::AbstractString = joinpath(@__DIR__, "demo.md"), jobs::Integer = 3,
-                         part_size::Integer = 20 * 2^20)
+                         part_size::Integer = 20 * 2^20, compiler::Bool = false)
     # first: running the notebooks also makes Makie write the atlases, where it has none yet
     record_workload(mkpath(builddir))
     bonitobook = package_directory("BonitoBook")
@@ -105,7 +107,7 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
         notebook => "/book/demo.md",
     ]
     wasm = Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
-                       trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook", "BookPage"], files)
+                       trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook", "BookPage"], files, compiler)
     mkpath(site)
     Whisk.publish(wasm, site; part_size)
     Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)

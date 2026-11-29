@@ -153,6 +153,15 @@ one runtime are not reused with another.
 """
 binding_inputs(runtime::Runtime) = hash((read(symbol_index(runtime.dir)), sort!(collect(runtime.variadic))))
 
+"""
+What decides how a module of an image is compiled to a wasm object, as one number: how
+its `ccall`s are bound ([`binding_inputs`](@ref)) and Whisk's own part of the
+compilation, the passes of `retarget`. Objects that one state of them compiled are not
+reused with another: a pass that was fixed has to reach every object.
+"""
+compilation_inputs(runtime::Runtime) =
+    hash((binding_inputs(runtime), (read(joinpath(@__DIR__, file)) for file in ("retarget.jl", "passes.jl", "ccall.jl", "float16.jl"))...))
+
 "The archives of a runtime directory in link order: the runtime itself, then the libraries."
 function archives(dir::AbstractString)
     runtime = joinpath(dir, "libwhiskrt.a")

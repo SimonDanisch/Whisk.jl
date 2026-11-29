@@ -60,7 +60,7 @@ jobs:
           free -g | sed -n 1,2p; nproc; df -h . | tail -1
           julia --project=examples/bonitobook --threads=auto -e '
             include("examples/bonitobook/build.jl")
-            @time build_book_page("site/bonitobook"; builddir = Whisk.builddir())'
+            @time build_book_page("site/bonitobook"; builddir = Whisk.builddir(), compiler = true)'
           du -sh site/bonitobook
           ls -l site/bonitobook
       - name: Export the app

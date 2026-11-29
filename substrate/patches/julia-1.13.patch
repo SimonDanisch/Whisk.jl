@@ -16,7 +16,24 @@ diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
  
  JL_DLLEXPORT jl_value_t *jl_dump_method_asm_fallback(jl_method_instance_t *linfo, size_t world,
          char emit_mc, char getwrapper, const char* asm_variant, const char *debuginfo, char binary) UNAVAILABLE
-@@ -88,7 +88,7 @@
+@@ -53,8 +53,15 @@
+ 
+ JL_DLLEXPORT void jl_emit_codeinst_to_jit_fallback(jl_code_instance_t *codeinst, jl_code_info_t *src)
+ {
++#if defined(__wasm__)
++    // new_opaque_closure asks for the wrapper of a code instance that has no source.
++    // Without a code generator there is no wrapper, and nothing to keep for one; the
++    // closure is then called through the interpreter.
++    if (src == NULL)
++        return;
++#endif
+     jl_value_t *inferred = jl_atomic_load_relaxed(&codeinst->inferred);
+-    if (jl_is_code_info(inferred))
++    if (inferred != NULL && jl_is_code_info(inferred))
+         return;
+     if (jl_is_svec(src->edges)) {
+         jl_atomic_store_release(&codeinst->inferred, (jl_value_t*)src->edges);
+@@ -88,7 +95,7 @@
      return 0;
  }
  
@@ -191,6 +208,30 @@ diff -ruN julia-src.orig/src/julia_threads.h julia-src/src/julia_threads.h
  #define JL_HAVE_UNW_CONTEXT // optimistically?
  #endif
  #endif
+diff -ruN julia-src.orig/src/opaque_closure.c julia-src/src/opaque_closure.c
+--- a/src/opaque_closure.c
++++ b/src/opaque_closure.c
+@@ -224,5 +224,20 @@
+             typ = jl_unwrap_vararg(typ);
+         jl_typeassert(args[i], typ);
+     }
++#if defined(__wasm__)
++    // wasm: `invoke` is called with the type it has, which native calling conventions do
++    // not ask for. It is one of the three C functions new_opaque_closure puts there
++    // (they take the number of arguments as a size_t), the closure's function itself
++    // (then `specptr` is the same), or what the code instance had as its `invoke`: a
++    // wrapper with the four parameters of jl_callptr_t.
++    if (oc->invoke == (jl_fptr_args_t)jl_interpret_opaque_closure ||
++        oc->invoke == (jl_fptr_args_t)jl_fptr_const_opaque_closure ||
++        oc->invoke == (jl_fptr_args_t)jl_fptr_const_opaque_closure_typeerror)
++        return ((jl_value_t *(*)(jl_opaque_closure_t*, jl_value_t**, size_t))oc->invoke)(oc, args, nargs);
++    if ((void*)oc->invoke == oc->specptr)
++        return oc->invoke(F, args, nargs);
++    return ((jl_callptr_t)oc->invoke)(F, args, nargs, NULL);
++#else
+     return oc->invoke(F, args, nargs);
++#endif
+ }
 diff -ruN julia-src.orig/src/options.h julia-src/src/options.h
 --- a/src/options.h
 +++ b/src/options.h
