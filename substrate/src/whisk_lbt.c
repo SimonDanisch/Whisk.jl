@@ -69,6 +69,10 @@ int32_t lbt_forward(const char *libname, int32_t clear, int32_t verbose, const c
 // The linked BLAS is built without threading.
 int32_t lbt_get_num_threads(void) { return 1; }
 void lbt_set_num_threads(int32_t nthreads) { (void)nthreads; }
+// OpenBLAS's own setting, which a package calls on the OpenBLAS it brings along
+// (IntervalArithmetic, when it is loaded): every BLAS is the linked one.
+void openblas_set_num_threads64_(int32_t nthreads) { (void)nthreads; }
+int32_t openblas_get_num_threads64_(void) { return 1; }
 
 // The function LBT calls for a routine that no library provides. Every routine a
 // module calls is bound at link time, so it is only stored.

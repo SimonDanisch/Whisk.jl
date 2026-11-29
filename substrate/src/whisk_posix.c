@@ -136,9 +136,21 @@ int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset)
 int whisk_fcntl_dupfd(int fd) { return fd; }       // see jlgen/fcntl.h
 unsigned getuid(void) { return 0; }
 unsigned geteuid(void) { return 0; }
-// one statically linked module: no loaded objects to enumerate or query
+// one statically linked module: no loaded objects to enumerate
 int dl_iterate_phdr(int (*callback)(struct dl_phdr_info*, size_t, void*), void *data) { (void)callback; (void)data; return 0; }
-int dlinfo(void *handle, int request, void *info) { (void)handle; (void)request; (void)info; return -1; }
+// Every library is the module, so every handle has the same link map: the module under
+// the path of the library Julia itself is natively, in the module's file system
+// (Libdl.dlpath, which the JLL packages of the standard library call when they are
+// loaded: a path lets them finish, and they take the directory of it).
+int dlinfo(void *handle, int request, void *info)
+{
+    static struct link_map module = { 0, "/julia/lib/julia/libjulia-internal.so" };
+    (void)handle;
+    if (request != RTLD_DI_LINKMAP)
+        return -1;
+    *(struct link_map**)info = &module;
+    return 0;
+}
 // A module is not a host on a network; it answers to the conventional name.
 int gethostname(char *name, size_t length)
 {

@@ -86,12 +86,12 @@ kernel() = joinpath(@__DIR__, "programs", "kernel.jl")
     builddir(project = Base.active_project()) -> directory
 
 Where the builds of the pages of `project` keep what they reuse, unless they are told
-another place: a directory of the first depot, one per project. Builds with the same
-base image (`Whisk.kernel()`) share the package images there, which are most of the
-work of a build.
+another place: a directory of the first depot, one per project and Julia release (an
+image is made for one release). Builds with the same base image (`Whisk.kernel()`)
+share the package images there, which are most of the work of a build.
 """
 builddir(project::AbstractString = Base.active_project()) =
-    joinpath(first(DEPOT_PATH), "whisk", "pages", string(hash(project); base = 62))
+    joinpath(first(DEPOT_PATH), "whisk", "pages", "v$(VERSION.major).$(VERSION.minor)", string(hash(project); base = 62))
 
 """
     loader() -> path

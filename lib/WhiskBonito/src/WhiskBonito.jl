@@ -89,9 +89,13 @@ function Bonito.url(assets::WhiskAssets, asset::Bonito.AbstractAsset)
     end
 end
 
-"Whether `x` is something of a page that a reader operates: a widget, as Bonito's export knows them, or a button."
+"""
+Whether `x` is something of a page that a reader operates: a widget whose states
+Bonito's export knows (`Bonito.is_widget`), or one of those it has no states for, a
+button and the inputs for text, numbers and ranges.
+"""
 isoperated(x) = Bonito.is_widget(x)
-isoperated(::Bonito.Button) = true
+isoperated(::Union{Bonito.Button,Bonito.TextField,Bonito.NumberInput,Bonito.RangeSlider}) = true
 
 "Note the widgets of `dom`, which still has them as objects, for [`interact`](@ref)."
 function note_widgets!(session::Session{WhiskConnection}, dom)
@@ -210,7 +214,8 @@ exercise(app::App) = exercise(Returns(nothing), app)
 
 Do with `widget` in the page of `frontend` what a reader does with it: move a slider to
 a few of its places, choose every option of a dropdown, tick and untick a checkbox,
-press a button. What this makes the app do is what a module should have compiled.
+press a button, confirm what an input for text or numbers holds. What this makes the
+app do is what a module should have compiled.
 Other things in a page are operated the same way by the packages they are from
 (WGLMakie: a figure, with the mouse).
 """
@@ -237,6 +242,13 @@ function operate(frontend::Frontend, checkbox::Bonito.Checkbox)
     return nothing
 end
 operate(frontend::Frontend, button::Bonito.Button) = (frontend[button.value] = true; sleep(0.2); nothing)
+# What a reader enters is not known: the page reports the value that is there, which
+# makes the app do with it what it does with any other.
+function operate(frontend::Frontend, input::Union{Bonito.TextField,Bonito.NumberInput,Bonito.RangeSlider})
+    frontend[input.value] = input.value[]
+    sleep(0.2)
+    return nothing
+end
 # A widget of another package that takes part in Bonito's export of states
 # (`Bonito.is_widget`, `value_range`, `to_watch`): what the page sets is not known
 # here, so the value it leads to is set, which is what the app reacts to.

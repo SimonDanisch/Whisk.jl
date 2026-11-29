@@ -28,7 +28,7 @@ mkdir -p "$SRC"
 
 cc() {
   LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_CLANG" --target=wasm64-wasip1 --sysroot="$WHISK_SYSROOT" \
-    -O2 -mtail-call -msign-ext -mbulk-memory -mmutable-globals -mnontrapping-fptoint "$@"
+    -O2 $WHISK_FEATURES "$@"
 }
 archive() {   # archive <lib.a> <objdir>
   rm -f "$1"
@@ -42,8 +42,8 @@ archive() {   # archive <lib.a> <objdir>
 # library has: the linker is Julia's lld, the libraries are named in full because clang
 # looks for its runtime library elsewhere.
 TOOLS="$SRC/tools"; mkdir -p "$TOOLS"
-printf '#!/bin/bash\nPATH="%s:$PATH" LD_LIBRARY_PATH="%s" exec "%s" --target=wasm64-wasip1 --sysroot="%s" -mtail-call -msign-ext -mbulk-memory -mmutable-globals -mnontrapping-fptoint -msimd128 "$@"\n' \
-  "$TOOLS" "$TOOL_LIBPATH" "$WHISK_CLANG" "$WHISK_SYSROOT" > "$TOOLS/cc"
+printf '#!/bin/bash\nPATH="%s:$PATH" LD_LIBRARY_PATH="%s" exec "%s" --target=wasm64-wasip1 --sysroot="%s" %s -msimd128 "$@"\n' \
+  "$TOOLS" "$TOOL_LIBPATH" "$WHISK_CLANG" "$WHISK_SYSROOT" "$WHISK_FEATURES" > "$TOOLS/cc"
 for tool in ar ranlib nm; do
   printf '#!/bin/bash\nLD_LIBRARY_PATH="%s" exec "%s/llvm-%s" "$@"\n' "$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS" "$tool" > "$TOOLS/$tool"
 done

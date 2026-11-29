@@ -892,7 +892,8 @@ export async function instantiate(wasm, options = {}) {
   const { exports } = instance;
   host.exports = exports;
   memory = exports.memory;
-  if (CAN_SUSPEND) {
+  // (a module without Julia's runtime has no tasks to switch between)
+  if (CAN_SUSPEND && exports.whisk_fiber_start) {
     const start = WebAssembly.promising(exports.whisk_fiber_start);
     // A task's execution ends by being unwound (TASK_FINISHED). Anything else it
     // throws is an error of the whole call: a trap, or Julia's exit().
@@ -935,10 +936,22 @@ export function parts(url) {
  */
 async function partStore() {
   if (typeof caches === 'undefined') return undefined;
-  return caches.open('whisk-parts').catch((error) => {
+  const store = await answered(caches.open('whisk-parts')).catch((error) => {
     console.warn(`Whisk: the parts of this page will not be kept for the next visit: ${error}`);
     return undefined;
   });
+  if (store === null) console.warn('Whisk: the store of downloaded parts does not answer; this visit downloads them');
+  return store ?? undefined;
+}
+
+/**
+ * What `request` to the store of parts resolves to, or null if it has not answered
+ * after `milliseconds`. The store is the browser's, and a browser can keep one
+ * waiting without end (when another of its processes holds the store's files): a page
+ * should then load as if there were no store, not wait with it.
+ */
+function answered(request, milliseconds = 3000) {
+  return Promise.race([request, new Promise((resolve) => setTimeout(resolve, milliseconds, null))]);
 }
 
 /**
@@ -955,7 +968,7 @@ async function partBytes(part, base, store, progress) {
   const url = new URL(part.name, base);
   // a list written by an older Whisk gives no hashes: its parts are downloaded each time
   if (part.hash) url.search = part.hash;
-  const kept = part.hash ? await store?.match(url) : undefined;
+  const kept = part.hash && store ? await answered(store.match(url)) : undefined;
   if (kept) {
     const bytes = new Uint8Array(await kept.arrayBuffer());
     arrived(bytes.length);

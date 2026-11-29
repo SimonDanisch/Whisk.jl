@@ -39,6 +39,17 @@ in `releases/<minor>.env`:
 Portions of this software are copyright © The FreeType Project (www.freetype.org). All
 rights reserved.
 
+## Not part of the runtime yet: the compiler
+
+`build-llvm.sh` builds LLVM, with its WebAssembly backend, lld and a complete libc++
+for wasm64: the compiler of a module that compiles at run time, which is being brought
+up. Nothing of it is in the runtime that modules are linked with today.
+
+| source | license |
+|---|---|
+| LLVM, lld, libc++, libc++abi: Julia's fork of [llvm-project](https://github.com/JuliaLang/llvm-project) at the tag the Julia release names (`LLVM_BRANCH` in `releases/<minor>.env`) | Apache-2.0 WITH LLVM-exception |
+| `patches/llvm-<major>-wasi.patch`: what LLVM's support library needs on WASI, from the [YoWASP](https://github.com/YoWASP/llvm-project) project's LLVM (branch `llvmorg-18.1.2+wasm`) | Apache-2.0 WITH LLVM-exception |
+
 GMP and MPFR are under the LGPL. They are linked into a module that uses `BigInt` or
 `BigFloat`, and into every module built with `trim = :no`. The archives are shipped
 unmodified and separately, and a module can be linked again from its objects with

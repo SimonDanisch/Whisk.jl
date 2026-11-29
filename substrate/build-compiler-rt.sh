@@ -47,10 +47,10 @@ done > "$OUT/jobs.txt"
 compile_one() {
   LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_CLANG" --target=wasm64-wasip1 --sysroot="$WHISK_SYSROOT" \
     -O2 -fno-builtin -fvisibility=hidden -DVISIBILITY_HIDDEN -std=c11 \
-    -mtail-call -msign-ext -mbulk-memory -mmutable-globals -mnontrapping-fptoint \
+    $WHISK_FEATURES \
     -c "$1" -o "$2" 2> "$2.log" || { rm -f "$2"; echo "FAILED $1"; }
 }
-export -f compile_one; export TOOL_LIBPATH WHISK_CLANG WHISK_SYSROOT
+export -f compile_one; export TOOL_LIBPATH WHISK_CLANG WHISK_SYSROOT WHISK_FEATURES
 xargs -P "$(nproc)" -L1 bash -c 'compile_one "$0" "$1"' < "$OUT/jobs.txt" | sort > "$OUT/failed.txt"
 if [ -s "$OUT/failed.txt" ]; then cat "$OUT/failed.txt"; exit 1; fi
 rm -f "$LIB"

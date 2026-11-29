@@ -41,7 +41,7 @@ mkdir -p "$OUT"
 cat > "$OUT/cflags.rsp" <<EOF
 --target=wasm64-wasip1 --sysroot=$SYSROOT
 -mllvm -wasm-enable-sjlj
--mtail-call -msign-ext -mbulk-memory -mmutable-globals -mnontrapping-fptoint -msimd128
+$WHISK_FEATURES -msimd128
 -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_PROCESS_CLOCKS
 -DJL_LIBRARY_EXPORTS_INTERNAL -DJL_DISABLE_LIBUNWIND -DUTF8PROC_STATIC $NDEBUG_FLAG
 -DJL_BUILD_UNAME=\"Linux\" -DJL_BUILD_ARCH=\"x86_64\"

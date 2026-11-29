@@ -24,6 +24,17 @@ mkdir -p "$WORK"
 source "$SUBSTRATE/releases/${RELEASE%.*}.env"
 WHISK_SYSROOT="$WORK/sysroot"
 WHISK_SUBOBJ="$WORK/objs"
+# The WebAssembly features every C and C++ file of the runtime and its libraries is
+# compiled for, as the modules of Julia code are (Whisk's WasmTarget).
+#
+# No call becomes a tail call by itself (-fno-optimize-sibling-calls): up to LLVM 20 the
+# WebAssembly backend makes a tail call of a call that passes a struct by value. The
+# copy of the struct is in the caller's stack frame, which a tail call gives up before
+# the callee reads it. (LLVM 21 refuses: "WebAssembly does not support tail calling with
+# byval arguments".) What goes wrong then depends on what the callee does with its own
+# stack frame: Julia's builtins for memory references got away with it, LLVM's instruction
+# selection, built for a module, did not.
+WHISK_FEATURES="-mtail-call -msign-ext -mbulk-memory -mmutable-globals -mnontrapping-fptoint -fno-optimize-sibling-calls"
 if [ -f "$WORK/toolchain.env" ]; then
   source "$WORK/toolchain.env"
   TOOL_LIBPATH="$WHISK_TOOL_LIBPATH:$WHISK_LLVM_TOOLS/../lib"

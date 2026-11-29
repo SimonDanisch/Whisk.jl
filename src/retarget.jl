@@ -106,6 +106,7 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
     run_passes!(mod, tm, "function(loop-vectorize,slp-vectorizer,instcombine<no-verify-fixpoint>," *
         "div-rem-pairs,DemoteFloat16,gvn,simplifycfg,adce)")
     SOFTEN_FLOAT16 ? soften_float16!(mod) : freeze_float16!(mod)
+    untail_struct_calls!(mod)
     lower_setjmp!(mod)
     widen_invoke_wrappers!(mod)
     privatize_image_symbols!(mod, image)

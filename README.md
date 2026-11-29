@@ -189,7 +189,10 @@ as a program that comes with Whisk, for modules whose own program is a package.
 
 - Code that was compiled into the image runs at full speed. New code runs in Julia's
   interpreter, which is slow (microseconds per statement): fine for glue, not for
-  number crunching. There is no JIT yet.
+  number crunching. There is no JIT yet. Its first part exists: LLVM with the
+  WebAssembly backend and lld build for wasm64 and compile and link a function inside
+  a module (`substrate/build-llvm.sh`, step `probe`); Julia's code generator on top of
+  them is the next part.
 - `ccall` and `@cfunction` work in interpreted code too: the module keeps every
   function of the runtime findable by name.
 - The module has a file system, in memory. `build` writes an archive with the sources

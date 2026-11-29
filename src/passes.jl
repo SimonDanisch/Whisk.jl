@@ -21,6 +21,35 @@ function strip_host_attributes!(mod::LLVM.Module)
 end
 
 """
+    untail_struct_calls!(mod) -> count
+
+Take the `tail` mark off every call that passes a struct by value (`byval`); returns
+how many there were.
+
+The copy of such a struct is in the caller's stack frame. A wasm tail call gives that
+frame up before the callee runs, and up to LLVM 20 the WebAssembly backend makes one
+all the same: the callee then reads its argument from memory that its own frame is
+about to overwrite. (LLVM 21 refuses: "WebAssembly does not support tail calling with
+byval arguments".) Julia's own calls pass structs by reference, so this is about C
+code that reaches the module as bitcode; C code compiled by clang is compiled without
+automatic tail calls for the same reason (substrate/env.sh).
+"""
+function untail_struct_calls!(mod::LLVM.Module)
+    byval = LLVM.API.LLVMGetEnumAttributeKindForName("byval", 5)
+    count = 0
+    for f in functions(mod), block in blocks(f), instruction in instructions(block)
+        instruction isa LLVM.CallInst && LLVM.istailcall(instruction) || continue
+        passes_struct = any(eachindex(LLVM.arguments(instruction))) do index
+            LLVM.API.LLVMGetCallSiteEnumAttribute(instruction, LLVM.API.LLVMAttributeIndex(index), byval) != C_NULL
+        end
+        passes_struct || continue
+        LLVM.tailcall!(instruction, false)
+        count += 1
+    end
+    return count
+end
+
+"""
     retarget_multiversioning!(mod, target)
 
 Point the image's multiversioning description at the wasm target.
