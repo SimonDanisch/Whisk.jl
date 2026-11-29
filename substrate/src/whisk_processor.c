@@ -12,6 +12,7 @@
 #include "julia.h"
 #include "julia_internal.h"
 #include "processor.h"
+#include "whisk_cpu.h"
 
 // same layout as processor.h, which only defines it for C++
 static const uint32_t sysimg_tag_mask = 0x80000000u;
@@ -99,9 +100,6 @@ jl_image_t jl_init_processor_pkgimg(jl_image_buf_t image)
 
 // --- the CPU, as reported to Julia (processor_fallback.cpp's interface) -----------------
 // One fixed target: no CPU detection and no optional features to test at run time.
-#define WHISK_CPU_NAME "generic"
-#define WHISK_CPU_FEATURES "+bulk-memory,+exception-handling,+mutable-globals,+nontrapping-fptoint,+sign-ext,+simd128,+tail-call"
-
 JL_DLLEXPORT jl_value_t *jl_get_cpu_name(void) { return jl_cstr_to_string(WHISK_CPU_NAME); }
 JL_DLLEXPORT jl_value_t *jl_get_cpu_features(void) { return jl_cstr_to_string(WHISK_CPU_FEATURES); }
 JL_DLLEXPORT void jl_dump_host_cpu(void)

@@ -1,0 +1,21 @@
+diff --git a/llvm/lib/Target/WebAssembly/TargetInfo/WebAssemblyTargetInfo.cpp b/llvm/lib/Target/WebAssembly/TargetInfo/WebAssemblyTargetInfo.cpp
+index ef2c77ade..4d607cdf6 100644
+--- a/llvm/lib/Target/WebAssembly/TargetInfo/WebAssemblyTargetInfo.cpp
++++ b/llvm/lib/Target/WebAssembly/TargetInfo/WebAssemblyTargetInfo.cpp
+@@ -27,10 +27,12 @@ Target &llvm::getTheWebAssemblyTarget64() {
+ }
+ 
+ extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitializeWebAssemblyTargetInfo() {
+-  RegisterTarget<Triple::wasm32> X(getTheWebAssemblyTarget32(), "wasm32",
+-                                   "WebAssembly 32-bit", "WebAssembly");
+-  RegisterTarget<Triple::wasm64> Y(getTheWebAssemblyTarget64(), "wasm64",
+-                                   "WebAssembly 64-bit", "WebAssembly");
++  // (Whisk: both have a JIT, the one Julia brings. The answer "none" makes
++  // orc::JITTargetMachineBuilder refuse to create a target machine.)
++  RegisterTarget<Triple::wasm32, /*HasJIT=*/true> X(
++      getTheWebAssemblyTarget32(), "wasm32", "WebAssembly 32-bit", "WebAssembly");
++  RegisterTarget<Triple::wasm64, /*HasJIT=*/true> Y(
++      getTheWebAssemblyTarget64(), "wasm64", "WebAssembly 64-bit", "WebAssembly");
+ }
+ 
+ // Defines llvm::WebAssembly::getWasm64Opcode llvm::WebAssembly::getStackOpcode

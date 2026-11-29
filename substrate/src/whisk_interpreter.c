@@ -7,8 +7,14 @@
 //
 // A trimmed image has no source to interpret. There the default mode applies, in which
 // calling a method without compiled code is a MissingCodeError.
+//
+// A module with Julia's code generator in it (substrate/compiler) compiles such code
+// instead, as Julia does natively.
 #include "julia.h"
 #include "julia_internal.h"
+
+// defined by the compiler's part of a module, if it has one (compiler/whisk_link.cpp)
+extern const char whisk_has_compiler __attribute__((weak));
 
 // An image with the source of its methods also has all the bindings of its modules,
 // through which the collector reaches every image object (see whisk_image_roots.c).
@@ -18,5 +24,6 @@ const char whisk_image_keeps_bindings = 1;
 __attribute__((constructor(102)))
 static void whisk_use_interpreter(void)
 {
-    jl_options.compile_enabled = JL_OPTIONS_COMPILE_MIN;
+    if (&whisk_has_compiler == NULL)
+        jl_options.compile_enabled = JL_OPTIONS_COMPILE_MIN;
 }

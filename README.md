@@ -189,10 +189,8 @@ as a program that comes with Whisk, for modules whose own program is a package.
 
 - Code that was compiled into the image runs at full speed. New code runs in Julia's
   interpreter, which is slow (microseconds per statement): fine for glue, not for
-  number crunching. There is no JIT yet. Its first part exists: LLVM with the
-  WebAssembly backend and lld build for wasm64 and compile and link a function inside
-  a module (`substrate/build-llvm.sh`, step `probe`); Julia's code generator on top of
-  them is the next part.
+  number crunching. A module built with `compiler = true` compiles it instead, see
+  [Compiling in the module](#compiling-in-the-module).
 - `ccall` and `@cfunction` work in interpreted code too: the module keeps every
   function of the runtime findable by name.
 - The module has a file system, in memory. `build` writes an archive with the sources
@@ -213,6 +211,36 @@ well under a second in a browser, and takes two minutes to build.
 [examples/notebook](examples/notebook) is a page with cells evaluated this way, in a
 worker. A `warmup` decides what runs compiled: Julia records what it compiles for that
 code, and the same methods are compiled into the module.
+
+### Compiling in the module
+
+With `compiler = true` the module contains Julia's code generator and LLVM (for Julia
+1.12 so far):
+
+```julia
+Whisk.build("cell.jl", "out"; exports = ["whisk_eval"], trim = :no, compiler = true)
+```
+
+Code that the image has no compiled version of is then compiled when it is first
+called, as Julia does natively: inferred, optimized by Julia's and LLVM's passes, and
+turned into WebAssembly by LLVM's own backend, all inside the module. Each piece of
+compiled code is loaded as a small wasm module of its own that shares the memory, the
+function table and the stack of the running one, so it calls the runtime and the
+image's code directly, and they call it.
+
+| | interpreted | compiled in the module | native Julia |
+|---|---|---|---|
+| `fib(25)` | 135 ms | 0.71 ms | 0.28 ms |
+| Mandelbrot set, 100 × 100 points | 1357 ms | 0.81 ms | 0.42 ms |
+| sum of 10⁶ square roots | 2263 ms | 10.6 ms | 4.1 ms |
+
+(node 26; the functions are typed into a module built from [test/apps/cell.jl](test/apps/cell.jl).)
+
+What it costs: the module grows by 36 MB (10 MB gzip), and the first call of a function
+takes the time to compile it, a few milliseconds for a small one
+(`f(x) = x^2 + 1; f(3)` is evaluated in 7 ms, where the interpreter takes 1 ms) and
+hundreds for a call that pulls in much of Base. What a `warmup` or a package's
+precompilation compiled into the module is not compiled again.
 
 ### Packages
 
@@ -345,8 +373,8 @@ Whisk builds modules with Julia 1.12.7 and 1.13.4 on Linux x86-64, and the tests
 
 Not available in a module yet:
 
-- a compiler at run time: new code is interpreted (untrimmed images) or an error
-  (trimmed ones)
+- a compiler at run time for Julia 1.13 (1.12 has one, `compiler = true`): new code is
+  interpreted there; in a trimmed image, of either release, it is an error
 - CHOLMOD, libcurl, and C++ libraries that need more of libc++ than its headers
 - sockets, child processes, more than one thread; pipes exist between tasks of the
   program (`Pipe()`, `redirect_stdout`)
@@ -393,6 +421,19 @@ library versions, and `patches/julia-<minor>.patch` is the patch to Julia's sour
 A runtime built this way in a checkout (`substrate/dist/<release>`) is used in place
 of the prebuilt one. `substrate/package.jl` packs it as the archive that
 `Artifacts.toml` names.
+
+The compiler of a module that compiles at run time is built on top of that, and is an
+artifact of its own (`compiler-<release>`, `package_compiler`):
+
+```sh
+./build-llvm.sh             # LLVM, libc++ and Julia's code generator for wasm64, into dist/<release>/compiler/
+```
+
+It builds Julia's fork of LLVM (the release's own version, with the WebAssembly backend
+only), a complete libc++, and Julia's code generator against them, about eight minutes
+in all. [substrate/compiler](substrate/compiler) is what takes the place of a linker
+there: LLVM writes an object, and that is made a wasm module which the page's loader
+instantiates.
 
 ## License
 

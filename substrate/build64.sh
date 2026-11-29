@@ -118,10 +118,12 @@ if [ "$nfail" -gt 0 ]; then cat "$OUT/failed.txt"; exit 1; fi
 LIB="$SYSROOT/lib/wasm64-wasip1"
 mkdir -p "$DIST"
 rm -f "$DIST/libwhiskrt.a"
-# whisk_interpreter.o is linked only into modules with an untrimmed image
+# whisk_interpreter.o is linked only into modules with an untrimmed image, and
+# codegen-stubs.o into those without Julia's code generator (build-llvm.sh codegen)
 cp "$OUT/whisk_interpreter.o" "$DIST/interpreter.o"
+cp "$OUT/codegen-stubs.o" "$DIST/nocompiler.o"
 LD_LIBRARY_PATH="$TOOL_LIBPATH" "$WHISK_LLVM_TOOLS/llvm-ar" rcs "$DIST/libwhiskrt.a" \
-  $(ls "$OUT"/*.o | grep -v '/whisk_interpreter\.o$')
+  $(ls "$OUT"/*.o | grep -v -e '/whisk_interpreter\.o$' -e '/codegen-stubs\.o$')
 cp "$LIB"/crt1-reactor.o "$LIB"/libc.a "$LIB"/libclang_rt.builtins.a \
    "$LIB"/libwasi-emulated-signal.a "$LIB"/libwasi-emulated-process-clocks.a "$DIST/"
 # longjmp for LLVM 18's setjmp lowering; for later LLVMs src/whisk_sjlj.c has all of it

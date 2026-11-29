@@ -1,7 +1,8 @@
 """
     build(userfile, outdir; exports = String[], warmup = "", trim = :unsafe, optlevel = 3,
           debuginfo = false, jobs = Threads.nthreads(), packages = String[], files = String[],
-          project = Base.active_project(), target = WasmTarget(), runtime = Runtime()) -> wasm
+          compiler = false, project = Base.active_project(), target = WasmTarget(),
+          runtime = Runtime()) -> wasm
 
 Compile the Julia program in `userfile` to `outdir/<name>.wasm`. The JavaScript that
 loads the module is written next to it (`outdir/whisk.mjs`, see [`loader`](@ref)).
@@ -24,6 +25,10 @@ With `trim = :no` the module can load and run code it was not built with. It the
 expects a file system with Julia's standard library in it, and `build` also writes
 `outdir/<name>.tar` to fill it from (see [`bundle_files`](@ref)).
 
+With `compiler` as well, the module contains Julia's code generator and LLVM, and
+compiles what it was not built with when it is first called, as Julia does natively,
+where otherwise it interprets it. That adds to the size of the module, see [`link`](@ref).
+
 `packages` names packages of the project to compile into such a module as package
 images: each is compiled on its own, by Julia's precompilation, and loaded by `using`
 in the module (see [`precompile_packages`](@ref)). The program in `userfile` is the
@@ -38,11 +43,13 @@ function build(userfile::AbstractString, outdir::AbstractString;
                exports::AbstractVector{<:AbstractString} = String[], warmup::AbstractString = "",
                trim::Symbol = :unsafe, optlevel::Integer = 3, debuginfo::Bool = false,
                jobs::Integer = Threads.nthreads(), packages::AbstractVector{<:AbstractString} = String[],
-               files::AbstractVector = String[],
+               files::AbstractVector = String[], compiler::Bool = false,
                project::Union{Nothing,AbstractString} = Base.active_project(),
                target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
     isempty(packages) || trim === :no ||
         throw(ArgumentError("package images need an image that is not trimmed: pass `trim = :no` with `packages`"))
+    compiler && trim !== :no &&
+        throw(ArgumentError("a compiler needs an image that is not trimmed: pass `trim = :no` with `compiler`"))
     # other processes work in this directory too, each with its own idea of a relative path
     outdir = abspath(outdir)
     objdir = mkpath(joinpath(outdir, "obj"))
@@ -65,7 +72,7 @@ function build(userfile::AbstractString, outdir::AbstractString;
     # what loads the module, next to it
     write(joinpath(outdir, "whisk.mjs"), read(loader()))
     # an untrimmed image keeps the source of its methods, so what is not compiled can be interpreted
-    return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no, images)
+    return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no, compiler, images)
 end
 
 """

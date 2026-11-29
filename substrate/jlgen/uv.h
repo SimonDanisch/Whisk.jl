@@ -490,6 +490,7 @@ int uv_barrier_wait(uv_barrier_t *barrier);
 
 int uv_thread_create(uv_thread_t *tid, uv_thread_cb entry, void *arg);
 int uv_thread_detach(uv_thread_t *tid);
+int uv_thread_join(uv_thread_t *tid);
 uv_thread_t uv_thread_self(void);
 int uv_thread_setaffinity(uv_thread_t *tid, char *cpumask, char *oldmask, size_t mask_size);
 int uv_thread_getaffinity(uv_thread_t *tid, char *cpumask, size_t mask_size);

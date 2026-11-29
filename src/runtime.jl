@@ -63,6 +63,43 @@ end
 "The name of the runtime for the Julia release `release` in `Artifacts.toml`."
 artifact_name(release::VersionNumber) = "runtime-$release"
 
+"The name of the compiler for the Julia release `release` in `Artifacts.toml`."
+compiler_artifact_name(release::VersionNumber) = "compiler-$release"
+
+"""
+    compiler_object(runtime) -> path
+
+Julia's code generator and LLVM for wasm64 as one object: what a module that compiles
+at run time is linked with in addition to the runtime (`link` with `compiler`). It is
+the one built in this checkout if the runtime is (`substrate/build-llvm.sh` writes
+`substrate/dist/<release>/compiler/compiler.o`), else the prebuilt one that
+`Artifacts.toml` names for the release, which is downloaded when it is first needed.
+A compiler is built against the LLVM of its Julia release, and not every release that
+has a runtime has one.
+"""
+function compiler_object(runtime::Runtime)
+    has_compiler(runtime) || error("""
+        Whisk has no compiler for the runtime in $(runtime.dir) (Julia $(runtime.version)):
+        a module of it runs code it was not built with in Julia's interpreter (leave out
+        `compiler`). substrate/build-llvm.sh builds the compiler for a runtime.""")
+    is_built_here(runtime) && return joinpath(runtime.dir, "compiler", "compiler.o")
+    return joinpath(@artifact_str(compiler_artifact_name(runtime.version)), "compiler.o")
+end
+
+"Whether `runtime` is one built in this checkout (`substrate/dist/<release>`), not a downloaded one."
+is_built_here(runtime::Runtime) = runtime.dir == joinpath(pkgdir(Whisk), "substrate", "dist", string(runtime.version))
+
+"""
+    has_compiler(runtime = Runtime()) -> Bool
+
+Whether there is a compiler for `runtime` ([`compiler_object`](@ref)), so that modules
+of it can be built with `compiler = true`.
+"""
+function has_compiler(runtime::Runtime = Runtime())
+    is_built_here(runtime) && return isfile(joinpath(runtime.dir, "compiler", "compiler.o"))
+    return compiler_artifact_name(runtime.version) in keys(TOML.parsefile(joinpath(pkgdir(Whisk), "Artifacts.toml")))
+end
+
 """
     runtime_directory(release) -> directory
 
@@ -154,13 +191,21 @@ function index_runtime(dir::AbstractString)
     runtime, libraries... = archives(dir)
     claimed = Set{String}()                 # names an earlier member defines strongly
     members = @NamedTuple{defined::Dict{String,Union{Nothing,WasmSignature}}, undefined::Vector{String}, required::Bool}[]
-    for archive in (runtime, libraries...), (_, member) in read_archive(archive)
-        is_wasm_object(member) || continue
-        defined, weak, undefined = object_symbols(member)
-        strong = setdiff(keys(defined), weak)
-        any(in(claimed), strong) && continue
-        union!(claimed, strong)
-        push!(members, (; defined, undefined, required = archive == runtime))
+    # the interface of Julia's code generator is part of the runtime in every module:
+    # its stand-in (`nocompiler.o`) or the code generator itself, which defines the same
+    stand_in = ["nocompiler.o" => read(joinpath(dir, "nocompiler.o"))]
+    for (archive, contents) in ((runtime, stand_in), ((archive, read_archive(archive)) for archive in (runtime, libraries...))...)
+        for (_, member) in contents
+            is_wasm_object(member) || continue
+            defined, weak, undefined = object_symbols(member)
+            # (a function of the stand-in that is no part of the interface kept its
+            # `_fallback` name, which only the stand-in has)
+            contents === stand_in && filter!(((name, _),) -> !endswith(name, "_fallback"), defined)
+            strong = setdiff(keys(defined), weak)
+            any(in(claimed), strong) && continue
+            union!(claimed, strong)
+            push!(members, (; defined, undefined, required = archive == runtime))
+        end
     end
     while true
         available = union!(Set{String}(LINKER_SYMBOLS), (keys(member.defined) for member in members)...)
@@ -186,11 +231,13 @@ end
 What a module links: the startup object, the runtime (taken whole, like the shared
 library it is natively; the linker still drops unreachable functions), the libraries
 searched for what those and the program's `ccall`s need, and `interpreter`, the object
-that makes the runtime interpret code without a compiled version (for images that
-keep their methods' source).
+that makes the runtime run code without a compiled version (for images that keep
+their methods' source). Such code is interpreted in a module with `nocompiler`, the
+stand-in for Julia's code generator, and compiled in one with the code generator
+itself ([`compiler_object`](@ref)).
 """
 function link_inputs(rt::Runtime)
     runtime, libraries... = archives(rt.dir)
     return (startfile = joinpath(rt.dir, "crt1-reactor.o"), runtime, libraries = collect(libraries),
-            interpreter = joinpath(rt.dir, "interpreter.o"))
+            interpreter = joinpath(rt.dir, "interpreter.o"), nocompiler = joinpath(rt.dir, "nocompiler.o"))
 end

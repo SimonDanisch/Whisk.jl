@@ -1,3 +1,223 @@
+diff -ruN julia-src.orig/src/abi_wasm.cpp julia-src/src/abi_wasm.cpp
+--- a/src/abi_wasm.cpp
++++ b/src/abi_wasm.cpp
+@@ -0,0 +1,51 @@
++// This file is a part of Whisk's patch of Julia, license is MIT: https://julialang.org/license
++
++// The C ABI of WebAssembly (clang's WebAssemblyABIInfo; "BasicCABI" of the
++// tool-conventions repository): a scalar is passed as itself, and so is a struct that
++// holds exactly one scalar, through any depth of nesting. Any other struct is passed
++// through a pointer to a copy of it, and returned through a pointer that the caller
++// passes as first argument.
++
++struct ABI_WasmLayout : AbiLayout {
++
++// The one scalar `dt` consists of, or NULL if it is a struct of none or of several.
++static jl_datatype_t *only_scalar(jl_datatype_t *dt)
++{
++    while (!jl_is_primitivetype(dt)) {
++        if (jl_datatype_nfields(dt) != 1 || jl_field_isptr(dt, 0))
++            return NULL;
++        jl_value_t *field = jl_field_type(dt, 0);
++        if (!jl_is_datatype(field))
++            return NULL;
++        dt = (jl_datatype_t*)field;
++    }
++    return dt;
++}
++
++static bool in_memory(jl_datatype_t *dt)
++{
++    return jl_datatype_size(dt) > 0 && !is_native_simd_type(dt) && only_scalar(dt) == NULL;
++}
++
++bool use_sret(jl_datatype_t *dt, LLVMContext &ctx) override
++{
++    return in_memory(dt);
++}
++
++bool needPassByRef(jl_datatype_t *dt, AttrBuilder &ab, LLVMContext &ctx, Type *Ty) override
++{
++    if (!in_memory(dt))
++        return false;
++    ab.addByValAttr(Ty);
++    return true;
++}
++
++Type *preferred_llvm_type(jl_datatype_t *dt, bool isret, LLVMContext &ctx) const override
++{
++    if (jl_is_primitivetype(dt) || is_native_simd_type(dt))
++        return NULL;
++    jl_datatype_t *scalar = only_scalar(dt);
++    return scalar == NULL ? NULL : bitstype_to_llvm((jl_value_t*)scalar, ctx);
++}
++
++};
+diff -ruN julia-src.orig/src/ccall.cpp julia-src/src/ccall.cpp
+--- a/src/ccall.cpp
++++ b/src/ccall.cpp
+@@ -370,9 +370,12 @@
+ #include "abi_win64.cpp"
+ #include "abi_x86_64.cpp"
+ #include "abi_x86.cpp"
++#include "abi_wasm.cpp"
+ 
+ #if defined ABI_LLVM
+   typedef ABI_LLVMLayout DefaultAbiState;
++#elif defined __wasm__
++  typedef ABI_WasmLayout DefaultAbiState;
+ #elif defined _OS_WINDOWS_
+ #  if defined _CPU_X86_64_
+      typedef ABI_Win64Layout DefaultAbiState;
+diff -ruN julia-src.orig/src/codegen.cpp julia-src/src/codegen.cpp
+--- a/src/codegen.cpp
++++ b/src/codegen.cpp
+@@ -1267,10 +1267,23 @@
+             {T_size, PointerType::get(getInt8Ty(C), AddressSpace::Derived)}, false); },
+     nullptr,
+ };
++#ifdef __wasm__
++// JL_TRY as a function: `body`, and `caught` if it threw, while what it threw is the
++// current exception. The setjmp is in C (whisk_codegen.c): the compiler's lowering of
++// setjmp for wasm fails on the functions of this file.
++extern "C" void whisk_try(void (*body)(void*), void (*caught)(void*), void *data);
++template <typename Body, typename Caught>
++static void whisk_try(Body body, Caught caught)
++{
++    std::pair<Body*, Caught*> blocks{&body, &caught};
++    whisk_try([](void *data) { (*((std::pair<Body*, Caught*>*)data)->first)(); },
++              [](void *data) { (*((std::pair<Body*, Caught*>*)data)->second)(); }, &blocks);
++}
++#endif
+ static const auto setjmp_func = new JuliaFunction<TypeFnContextAndTriple>{
+     jl_setjmp_name,
+     [](LLVMContext &C, const Triple &T) {
+-        if (T.isOSWindows())
++        if (T.isOSWindows() || T.isWasm())
+             return FunctionType::get(getInt32Ty(C),
+                 {getPointerTy(C)}, false);
+         return FunctionType::get(getInt32Ty(C),
+@@ -2903,12 +2916,16 @@
+     // call apply_type, but ignore errors. we know that will work in world 1.
+     jl_current_task->world_age = 1;
+     jl_value_t *result;
++#ifdef __wasm__
++    whisk_try([&]() { result = jl_apply(v.data(), nargs); }, [&]() { result = NULL; });
++#else
+     JL_TRY {
+         result = jl_apply(v.data(), nargs);
+     }
+     JL_CATCH {
+         result = NULL;
+     }
++#endif
+     jl_current_task->world_age = last_age;
+     return result;
+ }
+@@ -3006,12 +3023,16 @@
+                     // here we know we're calling specific builtin functions that work in world 1.
+                     jl_current_task->world_age = 1;
+                     jl_value_t *result;
++#ifdef __wasm__
++                    whisk_try([&]() { result = jl_apply(v, n+1); }, [&]() { result = NULL; });
++#else
+                     JL_TRY {
+                         result = jl_apply(v, n+1);
+                     }
+                     JL_CATCH {
+                         result = NULL;
+                     }
++#endif
+                     jl_current_task->world_age = last_age;
+                     JL_GC_POP();
+                     return result;
+@@ -7813,7 +7834,13 @@
+         Module *M, jl_codegen_params_t &params)
+ {
+     ++GeneratedInvokeWrappers;
++#ifdef __wasm__
++    // The runtime calls a wrapper with the code instance as a fourth argument
++    // (jl_callptr_t), which it ignores; a wasm call checks the type of what it calls.
++    Function *w = Function::Create(get_func2_sig(M->getContext()), GlobalVariable::ExternalLinkage, funcName, M);
++#else
+     Function *w = Function::Create(get_func_sig(M->getContext()), GlobalVariable::ExternalLinkage, funcName, M);
++#endif
+     jl_init_function(w, params.TargetTriple);
+     jl_name_jlfunc_args(params, w);
+     w->setAttributes(AttributeList::get(M->getContext(), {get_func_attrs(M->getContext()), w->getAttributes()}));
+@@ -7824,6 +7851,9 @@
+     Value *argArray = &*AI++;
+     Value *argCount = &*AI++; (void)argCount; // unused
+     //Value *mfunc = &*AI++; (void)mfunc; // unused
++#ifdef __wasm__
++    AI++; // the code instance
++#endif
+     assert(AI == w->arg_end());
+ 
+     jl_codectx_t ctx(M->getContext(), params, 0, 0);
+@@ -9788,7 +9818,7 @@
+     assert((params.params == &jl_default_cgparams /* fast path */ || !params.cache ||
+         compare_cgparams(params.params, &jl_default_cgparams)) &&
+         "functions compiled with custom codegen params must not be cached");
+-    JL_TRY {
++    auto emit = [&]() {
+         decls = emit_function(m, li, src, abi_at, abi_rt, params, codeinst);
+         auto stream = *jl_ExecutionEngine->get_dump_emitted_mi_name_stream();
+         if (stream) {
+@@ -9801,8 +9831,8 @@
+             jl_static_show(stream, li->specTypes);
+             jl_printf(stream, "\n");
+         }
+-    }
+-    JL_CATCH {
++    };
++    auto failed = [&]() {
+         // Something failed! This is very, very bad.
+         // Try to pretend that it isn't and attempt to recover.
+         std::string mname = m.getModuleUnlocked()->getModuleIdentifier();
+@@ -9813,7 +9843,17 @@
+         jl_static_show((JL_STREAM*)STDERR_FILENO, jl_current_exception(jl_current_task));
+         jl_printf((JL_STREAM*)STDERR_FILENO, "\n");
+         jlbacktrace(); // written to STDERR_FILENO
++    };
++#ifdef __wasm__
++    whisk_try(emit, failed);
++#else
++    JL_TRY {
++        emit();
+     }
++    JL_CATCH {
++        failed();
++    }
++#endif
+ 
+     return decls;
+ }
+@@ -9913,7 +9953,9 @@
+     add_named_global(jluboundserror_func, &jl_bounds_error_unboxed_int);
+     add_named_global(jlnew_func, &jl_new_structv);
+     add_named_global(jlsplatnew_func, &jl_new_structt);
++#ifndef __wasm__ // (the compiler makes wasm code of a call of setjmp: there is no such function)
+     add_named_global(setjmp_func, &jl_setjmp_f);
++#endif
+     add_named_global(memcmp_func, &memcmp);
+     add_named_global(jltypeerror_func, &jl_type_error);
+     add_named_global(jlcheckassign_func, &jl_checked_assignment);
+@@ -10034,8 +10076,14 @@
+ 
+     // Parse command line flags after initialization
+     StringMap<cl::Option*> &llvmopts = cl::getRegisteredOptions();
++#ifdef __wasm__
++    // setjmp and longjmp are made of wasm exception handling, as in the runtime's C code
++    const char *const argv[2] = {"julia", "-wasm-enable-sjlj"};
++    cl::ParseCommandLineOptions(2, argv, "", nullptr, "JULIA_LLVM_ARGS");
++#else
+     const char *const argv[1] = {"julia"};
+     cl::ParseCommandLineOptions(1, argv, "", nullptr, "JULIA_LLVM_ARGS");
++#endif
+ 
+     // Set preferred non-default options
+     cl::Option *clopt;
 diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
 --- a/src/codegen-stubs.c
 +++ b/src/codegen-stubs.c
@@ -16,6 +236,28 @@ diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
  JL_DLLEXPORT void jl_get_llvm_mis_fallback(void *native_code, size_t *num_elements, jl_method_instance_t **data) UNAVAILABLE
  JL_DLLEXPORT void jl_get_llvm_cis_fallback(void *native_code, size_t *num_elements, jl_code_instance_t **data) UNAVAILABLE
  JL_DLLEXPORT jl_value_t *jl_dump_method_asm_fallback(jl_method_instance_t *linfo, size_t world,
+diff -ruN julia-src.orig/src/debuginfo.cpp julia-src/src/debuginfo.cpp
+--- a/src/debuginfo.cpp
++++ b/src/debuginfo.cpp
+@@ -693,9 +693,18 @@
+             std::move(SplitFile.get()));
+ }
+ extern "C" JL_DLLEXPORT_CODEGEN
++#ifdef __wasm__
++// (julia_internal.h declares the function with method instances, and on wasm the
++// declared function and this one have the same name)
++void jl_register_fptrs_impl(uint64_t image_base, const jl_image_fptrs_t *fptrs,
++    jl_method_instance_t **linfos, size_t n)
++{
++    jl_code_instance_t **cinfos = (jl_code_instance_t**)linfos;
++#else
+ void jl_register_fptrs_impl(uint64_t image_base, const jl_image_fptrs_t *fptrs,
+     jl_code_instance_t **cinfos, size_t n)
+ {
++#endif
+     getJITDebugRegistry().add_image_info({(uintptr_t) image_base, *fptrs, cinfos, n});
+ }
+ 
 diff -ruN julia-src.orig/src/gc-stock.c julia-src/src/gc-stock.c
 --- a/src/gc-stock.c
 +++ b/src/gc-stock.c
@@ -78,6 +320,203 @@ diff -ruN julia-src.orig/src/interpreter.c julia-src/src/interpreter.c
      }
      jl_errorf("unsupported or misplaced expression %s", jl_symbol_name(head));
      abort();
+diff -ruN julia-src.orig/src/jitlayers.cpp julia-src/src/jitlayers.cpp
+--- a/src/jitlayers.cpp
++++ b/src/jitlayers.cpp
+@@ -1396,7 +1396,15 @@
+         auto operator()() JL_NOTSAFEPOINT {
+             auto TM = cantFail(JTMB.createTargetMachine());
+             fixupTM(*TM);
++#ifdef __wasm__
++            // LLVM's wasm backend cannot say what a vector of GC-tracked pointers costs,
++            // and the vectorizers run while there are such pointers.
++            auto options = OptimizationOptions::defaults();
++            options.enable_vector_pipeline = false;
++            auto NPM = std::make_unique<NewPM>(std::move(TM), O, options);
++#else
+             auto NPM = std::make_unique<NewPM>(std::move(TM), O);
++#endif
+             // TODO this needs to be locked, as different resource pools may add to the printer vector at the same time
+             {
+                 std::lock_guard<std::mutex> lock(llvm_printing_mutex);
+@@ -1834,7 +1842,22 @@
+ llvm::DataLayout jl_create_datalayout(TargetMachine &TM) {
+     // Mark our address spaces as non-integral
+     auto jl_data_layout = TM.createDataLayout();
++#ifdef __wasm__
++    // LLVM's wasm layout makes opaque 8-bit references (externref, funcref) of the address
++    // spaces 10 and 20. Julia's GC pointers, 10 to 13, are ordinary pointers: its passes
++    // run under the layout without those entries, and when they are done every pointer
++    // is in address space 0, where the backend's own layout says the same.
++    std::string layout;
++    for (StringRef part : split(jl_data_layout.getStringRepresentation(), '-')) {
++        if (part.starts_with("p10:") || part.starts_with("p20:") || part.starts_with("ni:"))
++            continue;
++        layout += layout.empty() ? "" : "-";
++        layout += part;
++    }
++    jl_data_layout.reset(layout + "-ni:10:11:12:13");
++#else
+     jl_data_layout.reset(jl_data_layout.getStringRepresentation() + "-ni:10:11:12:13");
++#endif
+     return jl_data_layout;
+ }
+ 
+@@ -1846,7 +1869,9 @@
+     JD(ES.createBareJITDylib("JuliaOJIT")),
+     ExternalJD(ES.createBareJITDylib("JuliaExternal")),
+     DLSymOpt(std::make_unique<DLSymOptimizer>(false)),
+-#ifdef JL_USE_JITLINK
++#if defined(__wasm__)
++    ObjectLayer(ES),
++#elif defined(JL_USE_JITLINK)
+     MemMgr(createJITLinkMemoryManager()),
+     ObjectLayer(ES, *MemMgr),
+ #else
+@@ -1867,7 +1892,8 @@
+     OptimizeLayer(ES, JITPointersLayer, IRTransformRef(*Optimizers)),
+     OptSelLayer(ES, OptimizeLayer, static_cast<orc::ThreadSafeModule (*)(orc::ThreadSafeModule, orc::MaterializationResponsibility&)>(selectOptLevel))
+ {
+-#ifdef JL_USE_JITLINK
++#if defined(__wasm__)
++#elif defined(JL_USE_JITLINK)
+ # if defined(LLVM_SHLIB)
+     // When dynamically linking against LLVM, use our custom EH frame registration code
+     // also used with RTDyld to inform both our and the libc copy of libunwind.
+@@ -1901,6 +1927,7 @@
+         DL.getGlobalPrefix(),
+         orc::DynamicLibrarySearchGenerator::SymbolPredicate()));
+ 
++#ifndef __wasm__ // (wasm: libjulia and libjulia-internal are one, the module)
+     // For the same reason, place libjulia first in the DynamicLibrary order
+     // since it exports many runtime data symbols (e.g. `jl_emptytuple`)
+     sys::DynamicLibrary libjulia_dylib = sys::DynamicLibrary::addPermanentLibrary(
+@@ -1912,6 +1939,7 @@
+         libjulia_dylib,
+         DL.getGlobalPrefix(),
+         orc::DynamicLibrarySearchGenerator::SymbolPredicate()));
++#endif
+ 
+     // Make sure SectionMemoryManager::getSymbolAddressInProcess can resolve
+     // symbols in the program as well. The nullptr argument to the function
+@@ -2035,8 +2063,24 @@
+     cantFail(JD.define(orc::absoluteSymbols({{mangle(Name), {ExecutorAddr::fromPtr((void*)Addr), JITSymbolFlags::Exported}}})));
+ }
+ 
++#ifdef __wasm__
++// LLVM's passes need more stack than a Julia task has in a wasm module, where nothing
++// notices a stack that runs over: they run on a stack of their own (whisk_codegen.c).
++extern "C" void whisk_on_compiler_stack(void (*body)(void*), void *data);
+ void JuliaOJIT::addModule(orc::ThreadSafeModule TSM)
+ {
++    std::pair<JuliaOJIT*, orc::ThreadSafeModule*> call{this, &TSM};
++    whisk_on_compiler_stack([](void *data) {
++        auto &call = *(std::pair<JuliaOJIT*, orc::ThreadSafeModule*>*)data;
++        call.first->addModuleOnStack(std::move(*call.second));
++    }, &call);
++}
++
++void JuliaOJIT::addModuleOnStack(orc::ThreadSafeModule TSM)
++#else
++void JuliaOJIT::addModule(orc::ThreadSafeModule TSM)
++#endif
++{
+     JL_TIMING(LLVM_JIT, JIT_Total);
+     ++ModulesAdded;
+     TSM = selectOptLevel(std::move(TSM));
+@@ -2044,6 +2088,9 @@
+     TSM = (*JITPointers)(std::move(TSM));
+     auto Lock = TSM.getContext().getLock();
+     Module &M = *TSM.getModuleUnlocked();
++#ifdef __wasm__
++    whisk_prepare_module(M);
++#endif
+ 
+     for (auto &f : M) {
+         if (!f.isDeclaration()){
+@@ -2188,7 +2235,13 @@
+     return *fname;
+ }
+ 
+-#ifdef JL_USE_JITLINK
++#if defined(__wasm__)
++// (no debugger or profiler is told about code that is compiled in a wasm module)
++void JuliaOJIT::enableJITDebuggingSupport() {}
++void JuliaOJIT::enableIntelJITEventListener() {}
++void JuliaOJIT::enableOProfileJITEventListener() {}
++void JuliaOJIT::enablePerfJITEventListener() {}
++#elif defined(JL_USE_JITLINK)
+ #define addAbsoluteToMap(map,name) \
+     (map[mangle(#name)] = {ExecutorAddr::fromPtr(&name), JITSymbolFlags::Exported | JITSymbolFlags::Callable}, orc::ExecutorAddr::fromPtr(&name))
+ 
+@@ -2293,7 +2346,9 @@
+ size_t JuliaOJIT::getTotalBytes() const
+ {
+     auto bytes = jl_atomic_load_relaxed(&jit_bytes_size);
+-#ifndef JL_USE_JITLINK
++#if defined(__wasm__)
++    bytes += ObjectLayer.totalBytes();
++#elif !defined(JL_USE_JITLINK)
+     size_t getRTDyldMemoryManagerTotalBytes(RTDyldMemoryManager *mm) JL_NOTSAFEPOINT;
+     bytes += getRTDyldMemoryManagerTotalBytes(MemMgr.get());
+ #endif
+diff -ruN julia-src.orig/src/jitlayers.h julia-src/src/jitlayers.h
+--- a/src/jitlayers.h
++++ b/src/jitlayers.h
+@@ -66,6 +66,11 @@
+ # include <llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h>
+ # include <llvm/ExecutionEngine/RTDyldMemoryManager.h>
+ # include <llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h>
++#ifdef __wasm__
++// wasm: neither of LLVM's JIT linkers knows the format. An object is linked and loaded
++// by Whisk's own layer (substrate/compiler/whisk_link.cpp).
++# include "whisk_link.h"
++#endif
+ 
+ using namespace llvm;
+ 
+@@ -406,7 +411,9 @@
+     static void verifyResource(AnyT &resource) JL_NOTSAFEPOINT { }
+     static void verifyResource(orc::ThreadSafeContext &context) JL_NOTSAFEPOINT { assert(context.getContext()); }
+ public:
+-#ifdef JL_USE_JITLINK
++#if defined(__wasm__)
++    typedef WhiskLinkLayer ObjLayerT;
++#elif defined(JL_USE_JITLINK)
+     typedef orc::ObjectLinkingLayer ObjLayerT;
+ #else
+     typedef orc::RTDyldObjectLinkingLayer ObjLayerT;
+@@ -555,7 +562,7 @@
+     struct OptimizerT;
+     struct JITPointersT;
+ 
+-#ifndef JL_USE_JITLINK
++#if !defined(JL_USE_JITLINK) && !defined(__wasm__)
+     void RegisterJITEventListener(JITEventListener *L) JL_NOTSAFEPOINT;
+ #endif
+ 
+@@ -572,6 +579,10 @@
+     orc::SymbolStringPtr mangle(StringRef Name) JL_NOTSAFEPOINT;
+     void addGlobalMapping(StringRef Name, uint64_t Addr) JL_NOTSAFEPOINT;
+     void addModule(orc::ThreadSafeModule M) JL_NOTSAFEPOINT_LEAVE JL_NOTSAFEPOINT_ENTER;
++#ifdef __wasm__
++    // what addModule does, which it does on the compiler's stack
++    void addModuleOnStack(orc::ThreadSafeModule M) JL_NOTSAFEPOINT_LEAVE JL_NOTSAFEPOINT_ENTER;
++#endif
+ 
+     //Methods for the C API
+     Error addExternalModule(orc::JITDylib &JD, orc::ThreadSafeModule TSM,
+@@ -648,7 +659,9 @@
+ 
+     _Atomic(size_t) jit_bytes_size{0};
+     _Atomic(size_t) jitcounter{0};
+-#ifdef JL_USE_JITLINK
++#if defined(__wasm__)
++    ObjLayerT ObjectLayer;
++#elif defined(JL_USE_JITLINK)
+     const std::unique_ptr<jitlink::JITLinkMemoryManager> MemMgr;
+     ObjLayerT ObjectLayer;
+ #else
 diff -ruN julia-src.orig/src/julia.h julia-src/src/julia.h
 --- a/src/julia.h
 +++ b/src/julia.h
@@ -169,6 +608,45 @@ diff -ruN julia-src.orig/src/julia_threads.h julia-src/src/julia_threads.h
  #define JL_HAVE_UNW_CONTEXT // optimistically?
  #endif
  #endif
+diff -ruN julia-src.orig/src/llvm-lower-handlers.cpp julia-src/src/llvm-lower-handlers.cpp
+--- a/src/llvm-lower-handlers.cpp
++++ b/src/llvm-lower-handlers.cpp
+@@ -96,7 +96,7 @@
+     }
+     if (!M.getNamedValue(jl_setjmp_name)) {
+         Type *args2[] = {T_ptr, T_int32};
+-        Function::Create(FunctionType::get(T_int32, ArrayRef(args2, TT.isOSWindows() ? 1 : 2), false),
++        Function::Create(FunctionType::get(T_int32, ArrayRef(args2, TT.isOSWindows() || TT.isWasm() ? 1 : 2), false),
+                          Function::ExternalLinkage, jl_setjmp_name, &M)
+             ->addFnAttr(Attribute::ReturnsTwice);
+     }
+@@ -196,7 +196,7 @@
+         };
+         CallInst::Create(lifetime_start, lifetime_args, "", new_enter);
+         CallInst *sj;
+-        if (!TT.isOSWindows()) {
++        if (!TT.isOSWindows() && !TT.isWasm()) {
+             sj = CallInst::Create(setjmp_func, {buff, ConstantInt::get(Type::getInt32Ty(F.getContext()), 0)}, "", enter);
+         } else {
+             sj = CallInst::Create(setjmp_func, buff, "", enter);
+diff -ruN julia-src.orig/src/llvm-ptls.cpp julia-src/src/llvm-ptls.cpp
+--- a/src/llvm-ptls.cpp
++++ b/src/llvm-ptls.cpp
+@@ -71,7 +71,13 @@
+ {
+     IRBuilder<> builder(insertBefore);
+     Value *tls;
+-    if (TargetTriple.isX86() && insertBefore->getFunction()->callsFunctionThatReturnsTwice()) {
++    if (TargetTriple.isWasm()) {
++        // One thread, whose thread pointer is 0: the offset is the address of the
++        // runtime's task pointer (whisk_processor.c).
++        if (!offset)
++            offset = ConstantInt::getSigned(T_size, jl_tls_offset);
++        tls = builder.CreateIntToPtr(offset, PointerType::get(builder.getContext(), 0), "tls_ppgcstack");
++    } else if (TargetTriple.isX86() && insertBefore->getFunction()->callsFunctionThatReturnsTwice()) {
+         // Workaround LLVM bug by hiding the offset computation
+         // (and therefore the optimization opportunity) from LLVM.
+         // Ref https://github.com/JuliaLang/julia/issues/17288
 diff -ruN julia-src.orig/src/options.h julia-src/src/options.h
 --- a/src/options.h
 +++ b/src/options.h
@@ -184,6 +662,20 @@ diff -ruN julia-src.orig/src/options.h julia-src/src/options.h
  // Memory sanitizer needs TLS, which llvm only supports for the small memory model
  #if defined(_COMPILER_MSAN_ENABLED_)
  // todo: fix the llvm MemoryManager to work with small memory model
+diff -ruN julia-src.orig/src/pipeline.cpp julia-src/src/pipeline.cpp
+--- a/src/pipeline.cpp
++++ b/src/pipeline.cpp
+@@ -524,6 +524,10 @@
+         JULIA_PASS(MPM.addPass(RemoveNIPass()));
+         {
+             FunctionPassManager FPM;
++#ifdef __wasm__
++            // what the GC lowering roots has to be a pointer or null (whisk_roots.cpp)
++            FPM.addPass(WhiskDefineTrackedPointersPass());
++#endif
+             JULIA_PASS(FPM.addPass(LateLowerGCPass()));
+             JULIA_PASS(FPM.addPass(FinalLowerGCPass()));
+             if (O.getSpeedupLevel() >= 2) {
 diff -ruN julia-src.orig/src/runtime_intrinsics.c julia-src/src/runtime_intrinsics.c
 --- a/src/runtime_intrinsics.c
 +++ b/src/runtime_intrinsics.c

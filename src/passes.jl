@@ -202,6 +202,43 @@ function freeze_float16!(mod::LLVM.Module)
     return count
 end
 
+"Whether a value of `type` is or contains a pointer that the garbage collector tracks (address space 10)."
+holds_tracked_pointer(type::LLVM.PointerType) = LLVM.addrspace(type) == 10
+holds_tracked_pointer(type::LLVM.StructType) = any(holds_tracked_pointer, elements(type))
+holds_tracked_pointer(type::Union{LLVM.ArrayType,LLVM.VectorType}) = holds_tracked_pointer(eltype(type))
+holds_tracked_pointer(::LLVM.LLVMType) = false
+
+"""
+    define_tracked_pointers!(mod) -> count
+
+Make null of the undefined values that flow into a `phi` of pointers the garbage
+collector tracks; returns how many there were.
+
+A variable that is assigned on some paths only, a union's boxed part for instance, has
+no value on the others, and after LLVM's optimizations that is a `phi` with `undef`
+coming in. Julia's GC lowering roots the `phi` like any tracked pointer: where it is
+alive across a call, its value is stored in the function's GC frame, undefined or
+not, and the collector follows it. Undefined means "any value" to a backend. On a
+register machine that tends to be what the register last held; a wasm local is shared
+by every value the backend gave the same local, and what it last held is as likely an
+address in the stack as anything. The collector then marks whatever it finds there.
+Null is one of the values `undef` may take, and the one a root may hold.
+"""
+function define_tracked_pointers!(mod::LLVM.Module)
+    count = 0
+    for f in functions(mod), block in blocks(f), instruction in instructions(block)
+        instruction isa LLVM.PHIInst || continue
+        type = value_type(instruction)
+        holds_tracked_pointer(type) || continue
+        for (index, operand) in enumerate(operands(instruction))
+            operand isa Union{LLVM.UndefValue,LLVM.PoisonValue} || continue
+            LLVM.API.LLVMSetOperand(instruction, index - 1, LLVM.null(type))
+            count += 1
+        end
+    end
+    return count
+end
+
 has_parameter_attribute(f::LLVM.Function, index::Integer, name::String) =
     LLVM.API.LLVMGetEnumAttributeAtIndex(f, index,
         LLVM.API.LLVMGetEnumAttributeKindForName(name, length(name))) != C_NULL

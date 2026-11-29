@@ -1,8 +1,8 @@
 # Step 3: link the image objects with the wasm runtime.
 
 """
-    link(objects, output, runtime; exports = String[], interpreter = false, images = PackageImage[],
-         debuginfo = false, stack_size = 8 << 20) -> output
+    link(objects, output, runtime; exports = String[], interpreter = false, compiler = false,
+         images = PackageImage[], debuginfo = false, stack_size = 8 << 20) -> output
 
 Link wasm objects and the runtime into one module with Julia's bundled `lld`.
 
@@ -17,6 +17,11 @@ it keeps every function of the runtime and its libraries, findable by name (see
 [`symbol_table`](@ref)), and exports its function table so that the host can add the
 call trampolines the interpreter asks for.
 
+With `compiler` as well, such code is compiled instead, as natively: the module
+contains Julia's code generator and LLVM. What they compile is loaded as further wasm
+modules that share this one's memory, function table and stack pointer, which is why
+the stack pointer is exported too, and the tag of the exception `longjmp` is made of.
+
 `images` are the package images whose objects are among `objects`; the module gets a
 table of them, through which Julia's loader finds each one ([`image_table`](@ref)).
 
@@ -26,8 +31,10 @@ about a quarter to the size of a module.
 """
 function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
               exports::AbstractVector{<:AbstractString} = String[], interpreter::Bool = false,
-              images::Vector{PackageImage} = PackageImage[], debuginfo::Bool = false,
+              compiler::Bool = false, images::Vector{PackageImage} = PackageImage[], debuginfo::Bool = false,
               stack_size::Integer = 8 << 20)
+    compiler && !interpreter &&
+        throw(ArgumentError("a module that compiles at run time is one that runs code it was not built with: `compiler` needs `interpreter`"))
     inputs = link_inputs(runtime)
     open_world = String[]
     generated = mktempdir()
@@ -35,6 +42,11 @@ function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
         symbols = joinpath(generated, "symbols.o")
         write(symbols, symbol_table(runtime))
         open_world = [inputs.interpreter, symbols, "--export-table", "--growable-table"]
+    end
+    if compiler
+        append!(open_world, [compiler_object(runtime), "--export=__stack_pointer", "--export=__c_longjmp"])
+    else
+        push!(open_world, inputs.nocompiler)
     end
     if !isempty(images)
         table = joinpath(generated, "images.o")

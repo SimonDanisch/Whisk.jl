@@ -9,6 +9,12 @@ uv_mutex_t live_tasks_lock;
 uv_mutex_t bt_data_prof_lock;
 uv_mutex_t profile_show_peek_cond_lock;
 JL_DLLEXPORT void jl_init_profile_lock(void) {}
+// The locks around what a profiler reads while the program is stopped (the code
+// generator's records of compiled code). There is no profiler, and one thread.
+int jl_lock_profile(void) { return 1; }
+JL_DLLEXPORT void jl_unlock_profile(void) {}
+int jl_lock_profile_wr(void) { return 1; }
+void jl_unlock_profile_wr(void) {}
 // wasm delivers no signals: nothing to install or restore
 void jl_install_thread_signal_handler(jl_ptls_t ptls) { (void)ptls; }
 void jl_install_default_signal_handlers(void) {}

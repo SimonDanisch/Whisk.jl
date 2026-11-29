@@ -279,6 +279,13 @@ JL_DLLEXPORT int jl_dlsym(jl_libhandle handle, const char *symbol, void **value,
 
 JL_DLLEXPORT const char *jl_dlfind(const char *name) { (void)name; return NULL; }
 
+// The C library's names for the same (wasi-libc declares them and has none). LLVM, in a
+// module that compiles at run time, finds the runtime's symbols through these.
+void *dlopen(const char *file, int mode) { (void)mode; return jl_load_dynamic_library(file, 0, 0); }
+int dlclose(void *handle) { (void)handle; return 0; }
+void *dlsym(void *restrict handle, const char *restrict name) { return find_in(handle, name); }
+char *dlerror(void) { return "a wasm module cannot load libraries at run time"; }
+
 JL_DLLEXPORT void *jl_get_library_(const char *f_lib, int throw_err)
 {
     if (f_lib == NULL || f_lib == JL_EXE_LIBNAME || f_lib == JL_LIBJULIA_INTERNAL_DL_LIBNAME ||
@@ -354,7 +361,9 @@ typedef struct {
 } cfuncdata_t;
 
 // jl_jit_abi_converter_fallback: compiled code is used where its calling convention
-// is the declared one
+// is the declared one. (Weak: Julia's code generator, in a module that has it, defines
+// the function that compiles an adapter.)
+__attribute__((weak))
 JL_DLLEXPORT void *jl_jit_abi_converter(jl_task_t *ct, jl_abi_t from_abi, jl_code_instance_t *codeinst)
 {
     (void)ct;
@@ -464,6 +473,9 @@ typedef struct {
     size_t flags;
 } cfuncdata_t;
 
+// (weak: Julia's code generator, in a module that has it, defines the function that
+// compiles an adapter)
+__attribute__((weak))
 JL_DLLEXPORT void *jl_jit_abi_converter(jl_task_t *ct, void *unspecialized, jl_value_t *declrt,
                                         jl_value_t *sigt, size_t nargs, int specsig,
                                         jl_code_instance_t *codeinst, jl_callptr_t invoke,

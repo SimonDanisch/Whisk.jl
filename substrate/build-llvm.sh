@@ -9,12 +9,15 @@
 # Steps, each skipped when its product is there:
 #   source   the LLVM of the Julia release (Julia's fork, releases/<minor>.env), with
 #            the changes its support library needs on WASI (patches/llvm-<major>-wasi.patch,
-#            from the YoWASP project's LLVM, see THIRD_PARTY.md)
+#            from the YoWASP project's LLVM, see THIRD_PARTY.md) and with the WebAssembly
+#            target registered as one that has a JIT (patches/llvm-wasm-jit.patch)
 #   native   the table generators, for the host: the build of LLVM runs them
 #   cxx      libc++ and libc++abi for wasm64, without exceptions, on the C library's
 #            stand-in for threads (LLVM is C++ throughout; the runtime itself only
 #            needs libc++'s headers, build-deps.sh cxx)
 #   llvm     the libraries of LLVM and lld
+#   codegen  (not part of "all" yet) Julia's code generator, built against them, with
+#            Whisk's linker of the code it compiles (compiler/)
 #   probe    (not part of "all") a module of LLVM and lld alone that compiles a function
 #            and links it, run in node: whether the compiler works on wasm64
 # Output: work/<release>/llvm-wasm (the libraries in lib/, the headers in include/ and
@@ -38,6 +41,7 @@ fetch_source() {
   rm -rf "$SRC"
   git clone --quiet --depth 1 --branch "$LLVM_BRANCH" https://github.com/JuliaLang/llvm-project.git "$SRC"
   git -C "$SRC" apply "$HERE/patches/llvm-${LLVM_VERSION%%.*}-wasi.patch"
+  git -C "$SRC" apply "$HERE/patches/llvm-wasm-jit.patch"
 }
 
 build_native() {
@@ -129,7 +133,7 @@ build_cxx() {
 }
 
 build_llvm() {
-  [ -f "$OUT/lib/libLLVMWebAssemblyCodeGen.a" ] && [ -f "$OUT/lib/liblldWasm.a" ] && return 0
+  [ -f "$OUT/lib/libLLVMOrcJIT.a" ] && [ -f "$OUT/lib/liblldWasm.a" ] && return 0
   make_tools
   local toolchain
   toolchain="$(toolchain_file llvm "-nostdinc++ -isystem $CXX/install/include/c++/v1" "$CXX/install/lib/libc++.a $CXX/install/lib/libc++abi.a")"
@@ -147,15 +151,64 @@ build_llvm() {
     -DLLVM_ENABLE_CRASH_OVERRIDES=OFF -DLLVM_ENABLE_PLUGINS=OFF -DLLVM_ENABLE_BINDINGS=OFF \
     -DLLVM_ENABLE_ASSERTIONS="$([ "$ASSERTS" = "1" ] && echo ON || echo OFF)" -DLLVM_ENABLE_RTTI=OFF -DLLVM_ENABLE_EH=OFF \
     > "$WORK/llvm-wasm-configure.log" 2>&1 || { tail -40 "$WORK/llvm-wasm-configure.log"; exit 1; }
-  # what a compiler of Julia's code and a linker of its output are made of; -k: all the
-  # errors of a first build at once
-  make -C "$OUT" -k -j"$JOBS" \
-    LLVMSupport LLVMCore LLVMPasses LLVMWebAssemblyCodeGen LLVMWebAssemblyDesc LLVMWebAssemblyInfo \
-    LLVMWebAssemblyAsmParser LLVMBitWriter LLVMBitReader LLVMIRReader LLVMLinker LLVMObject lldWasm lldCommon \
+  # every library of LLVM (Julia's code generator uses most of them) and the WebAssembly
+  # flavor of lld; -k: all the errors of a first build at once
+  make -C "$OUT" -k -j"$JOBS" llvm-libraries lldWasm lldCommon \
     > "$WORK/llvm-wasm-build.log" 2>&1 \
     || { grep -n "error:" "$WORK/llvm-wasm-build.log" | head -40; tail -5 "$WORK/llvm-wasm-build.log"; exit 1; }
   ls "$OUT/lib" | wc -l
   du -sh "$OUT/lib"
+}
+
+# Julia's code generator (natively libjulia-codegen) and Whisk's own part of the compiler
+# (compiler/), as one archive for wasm64. Every file is attempted; failing files are
+# listed at the end (logs next to the objects).
+compile_codegen() {
+  local src="$1" obj="$2"
+  # (no dependency tracking: changed flags build everything again, a changed header
+  # needs the objects removed)
+  if [ -f "$obj" ] && [ "$obj" -nt "$src" ] && [ "$obj" -nt "$OBJECTS/cxxflags.rsp.prev" ]; then return 0; fi
+  if "$TOOLS/c++" "@$OBJECTS/cxxflags.rsp" -c "$src" -o "$obj" 2> "$obj.log"; then return 0; fi
+  rm -f "$obj"; echo "FAILED $src  (log: $obj.log)"; return 1
+}
+build_codegen() {
+  make_tools
+  local objects="$WORK/codegen" gen="$WORK/gen" julia="$WORK/julia-src/src"
+  mkdir -p "$objects" "$DIST/compiler"
+  "$HERE/jlgen/gen.sh" > /dev/null
+  # LLVM's own headers go before jlgen/, which stands in for the few of them the runtime
+  # needs without LLVM. The definitions that describe the build are those of build64.sh.
+  printf '%s\n' \
+    "-std=c++17 -O2 -fno-exceptions -fno-rtti -fno-strict-aliasing -msimd128 -mllvm -wasm-enable-sjlj" \
+    "$EMULATED -include limits.h -include $gen/codegen_impl_names.h" \
+    "-nostdinc++ -isystem $CXX/install/include/c++/v1" \
+    "-DJL_LIBRARY_EXPORTS_CODEGEN -DJL_DISABLE_LIBUNWIND -DUTF8PROC_STATIC -DNDEBUG -DJL_NDEBUG" \
+    '-DJL_BUILD_UNAME=\"Linux\" -DJL_BUILD_ARCH=\"x86_64\"' \
+    '-DJL_SYSTEM_IMAGE_PATH=\"/dev/null\"' \
+    "-DJL_STACK_SIZE=2097152" \
+    "-D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS" \
+    "-I$OUT/include -I$SRC/llvm/include" \
+    "-I$HERE/compiler -I$HERE/src -I$HERE/jlgen -I$gen -I$julia -I$julia/support -I$julia/flisp" \
+    "-Wno-macro-redefined -Wno-nullability-completeness -Wno-address-of-packed-member" \
+    "-Wno-return-type-c-linkage -Wno-#pragma-messages" \
+    "-ferror-limit=8" > "$objects/cxxflags.rsp"
+  cmp -s "$objects/cxxflags.rsp" "$objects/cxxflags.rsp.prev" \
+    || { rm -f "$objects"/*.o; cp "$objects/cxxflags.rsp" "$objects/cxxflags.rsp.prev"; }
+  local jobs="$objects/jobs.txt"; : > "$jobs"
+  for f in $CODEGEN_SOURCES; do echo "$julia/$f.cpp $objects/$f.o" >> "$jobs"; done
+  for src in "$HERE"/compiler/*.cpp; do echo "$src $objects/$(basename "${src%.cpp}").o" >> "$jobs"; done
+  export -f compile_codegen; export TOOLS OBJECTS="$objects"
+  # (a failed file is listed below; the others are still compiled)
+  xargs -P "$JOBS" -L1 bash -c 'compile_codegen "$0" "$1"' < "$jobs" | sort > "$objects/failed.txt" || true
+  echo "code generator: $(ls "$objects"/*.o 2>/dev/null | wc -l) of $(wc -l < "$jobs") objects in $objects"
+  if [ -s "$objects/failed.txt" ]; then cat "$objects/failed.txt"; exit 1; fi
+  # One object of the code generator and of what it uses of LLVM and of libc++: this is
+  # what a module with a compiler is linked with, in addition to the runtime, which is
+  # left undefined in it together with the C library.
+  "$TOOLS/wasm-ld" -mwasm64 -r -o "$DIST/compiler/compiler.o" "$objects"/*.o \
+    "$OUT"/lib/libLLVM*.a "$CXX/install/lib/libc++.a" "$CXX/install/lib/libc++abi.a" \
+    "$LIB/libwasi-emulated-pthread.a"
+  ls -l "$DIST/compiler/compiler.o"
 }
 
 # A module that compiles LLVM IR and links the result, run in node (llvm/probe.cpp).
@@ -180,6 +233,7 @@ for step in "${steps[@]}"; do
     native) build_native ;;
     cxx) build_cxx ;;
     llvm) build_llvm ;;
+    codegen) build_codegen ;;
     probe) build_probe ;;
     *) echo "unknown step: $step" >&2; exit 1 ;;
   esac

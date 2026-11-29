@@ -95,6 +95,8 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
     # Julia's intrinsic lowering, in pipeline.cpp's order, with LowerPTLS replaced
     # by the wasm version.
     before_ptls, after_ptls = INTRINSIC_LOWERING
+    # what the GC lowering roots has to be a pointer or null
+    define_tracked_pointers!(mod)
     run_passes!(mod, tm, before_ptls)
     lower_ptls!(mod)
     run_passes!(mod, tm, after_ptls)

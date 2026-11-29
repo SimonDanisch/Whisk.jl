@@ -23,8 +23,10 @@ const files = new FileSystem();
 const archive = wasmPath.replace(/\.wasm$/, '.tar');
 if (existsSync(archive)) files.unpack(new Uint8Array(readFileSync(archive)));
 // JULIA_DEBUG is passed on to the module (JULIA_DEBUG=loading shows why a package is
-// or is not loaded from its package image)
-const environment = process.env.JULIA_DEBUG ? { JULIA_DEBUG: process.env.JULIA_DEBUG } : {};
+// or is not loaded from its package image), and so are the settings of a runtime built
+// to debug the garbage collector (JULIA_GC_ALLOC_POOL and its like, gc-debug.c)
+const environment = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => name.startsWith('JULIA_DEBUG') || name.startsWith('JULIA_GC_')));
 const julia = await instantiate(module, { output, files, environment });
 log(`started in ${(performance.now() - start).toFixed(0)} ms, memory ${(julia.memory.buffer.byteLength / 2 ** 20).toFixed(0)} MB`);
 

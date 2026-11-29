@@ -662,6 +662,51 @@ function hostImports(host) {
     return BigInt(address.length);
   }
 
+  // Julia compiled code at run time (a module with LLVM in it; substrate/compiler/
+  // whisk_link.cpp). Each piece is a wasm module of its own that shares the memory, the
+  // function table and the stack pointer of the Julia module. `reserve` makes room in the
+  // table for its functions and returns the index of the first slot; the module puts
+  // them there itself when it is instantiated.
+  function reserve(count) {
+    const table = host.exports.__indirect_function_table;
+    if (!table)
+      throw new Error('this module was not built to load code at run time (its function table is not exported)');
+    return BigInt(table.grow(wideTable(table) ? count : Number(count)));
+  }
+  // `functions` lists, for the functions the module imports, where they are in the
+  // table. An empty slot belongs to a function that is still being compiled; the module
+  // refers to it by its address only, so anything will do for the import.
+  function load(bytes, length, functions, count) {
+    const { memory, __indirect_function_table: table } = host.exports;
+    try {
+      const module = new WebAssembly.Module(new Uint8Array(memory.buffer, Number(bytes), Number(length)));
+      const places = new BigUint64Array(memory.buffer, Number(functions), Number(count));
+      const env = {};
+      let next = 0;
+      for (const { name, kind } of WebAssembly.Module.imports(module)) {
+        if (kind === 'function') {
+          const place = places[next++];
+          env[name] = table.get(wideTable(table) ? place : Number(place)) ??
+            (() => { throw new Error(`${name} was called before it was loaded`); });
+        } else if (kind === 'memory') {
+          env[name] = memory;
+        } else if (kind === 'table') {
+          env[name] = table;
+        } else {
+          // the stack pointer, and the tag of the exception that longjmp is made of
+          if (!(name in host.exports))
+            throw new Error(`the Julia module does not export ${name}`);
+          env[name] = host.exports[name];
+        }
+      }
+      new WebAssembly.Instance(module, { env });
+      return 0;
+    } catch (error) {
+      console.error(`Code that Julia compiled could not be loaded: ${error}`);
+      return 1;
+    }
+  }
+
   if (!CAN_SUSPEND) {
     return {
       wait,
@@ -669,6 +714,8 @@ function hostImports(host) {
       callback,
       post,
       url,
+      reserve,
+      load,
       switch() {
         throw new Error('Julia switched to another task, which needs JavaScript Promise Integration (WebAssembly.Suspending); this engine does not have it');
       },
@@ -676,7 +723,7 @@ function hostImports(host) {
   }
   return {
     wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo),
-    trampoline, callback, post, url,
+    trampoline, callback, post, url, reserve, load,
   };
 }
 

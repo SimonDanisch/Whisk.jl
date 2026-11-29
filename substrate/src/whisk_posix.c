@@ -3,6 +3,8 @@
 // Declarations: the stand-in headers in jlgen/ (stdlib.h, dlfcn.h, sys/resource.h,
 // signal.h).
 #include <errno.h>
+#include <limits.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -33,12 +35,6 @@ int getrlimit(int resource, struct rlimit *rlim)
 }
 int setrlimit(int resource, const struct rlimit *rlim) { (void)resource; (void)rlim; errno = ENOSYS; return -1; }
 int dladdr(const void *addr, Dl_info *info) { (void)addr; (void)info; return 0; }
-// wasi-libc declares the dynamic loader's functions but has none: there is nothing to
-// open, and no symbol can be found by name.
-void *dlopen(const char *file, int mode) { (void)file; (void)mode; return NULL; }
-int dlclose(void *handle) { (void)handle; return 0; }
-void *dlsym(void *restrict handle, const char *restrict name) { (void)handle; (void)name; return NULL; }
-char *dlerror(void) { return "a wasm module cannot load libraries at run time"; }
 int sigaltstack(const stack_t *ss, stack_t *old_ss) { (void)ss; (void)old_ss; errno = ENOSYS; return -1; }
 
 // --- memory mapping ---------------------------------------------------------------
@@ -125,6 +121,7 @@ int madvise(void *addr, size_t len, int advice) { (void)addr; (void)len; (void)a
 
 // no asynchronous signals: masks are accepted and have no effect
 int sigemptyset(sigset_t *set) { *set = 0; return 0; }
+int sigfillset(sigset_t *set) { *set = ~(sigset_t)0; return 0; }
 int sigaddset(sigset_t *set, int signum) { (void)set; (void)signum; return 0; }
 int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset)
 {
@@ -133,6 +130,34 @@ int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset)
         *oldset = 0;
     return 0;
 }
+
+// --- mutexes ----------------------------------------------------------------------------
+// The C library's mutex for one thread takes a recursive mutex for a normal one (its
+// test of the type lacks a pair of parentheses: `type & 3 != RECURSIVE`), so locking one
+// a second time fails, which C++'s std::recursive_mutex answers by ending the program.
+// Its definitions are weak; these, with the test as it was meant, take their place.
+// (The fields are musl's: the type in the first word, the count in the sixth.)
+static int mutex_is_recursive(const pthread_mutex_t *mutex) { return (mutex->__u.__i[0] & 3) == PTHREAD_MUTEX_RECURSIVE; }
+int pthread_mutex_lock(pthread_mutex_t *mutex)
+{
+    int *count = &mutex->__u.__i[5];
+    if (!mutex_is_recursive(mutex)) {
+        if (*count)
+            return EDEADLK;
+        *count = 1;
+        return 0;
+    }
+    if ((unsigned)*count >= INT_MAX)
+        return EAGAIN;
+    (*count)++;
+    return 0;
+}
+int pthread_mutex_trylock(pthread_mutex_t *mutex)
+{
+    int result = pthread_mutex_lock(mutex);
+    return result == EDEADLK ? EBUSY : result;
+}
+
 int whisk_fcntl_dupfd(int fd) { return fd; }       // see jlgen/fcntl.h
 unsigned getuid(void) { return 0; }
 unsigned geteuid(void) { return 0; }

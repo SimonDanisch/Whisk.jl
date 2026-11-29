@@ -137,7 +137,13 @@ try
             native = native_module(file)
             results = run_exports(wasm, names)
             @testset "$name" for (name, result) in zip(names, results)
-                @test parse(Float64, result) == native_call(native, name)
+                if name == "test_k03"
+                    # `sum` may add its numbers in any order (`@simd`), and each side takes
+                    # the order its vectorizer chose: the last digits differ
+                    @test parse(Float64, result) ≈ native_call(native, name) rtol = 1e-12
+                else
+                    @test parse(Float64, result) == native_call(native, name)
+                end
             end
         end
 
@@ -217,8 +223,10 @@ try
             # The warm-up names code to compile into the image; the cells give the same
             # results either way. Dates (and what it needs) is linked in as package images,
             # which Julia's loader restores on `using`; Statistics is loaded from source.
-            wasm = Whisk.build(file, mktempdir(scratch); exports = ["whisk_eval", "malloc", "free"], trim = :no, jobs = 3,
-                               warmup = "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))", packages = ["Dates"])
+            directory = mktempdir(scratch)
+            build(; options...) = Whisk.build(file, directory; exports = ["whisk_eval", "malloc", "free"], trim = :no, jobs = 3,
+                                              warmup = "sort(collect(keys(Dict(\"b\" => 1, \"a\" => 2))))", packages = ["Dates"], options...)
+            wasm = build()
             cells = [
                 "1 + 1",
                 "square_plus_one(x) = x^2 + 1; square_plus_one(3)",
@@ -274,11 +282,26 @@ try
                 "task = @async poll_file(path, 0.1, 3); sleep(0.3); write(path, \"ccc\"); previous, current = fetch(task); previous.size, current.size",
             ]
             node = Sys.which("node")
-            results = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))
+            evaluate(wasm) = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))
             native = native_module(file)
-            @testset "$cell" for (cell, result) in zip(cells, results)
-                pointer = native_call(native, "whisk_eval", Base.pointer(cell), Int64(sizeof(cell)))
-                @test result == unsafe_string(pointer)
+            expected = [unsafe_string(native_call(native, "whisk_eval", Base.pointer(cell), Int64(sizeof(cell)))) for cell in cells]
+            @testset "$cell" for (cell, result, wanted) in zip(cells, evaluate(wasm), expected)
+                @test result == wanted
+            end
+            # The same image in a module with Julia's code generator and LLVM in it: what the
+            # image has no compiled version of is compiled when it is first called, where the
+            # module above interprets it. Only the link differs. (Not every Julia release
+            # that has a runtime has a compiler for it yet.)
+            if Whisk.has_compiler()
+                compiling = build(; compiler = true)
+                @testset "compiled in the module: $cell" for (cell, result, wanted) in zip(cells, evaluate(compiling), expected)
+                    @test result == wanted
+                end
+                # compiled, and not interpreted: a million calls in well under a second
+                timed = "fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2); fib(15); seconds = @elapsed fib(25); seconds < 1"
+                @test only(percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $compiling $timed`))) == "true"
+            else
+                @info "no compiler for the runtime of Julia $VERSION: the cells are not run in a module that compiles"
             end
         end
 

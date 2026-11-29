@@ -39,16 +39,18 @@ in `releases/<minor>.env`:
 Portions of this software are copyright © The FreeType Project (www.freetype.org). All
 rights reserved.
 
-## Not part of the runtime yet: the compiler
+## The compiler
 
-`build-llvm.sh` builds LLVM, with its WebAssembly backend, lld and a complete libc++
-for wasm64: the compiler of a module that compiles at run time, which is being brought
-up. Nothing of it is in the runtime that modules are linked with today.
+A module that compiles at run time (`compiler = true`) is linked with one more object,
+`compiler.o`, which is an artifact of its own (`compiler-<release>`) and no part of the
+runtime above. `build-llvm.sh` builds it:
 
-| source | license |
-|---|---|
-| LLVM, lld, libc++, libc++abi: Julia's fork of [llvm-project](https://github.com/JuliaLang/llvm-project) at the tag the Julia release names (`LLVM_BRANCH` in `releases/<minor>.env`) | Apache-2.0 WITH LLVM-exception |
-| `patches/llvm-<major>-wasi.patch`: what LLVM's support library needs on WASI, from the [YoWASP](https://github.com/YoWASP/llvm-project) project's LLVM (branch `llvmorg-18.1.2+wasm`) | Apache-2.0 WITH LLVM-exception |
+| in `compiler.o` | source | license |
+|---|---|---|
+| LLVM (its libraries with the WebAssembly backend), libc++, libc++abi | Julia's fork of [llvm-project](https://github.com/JuliaLang/llvm-project) at the tag the Julia release names (`LLVM_BRANCH` in `releases/<minor>.env`) | Apache-2.0 WITH LLVM-exception |
+| what LLVM's support library needs on WASI | `patches/llvm-<major>-wasi.patch`, from the [YoWASP](https://github.com/YoWASP/llvm-project) project's LLVM (branch `llvmorg-18.1.2+wasm`); `patches/llvm-wasm-jit.patch` is Whisk's | Apache-2.0 WITH LLVM-exception |
+| Julia's code generator (natively `libjulia-codegen`) | [Julia](https://github.com/JuliaLang/julia)'s sources of the release, with `patches/julia-<minor>.patch`; its `abi_*.cpp` files are from the LDC project | MIT; BSD-3-Clause (LDC) |
+| `libwasi-emulated-pthread.a` | wasi-libc, as above | Apache-2.0 WITH LLVM-exception, MIT |
 
 GMP and MPFR are under the LGPL. They are linked into a module that uses `BigInt` or
 `BigFloat`, and into every module built with `trim = :no`. The archives are shipped

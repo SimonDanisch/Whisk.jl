@@ -59,6 +59,8 @@ int uv_thread_create(uv_thread_t *tid, uv_thread_cb entry, void *arg)
     return UV_ENOSYS;
 }
 int uv_thread_detach(uv_thread_t *tid) { (void)tid; return 0; }
+// (no thread was ever created)
+int uv_thread_join(uv_thread_t *tid) { (void)tid; return UV_ENOSYS; }
 uv_thread_t uv_thread_self(void) { return pthread_self(); }
 int uv_thread_setaffinity(uv_thread_t *tid, char *cpumask, char *oldmask, size_t mask_size)
 {
