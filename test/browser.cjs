@@ -10,6 +10,7 @@
 const { app, BrowserWindow } = require('electron');
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 // In a Wayland session Electron would otherwise open its windows there, where a
@@ -18,6 +19,20 @@ const path = require('node:path');
 if (app.commandLine.getSwitchValue('ozone-platform') !== 'x11') {
   console.error('run this with `electron --ozone-platform=x11 <script> <page>`');
   app.exit(2);
+}
+// A profile of its own, removed at the end. A page keeps the parts of its module in the
+// browser's storage, some hundred MB for every page and every address it is served
+// from, which would otherwise pile up in the profile of whoever runs the check.
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'whisk-check-'));
+app.setPath('userData', profile);
+process.on('exit', () => fs.rmSync(profile, { recursive: true, force: true }));
+// (the browser's other processes write a few files into it while they end: what an
+// earlier check left that way goes now)
+for (const name of fs.readdirSync(os.tmpdir())) {
+  const left = path.join(os.tmpdir(), name);
+  if (name.startsWith('whisk-check-') && Date.now() - fs.statSync(left).mtimeMs > 3600e3) {
+    fs.rmSync(left, { recursive: true, force: true });
+  }
 }
 app.commandLine.appendSwitch('use-angle', 'swiftshader');
 app.commandLine.appendSwitch('enable-unsafe-swiftshader');

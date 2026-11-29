@@ -410,6 +410,19 @@ Pkg.test("Whisk")                  # needs node 26 on the PATH
 Each test compiles a program, runs it under node and compares the results with the
 same code run natively.
 
+A page is checked in a browser engine, as a reader finds it: that Julia starts, that
+figures are drawn, that it answers its widgets, and for the notebook that it runs new
+code. The demo site is only published when both of its pages pass
+([pages.yml](.github/workflows/pages.yml)):
+
+```sh
+npm install electron@38
+npx electron --ozone-platform=x11 test/app-page.cjs <directory or URL of an exported app>
+npx electron --ozone-platform=x11 examples/bonitobook/check.cjs <directory or URL of the notebook's page>
+```
+
+The window is never shown; a machine without a display runs it under `xvfb-run`.
+
 ## The runtime
 
 `substrate/` holds what is needed to build the wasm runtime for a Julia release: the
