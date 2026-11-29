@@ -116,6 +116,14 @@ try
         @test fields[2] == bytes2hex(open(sha256, original))
         # the download reported every byte that travelled
         @test fields[3] == fields[4] == string(sum(name -> filesize(joinpath(site, name)), names))
+        # the list names every part with its hash, which the loader holds a download to
+        hashes = [found[1] for found in eachmatch(r"\"hash\": \"([0-9a-f]{64})\"", read(list, String))]
+        @test hashes == [bytes2hex(open(sha256, joinpath(site, name))) for name in names]
+        changed = joinpath(site, names[2])
+        content = read(changed)
+        content[1] = ~content[1]
+        write(changed, content)
+        @test !success(pipeline(ignorestatus(`$node $(joinpath(@__DIR__, "parts.mjs")) $site $(basename(list))`); stderr = devnull))
         # publishing a smaller file again leaves no parts of the larger one behind
         write(original, "small")
         publish(original, site; part_size = 100_000)

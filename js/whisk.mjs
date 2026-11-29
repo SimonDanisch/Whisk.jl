@@ -929,45 +929,113 @@ export function parts(url) {
 }
 
 /**
+ * Where the parts of files are kept that this origin has downloaded (Cache Storage),
+ * or undefined where there is no such store: in node, and in a page that is not served
+ * securely.
+ */
+async function partStore() {
+  if (typeof caches === 'undefined') return undefined;
+  return caches.open('whisk-parts').catch((error) => {
+    console.warn(`Whisk: the parts of this page will not be kept for the next visit: ${error}`);
+    return undefined;
+  });
+}
+
+/**
+ * The bytes of `part` of a file in parts, whose list is at the URL `base`: from `store`
+ * if the part is there, else downloaded, checked against the hash its list gives it,
+ * and put there. A part is kept under its hash, so one that changed is not found, and
+ * one that did not change is never downloaded again.
+ */
+async function partBytes(part, base, store, progress) {
+  const arrived = (count) => {
+    progress.received += count;
+    progress.report?.();
+  };
+  const url = new URL(part.name, base);
+  // a list written by an older Whisk gives no hashes: its parts are downloaded each time
+  if (part.hash) url.search = part.hash;
+  const kept = part.hash ? await store?.match(url) : undefined;
+  if (kept) {
+    const bytes = new Uint8Array(await kept.arrayBuffer());
+    arrived(bytes.length);
+    return bytes;
+  }
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${response.url}: ${response.status} ${response.statusText}`);
+  const bytes = new Uint8Array(part.size);
+  let length = 0;
+  for (const reader = response.body.getReader(); ;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (length + value.length > bytes.length) throw new Error(`${response.url} is larger than its list says`);
+    bytes.set(value, length);
+    length += value.length;
+    arrived(value.length);
+  }
+  if (!part.hash) return bytes.subarray(0, length);
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.subarray(0, length))),
+                            (byte) => byte.toString(16).padStart(2, '0')).join('');
+  // the page was published again between the download of the list and of this part
+  if (digest !== part.hash) throw new Error(`${response.url} is not the file its list names: load the page again`);
+  // not waited for: the part is used whether or not the store takes it
+  store?.put(url, new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } }))
+    .catch((error) => console.warn(`Whisk: ${part.name} is not kept for the next visit: ${error}`));
+  return bytes;
+}
+
+/** Remove from `store` the earlier versions of the `parts` of the list at `base`. */
+async function forgetOldParts(parts, base, store) {
+  const current = new Map(parts.map((part) => [new URL(part.name, base).href, `?${part.hash}`]));
+  for (const request of await store.keys()) {
+    const url = new URL(request.url);
+    const search = url.search;
+    url.search = '';
+    if (current.has(url.href) && current.get(url.href) !== search) await store.delete(request);
+  }
+}
+
+/**
  * Download `source`: a URL, or a file in parts (see `parts`), which is put together
  * and decompressed while it arrives. Resolves to a Response with the media type `type`.
  *
- * `progress` (optional) is `{ received, total }`, counted in the bytes that travel:
- * the sizes of the parts are added to `total` as soon as their list is known, each
- * chunk that arrives to `received`. `progress.report?.()` is called after every change.
+ * Of a file in parts, only the list is always fetched. In a browser, a part that this
+ * origin downloaded before is read from its Cache Storage, where every downloaded part
+ * is kept under the hash its list gives it: opening the page again, in any tab, loads
+ * what changed since and nothing else.
+ *
+ * `progress` (optional) is `{ received, total }`, counted in the bytes of the parts:
+ * their sizes are added to `total` as soon as their list is known, what has arrived
+ * (or was read from the store) to `received`. `progress.report?.()` is called after
+ * every change.
  */
 export async function download(source, type, progress = { received: 0, total: 0 }) {
   if (typeof source === 'string') return fetch(source);
-  const listed = await fetch(source.parts);
+  // the list says what the file is now, so it is never taken from the HTTP cache unchecked
+  const listed = await fetch(source.parts, { cache: 'no-cache' });
   if (!listed.ok) throw new Error(`${source.parts}: ${listed.status} ${listed.statusText}`);
   const list = await listed.json();
   progress.total += list.parts.reduce((sum, part) => sum + part.size, 0);
   progress.report?.();
-  // all parts are requested at once; they are read in order
-  const responses = list.parts.map((part) => fetch(new URL(part.name, new URL(source.parts, globalThis.location?.href))));
+  const base = new URL(source.parts, globalThis.location?.href);
+  const store = await partStore();
+  // all parts are requested at once; they are passed on in order
+  const pending = list.parts.map((part) => partBytes(part, base, store, progress));
+  // a part that fails is reported when its turn comes
+  pending.forEach((part) => part.catch(() => {}));
+  if (store && list.parts.every((part) => part.hash)) {
+    const forget = () => forgetOldParts(list.parts, base, store)
+      .catch((error) => console.warn(`Whisk: earlier parts of ${source.parts} stay in the store: ${error}`));
+    // once the file is complete; if it is not, nothing is forgotten
+    Promise.all(pending).then(forget, () => {});
+  }
   let next = 0;
-  let reader = null;
   const joined = new ReadableStream({
     async pull(controller) {
-      for (;;) {
-        if (reader === null) {
-          if (next === responses.length) return controller.close();
-          const response = await responses[next++];
-          if (!response.ok) throw new Error(`${response.url}: ${response.status} ${response.statusText}`);
-          reader = response.body.getReader();
-        }
-        const { done, value } = await reader.read();
-        if (!done) {
-          progress.received += value.length;
-          progress.report?.();
-          return controller.enqueue(value);
-        }
-        reader = null;
-      }
-    },
-    cancel(reason) {
-      reader?.cancel(reason);
-      responses.slice(next).forEach((response) => response.then((r) => r.body?.cancel(reason), () => {}));
+      if (next === pending.length) return controller.close();
+      const bytes = await pending[next];
+      pending[next++] = null;
+      controller.enqueue(bytes);
     },
   });
   const body = list.compression ? joined.pipeThrough(new DecompressionStream(list.compression)) : joined;

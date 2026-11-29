@@ -296,6 +296,14 @@ const julia = new JuliaWorker(parts('kernel.wasm.parts.json'), {
 The loader requests the parts side by side, and decompresses and compiles the module
 while they arrive.
 
+A page that is opened again downloads only the two lists. The list gives every part
+its SHA-256, and the loader keeps the parts it downloaded in the browser's Cache
+Storage under that hash: for all tabs of the site, for as long as the browser keeps the
+site's storage, and whatever the host's caching headers say (GitHub Pages lets a file
+count as fresh for ten minutes). After a new version is published, the parts that did
+not change are still read from there, and the earlier versions of the others are
+removed. A download is checked against its hash before it is used.
+
 ## Running in a worker
 
 ```js
