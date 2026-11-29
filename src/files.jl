@@ -98,7 +98,7 @@ function stage(root::AbstractString, path::AbstractString, build_depot::Abstract
 end
 
 """
-    stage_environment(directory, project, images)
+    stage_environment(directory, project, images, build_depot)
 
 Write the module's environment into `directory`: the project and the manifest of
 `project`, reduced to what the module can load. That is the packages with an image in
@@ -106,12 +106,14 @@ the module, and the standard libraries, whose sources are in the archive. Whatev
 the project names is not in the module, and has no business in a file that is
 published with it.
 
-A package under development keeps its path, made absolute: its sources are in the
-module at the path they have on the host (see [`virtual_path`](@ref)). Weak
-dependencies are written with their UUIDs: a manifest may list them by name only
-while it has an entry for each, and the reduced one does not.
+A package under development gets the path its sources have in the module (see
+[`virtual_path`](@ref)): the one they have on the host, unless that is in a depot, as
+it is for the packages of `~/.julia/dev`. Weak dependencies are written with their
+UUIDs: a manifest may list them by name only while it has an entry for each, and the
+reduced one does not.
 """
-function stage_environment(directory::AbstractString, project::AbstractString, images::Vector{PackageImage})
+function stage_environment(directory::AbstractString, project::AbstractString, images::Vector{PackageImage},
+                           build_depot::AbstractString)
     manifest_file = Base.project_file_manifest_path(project)
     manifest_file === nothing && return cp(project, joinpath(directory, "Project.toml"))
     manifest = TOML.parsefile(manifest_file)
@@ -124,7 +126,8 @@ function stage_environment(directory::AbstractString, project::AbstractString, i
     uuids = Dict(name => only(entries)["uuid"] for (name, entries) in manifest["deps"] if length(entries) == 1)
     function for_module(entry)
         changes = Dict{String,Any}()
-        haskey(entry, "path") && (changes["path"] = abspath(dirname(manifest_file), entry["path"]))
+        haskey(entry, "path") &&
+            (changes["path"] = "/" * virtual_path(abspath(dirname(manifest_file), entry["path"]), build_depot))
         weak = get(entry, "weakdeps", nothing)
         weak isa AbstractVector && (changes["weakdeps"] = Dict{String,Any}(name => uuids[name] for name in weak))
         return merge(entry, changes)
@@ -213,7 +216,7 @@ function bundle_files(output::AbstractString; project::Union{Nothing,AbstractStr
         end
         if project !== nothing && isfile(project)
             # the home directory of the module is `/`, its first depot `/.julia`
-            stage_environment(mkpath(joinpath(root, ".julia", "environments", version)), project, images)
+            stage_environment(mkpath(joinpath(root, ".julia", "environments", version)), project, images, build_depot)
         end
         for entry in files
             source = host_path(entry)

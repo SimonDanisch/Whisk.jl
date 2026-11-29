@@ -33,51 +33,12 @@ function serve_book(path::AbstractString)
     return nothing
 end
 
-"""
-The types in a recorded signature are named from their top-level module down
-(`GeometryBasics.Point{2, Float32}`), which is a loaded package, whether or not this
-package imports it. They are looked up here, where every loaded module has its name.
-"""
+"Every loaded module under its name, for the types of the recorded methods (`WhiskBonito.compile_recorded`)."
 module Loaded end
 
-"""
-    compile_recorded(file) -> (compiled, unreadable)
-
-Compile the methods of the `precompile(Tuple{...})` statements in `file` into the
-image of this package: how many it compiled, and the statements whose signature could
-not be turned back into a type (it names something of a notebook's own module, or a
-value that does not print as valid Julia).
-"""
-function compile_recorded(file::AbstractString)
-    for mod in Base.loaded_modules_array()
-        isdefined(Loaded, nameof(mod)) || Core.eval(Loaded, :(const $(nameof(mod)) = $mod))
-    end
-    compiled = 0
-    unreadable = String[]
-    for line in eachline(file)
-        statement = Meta.parse(line; raise = false)
-        Meta.isexpr(statement, :call, 2) && statement.args[1] === :precompile || continue
-        signature = try
-            Core.eval(Loaded, statement.args[2])
-        catch err
-            err isa Exception || rethrow()
-            push!(unreadable, line)
-            continue
-        end
-        signature isa DataType && signature <: Tuple && !Base.has_free_typevars(signature) || continue
-        compiled += precompile(signature)
-    end
-    return compiled, unreadable
-end
-
-# Without the file (the package was loaded without building the page) nothing is
-# compiled ahead, which changes how fast the page is and nothing else.
-let recorded = joinpath(@__DIR__, "recorded.jl")
-    if isfile(recorded)
-        include_dependency(recorded)
-        compiled, unreadable = compile_recorded(recorded)
-        @info "BookPage: compiled $compiled recorded methods; $(length(unreadable)) recorded signatures could not be read back"
-    end
-end
+# `recorded.jl` is written by `../build.jl`. Without it (the package was loaded without
+# building the page) nothing is compiled ahead, which changes how fast the page is and
+# nothing else.
+WhiskBonito.compile_recorded(Loaded, joinpath(@__DIR__, "recorded.jl"))
 
 end # module BookPage

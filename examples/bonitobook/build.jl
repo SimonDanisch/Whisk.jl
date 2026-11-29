@@ -80,7 +80,7 @@ loader `whisk.mjs`, and the module and the files it reads (which include `notebo
 both compressed and in parts of at most `part_size` bytes (see `Whisk.publish`): 173 MB
 and 51 MB in all.
 
-The module is Julia with its interpreter (`kernel.jl`) and the package images of
+The module is Julia with its interpreter (`Whisk.kernel()`) and the package images of
 Bonito, WGLMakie, BonitoBook and of the page's own program, `BookPage`: 834 MB before
 compression. The first build precompiles some 330 packages and compiles each of them
 to WebAssembly, which takes about 12 minutes. `builddir` keeps what later builds reuse.
@@ -104,7 +104,7 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
         makie_atlases()...,
         notebook => "/book/demo.md",
     ]
-    wasm = Whisk.build(joinpath(@__DIR__, "kernel.jl"), builddir; exports = ["whisk_eval", "malloc", "free"],
+    wasm = Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
                        trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook", "BookPage"], files)
     mkpath(site)
     Whisk.publish(wasm, site; part_size)

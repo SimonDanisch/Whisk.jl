@@ -9,6 +9,12 @@ MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 WhiskHost = "552f67b8-82bb-458d-9da7-509f644d7092"
 
+[weakdeps]
+WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
+
+[extensions]
+WhiskBonitoWGLMakieExt = "WGLMakie"
+
 [sources]
 WhiskHost = {path = "../WhiskHost"}
 
@@ -16,4 +22,5 @@ WhiskHost = {path = "../WhiskHost"}
 Bonito = "5"
 MsgPack = "1"
 PrecompileTools = "1"
+WGLMakie = "0.13"
 julia = "1.12"

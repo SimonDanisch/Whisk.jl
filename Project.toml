@@ -13,8 +13,16 @@ TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 Tar = "a4e569a6-e804-4fa4-b0f3-eef7a1d5b13e"
 Zlib_jll = "83775a58-1f1d-513f-b197-d71354ab007a"
 
+[weakdeps]
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
+WhiskBonito = "edbca8c9-4684-4114-b9cc-a175013507c8"
+
+[extensions]
+WhiskBonitoExt = ["Bonito", "WhiskBonito"]
+
 [compat]
 Artifacts = "1"
+Bonito = "5"
 JuliaC = "0.3.12"
 LLVM = "9"
 LazyArtifacts = "1"

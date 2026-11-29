@@ -12,22 +12,36 @@ page (`WhiskHost`), and an asset becomes an object URL of the browser.
     serve_page(app)        # until the page is closed
 
 A module cannot compile anything once it runs, so what an app is going to do should
-happen once while its package is precompiled: see [`exercise`](@ref).
+happen once while its module is built: see [`exercise`](@ref) and [`interact`](@ref).
+
+An app that a script defines becomes such a page with Bonito's own export, see
+[`export_static`](@ref Bonito.export_static):
+
+    Bonito.export_static("site/index.html", app; connection = WhiskConnection())
 """
 module WhiskBonito
 
 using Bonito
+using Base.ScopedValues: ScopedValue, with
 import MsgPack
 import WhiskHost
 using PrecompileTools: @compile_workload
 
-export serve_page, exercise
+export serve_page, exercise, interact, WhiskConnection
 
-"The connection of a session whose frontend is the page hosting this module."
+"""
+    WhiskConnection()
+
+The connection of a session whose frontend is the page hosting this module.
+
+`widgets` is what a reader can operate in that page, as far as the app's DOM shows it
+(`Bonito.extract_widgets`): what [`interact`](@ref) operates.
+"""
 mutable struct WhiskConnection <: Bonito.FrontendConnection
     open::Bool
+    const widgets::Vector{Any}
 end
-WhiskConnection() = WhiskConnection(true)
+WhiskConnection() = WhiskConnection(true, Any[])
 
 Base.isopen(connection::WhiskConnection) = connection.open
 Base.close(connection::WhiskConnection) = (connection.open = false; nothing)
@@ -75,12 +89,39 @@ function Bonito.url(assets::WhiskAssets, asset::Bonito.AbstractAsset)
     end
 end
 
+"Whether `x` is something of a page that a reader operates: a widget, as Bonito's export knows them, or a button."
+isoperated(x) = Bonito.is_widget(x)
+isoperated(::Bonito.Button) = true
+
+"Note the widgets of `dom`, which still has them as objects, for [`interact`](@ref)."
+function note_widgets!(session::Session{WhiskConnection}, dom)
+    known = session.connection.widgets
+    Bonito.walk_dom(dom) do x
+        isoperated(x) && !any(widget -> widget === x, known) && push!(known, x)
+        return nothing
+    end
+    return dom
+end
+
+"""
+A page with Julia in it needs no recorded states: every state is computed when it is
+asked for. What `record_states` is given, the widgets of `dom`, is what a reader
+operates, so an app written for Bonito's static export says here what the export of a
+module should compile ([`interact`](@ref)).
+"""
+Bonito.record_states(session::Session{WhiskConnection}, dom::Bonito.Hyperscript.Node) =
+    Bonito.jsrender(session, note_widgets!(session, dom))
+
 "Render `app` for the hosting page and hand it the page; returns the app's session."
 function open_page(app::App)
     # no compression: zlib is not part of the wasm runtime
     session = Session(WhiskConnection(); asset_server = WhiskAssets(), compression_enabled = false)
+    session.title = app.title
+    # what the app's handler returns still has the widgets as objects
+    dom = Bonito.jsrender(session, note_widgets!(session, Bonito.rendered_dom(session, app; apply_jsrender = false)))
+    dom isa Bonito.Hyperscript.Node || (dom = DOM.div(dom))
     # the page is megabytes of text: `string` hands it on in one compiled call
-    page = sprint(io -> Bonito.page_html(io, session, app))
+    page = sprint(io -> Bonito.page_html(io, session, dom; favicon = app.favicon))
     WhiskHost.post(string('P', page))
     return session
 end
@@ -164,6 +205,220 @@ function exercise(f, app::App)
 end
 exercise(app::App) = exercise(Returns(nothing), app)
 
+"""
+    operate(frontend, widget)
+
+Do with `widget` in the page of `frontend` what a reader does with it: move a slider to
+a few of its places, choose every option of a dropdown, tick and untick a checkbox,
+press a button. What this makes the app do is what a module should have compiled.
+Other things in a page are operated the same way by the packages they are from
+(WGLMakie: a figure, with the mouse).
+"""
+function operate(frontend::Frontend, slider::Bonito.Slider; places::Int = 5)
+    count = length(slider.values[])
+    for index in unique(round.(Int, range(1, count; length = min(count, places))))
+        frontend[slider.index] = index
+        sleep(0.2)
+    end
+    return nothing
+end
+function operate(frontend::Frontend, dropdown::Bonito.Dropdown)
+    for index in eachindex(dropdown.options[])
+        frontend[dropdown.option_index] = index
+        sleep(0.2)
+    end
+    return nothing
+end
+function operate(frontend::Frontend, checkbox::Bonito.Checkbox)
+    for value in (!checkbox.value[], checkbox.value[])
+        frontend[checkbox.value] = value
+        sleep(0.2)
+    end
+    return nothing
+end
+operate(frontend::Frontend, button::Bonito.Button) = (frontend[button.value] = true; sleep(0.2); nothing)
+# A widget of another package that takes part in Bonito's export of states
+# (`Bonito.is_widget`, `value_range`, `to_watch`): what the page sets is not known
+# here, so the value it leads to is set, which is what the app reacts to.
+function operate(::Frontend, widget; places::Int = 5)
+    Bonito.is_widget(widget) || return nothing
+    values = collect(Bonito.value_range(widget))
+    for index in unique(round.(Int, range(1, length(values); length = min(length(values), places))))
+        Bonito.to_watch(widget)[] = values[index]
+        sleep(0.2)
+    end
+    return nothing
+end
+
+"""
+    figures(session) -> figures
+
+The figures that `session` has sent to its page. Without a plotting package there are
+none; with WGLMakie loaded, each is a canvas that [`display_figure`](@ref) and
+[`operate`](@ref) play the page's part for.
+"""
+figures(::Session) = ()
+
+"""
+    display_figure(frontend, figure)
+
+Do what the page does when it shows `figure`. Until then Julia sends the page none of
+the figure's changes, and nothing of what changing it takes would be compiled.
+"""
+function display_figure end
+
+"""
+    interact(frontend)
+
+Do in the page of `frontend` what its reader can do, once: show its figures, operate
+every widget of the app, and operate the figures ([`operate`](@ref)). It is what the
+export of an app runs to find out what the module has to compile, and what a
+`PrecompileTools` workload calls for an app of a package:
+
+    exercise(interact, app)
+
+It operates one thing after the other. What an app computes from several widgets
+together is computed with the others at rest, which compiles the same code as any
+other combination unless the app branches on their values.
+"""
+function interact(frontend::Frontend)
+    shown = figures(frontend.session)
+    foreach(figure -> display_figure(frontend, figure), shown)
+    foreach(widget -> operate(frontend, widget), frontend.session.connection.widgets)
+    foreach(figure -> operate(frontend, figure), shown)
+    # the app's tasks draw their frames, and the session sends what they produced
+    sleep(1.0)
+    return nothing
+end
+
+# --- an app as a page of its own -----------------------------------------------------
+"""
+Set while a script is read into the program of a page (`exported_app`): where the app
+goes that the script exports.
+"""
+const EXPORTED = ScopedValue{Union{Nothing,Base.RefValue{Union{Nothing,App}}}}(nothing)
+
+"""
+    exported_app(mod, script) -> App
+
+Read the Julia file `script` into the module `mod` and return the app it exports with
+`Bonito.export_static(file, app; connection = WhiskConnection())`. This is how the
+script becomes the program of its page: read into a package of its own while the
+page's module is built, where that call says which app the page serves and builds
+nothing.
+"""
+function exported_app(mod::Module, script::AbstractString)
+    exported = Ref{Union{Nothing,App}}(nothing)
+    with(() -> Base.include(mod, script), EXPORTED => exported)
+    exported[] === nothing &&
+        error("$script did not export an app: it has to call `Bonito.export_static(file, app; connection = WhiskConnection())`")
+    return exported[]
+end
+
+"""
+    compile_recorded(loaded, file) -> (compiled, unreadable)
+
+Compile the methods of the `precompile(Tuple{...})` statements in `file`, which
+`Whisk.observe_compilation` recorded when the page's program ran natively, into the
+image of the package that is being precompiled: how many it compiled, and the
+statements whose signature could not be turned back into a type (it names something
+that is not a global of a package, or a value that does not print as valid Julia).
+
+The types in a signature are named from their top-level module down
+(`GeometryBasics.Point{2, Float32}`), whether or not the package imports that module.
+They are looked up in `loaded`, an empty module of the package itself (while a package
+is precompiled, Julia evaluates nothing into other modules), which gets every loaded
+module under its name.
+
+Without the file nothing is compiled, which changes how fast the page is and nothing
+else.
+"""
+function compile_recorded(loaded::Module, file::AbstractString)
+    isfile(file) || return 0, String[]
+    include_dependency(file)
+    for mod in Base.loaded_modules_array()
+        isdefined(loaded, nameof(mod)) || Core.eval(loaded, :(const $(nameof(mod)) = $mod))
+    end
+    compiled = 0
+    unreadable = String[]
+    for line in eachline(file)
+        statement = Meta.parse(line; raise = false)
+        Meta.isexpr(statement, :call, 2) && statement.args[1] === :precompile || continue
+        signature = try
+            Core.eval(loaded, statement.args[2])
+        catch err
+            err isa Exception || rethrow()
+            push!(unreadable, line)
+            continue
+        end
+        signature isa DataType && signature <: Tuple && !Base.has_free_typevars(signature) || continue
+        compiled += precompile(signature)
+    end
+    @info "$(nameof(parentmodule(loaded))): compiled $compiled recorded methods; $(length(unreadable)) recorded signatures could not be read back"
+    return compiled, unreadable
+end
+
+"""
+    build_page(html_file, script, app; loaded, builddir, jobs, part_size) -> html_file
+
+Build the page of `app`, which `script` exports, with `html_file` as its document.
+`loaded` are the packages the script had loaded when it exported the app. The build is
+Whisk's: this function gets its method when Whisk is loaded.
+"""
+function build_page end
+
+"Whisk, the package that builds modules. It is loaded when a page is exported, and is no part of a module."
+const WHISK = Base.PkgId(Base.UUID("5b8e3c11-c6c3-4a7d-9b5d-6f1d2c8e7a01"), "Whisk")
+
+"""
+    Bonito.export_static(html_file, app; connection = WhiskConnection())
+    Bonito.export_static(html_file, app, WhiskConnection(); builddir, jobs, part_size)
+
+Export `app` as a page that needs no server and still has Julia behind it: the Julia
+side of the app runs in the page, in a WebAssembly module. `html_file` is the page's
+document; the module and the files it reads are written next to it, compressed and in
+parts that any static host serves. (The first form needs a Bonito whose `export_static`
+hands the session it made on to `export_static(html_file, app, session)`.)
+
+The call has to be made from a Julia file, a script or one that is `include`d: the
+file becomes the program of the page. It is read once more while the module is built,
+into a package of its own, so what it computes at top level is computed then and is
+part of the module; this call then only says which app the page serves.
+
+A module cannot compile anything once it runs. So the build opens the app natively
+with a page that is not there, does what a reader can do ([`interact`](@ref): every
+widget of the app's DOM, and every figure with the mouse), and compiles what Julia
+compiled for that into the module. This is the counterpart of `Bonito.record_states`
+for a page with Julia in it: no state is recorded, the code that computes the states is
+compiled. An app that calls `record_states` works unchanged.
+
+`builddir` keeps what later builds reuse (by default a directory of the first depot,
+one per project): the first build of a project compiles every package the app loads to
+WebAssembly, which takes minutes; later ones only what changed.
+"""
+function Bonito.export_static(html_file::String, app::App, session::Session{WhiskConnection}; options...)
+    exported = EXPORTED[]
+    if exported !== nothing
+        # the script is being read into the program of its page: this is the app
+        exported[] = app
+        return session
+    end
+    script = Base.source_path(nothing)
+    script === nothing &&
+        error("an app can only be exported from a Julia file (a script, or a file that is `include`d): the file becomes the program of the page")
+    # what the script has loaded up to here is what its program may load
+    loaded = collect(keys(Base.loaded_modules))
+    # the build is Whisk's, which a module must not load: it comes in here
+    Base.require(WHISK)
+    Base.invokelatest(build_page, html_file, script, app; loaded, options...)
+    return session
+end
+
+# The same with the connection in the place of the session: for a Bonito whose
+# `export_static` does not hand the session on yet.
+Bonito.export_static(html_file::String, app::App, connection::WhiskConnection; options...) =
+    Bonito.export_static(html_file, app, Session(connection; asset_server = WhiskAssets(), compression_enabled = false); options...)
+
 @compile_workload begin
     slider = Bonito.Slider(1:10)
     clicks = Observable(0)
@@ -173,11 +428,7 @@ exercise(app::App) = exercise(Returns(nothing), app)
         DOM.div(DOM.h2("workload"), slider, DOM.p(map(value -> "value $(value)", slider.value)),
                 button, DOM.p(map(count -> "clicked $count times", clicks)))
     end
-    exercise(app) do frontend
-        frontend[slider.index] = 4
-        # the session handles its messages in a task of its own
-        sleep(0.2)
-    end
+    exercise(interact, app)
 end
 
 end # module WhiskBonito

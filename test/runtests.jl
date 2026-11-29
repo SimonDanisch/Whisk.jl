@@ -71,7 +71,8 @@ try
     # nothing else of the project it was built in.
     @testset "the module's environment" begin
         directory = mktempdir(scratch)
-        Whisk.stage_environment(directory, Base.active_project(), Whisk.PackageImage[])
+        depot = mktempdir(scratch)
+        Whisk.stage_environment(directory, Base.active_project(), Whisk.PackageImage[], depot)
         manifest = TOML.parsefile(joinpath(directory, "Manifest.toml"))
         entries = [entry for entries in values(manifest["deps"]) for entry in entries]
         # without package images: the standard libraries, which have no source tree
@@ -79,6 +80,23 @@ try
         @test !any(entry -> haskey(entry, "path") || haskey(entry, "git-tree-sha1"), entries)
         uuids = Set(entry["uuid"] for entry in entries)
         @test all(in(uuids), values(TOML.parsefile(joinpath(directory, "Project.toml"))["deps"]))
+
+        # A package under development is in the module where its sources are: at its
+        # own path, or, if that is in a depot (`~/.julia/dev`), in the module's depot.
+        project = mktempdir(scratch)
+        outside = joinpath(mktempdir(scratch), "Outside")
+        inside = joinpath(depot, "dev", "Inside")
+        ids = Dict("Outside" => "0b0c6f6e-5d4f-4d0c-9a39-2f6a1c7b9e01", "Inside" => "5e1f0a77-6c2b-4b9d-8e44-9d3c2a1b7f02")
+        write(joinpath(project, "Project.toml"), sprint(io -> TOML.print(io, Dict("deps" => ids))))
+        write(joinpath(project, "Manifest.toml"), sprint(io -> TOML.print(io, Dict(
+            "manifest_format" => "2.0",
+            "deps" => Dict(name => [Dict("uuid" => ids[name], "path" => path, "version" => "0.1.0")]
+                           for (name, path) in ("Outside" => outside, "Inside" => inside))))))
+        images = [Whisk.PackageImage(Base.PkgId(Base.UUID(uuid), name), "", "") for (name, uuid) in ids]
+        Whisk.stage_environment(directory, joinpath(project, "Project.toml"), images, depot)
+        staged = TOML.parsefile(joinpath(directory, "Manifest.toml"))["deps"]
+        @test only(staged["Outside"])["path"] == outside
+        @test only(staged["Inside"])["path"] == "/.julia/dev/Inside"
     end
 
     # A file for a static host: compressed, in parts, and put together by the loader.

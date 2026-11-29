@@ -69,6 +69,31 @@ function build(userfile::AbstractString, outdir::AbstractString;
 end
 
 """
+    kernel() -> path
+
+The program of a module that evaluates Julia source text: `whisk_eval`, which takes
+text and returns what a REPL would print, as text. A module built from it with
+`trim = :no` is Julia in full, and its own program comes as `packages`:
+
+    Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"], trim = :no,
+                packages = ["MyProgram"])
+
+The host then starts the program with a line of Julia (`using MyProgram; MyProgram.run()`).
+"""
+kernel() = joinpath(@__DIR__, "programs", "kernel.jl")
+
+"""
+    builddir(project = Base.active_project()) -> directory
+
+Where the builds of the pages of `project` keep what they reuse, unless they are told
+another place: a directory of the first depot, one per project. Builds with the same
+base image (`Whisk.kernel()`) share the package images there, which are most of the
+work of a build.
+"""
+builddir(project::AbstractString = Base.active_project()) =
+    joinpath(first(DEPOT_PATH), "whisk", "pages", string(hash(project); base = 62))
+
+"""
     loader() -> path
 
 The JavaScript module that loads and hosts a Whisk module in a browser, a worker or

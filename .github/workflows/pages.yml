@@ -1,11 +1,12 @@
 name: Demo site
 
-# Builds the BonitoBook example (examples/bonitobook) and publishes it as
-# https://simondanisch.github.io/Whisk.jl/bonitobook/. Only `main` is published: a pull
-# request builds the site and keeps it as an artifact of the run (`github-pages`), to
-# download and look at.
+# Builds the pages of two examples and publishes them: the BonitoBook notebook
+# (examples/bonitobook) as https://simondanisch.github.io/Whisk.jl/bonitobook/, and
+# the exported Bonito app (examples/makie-app) as https://simondanisch.github.io/Whisk.jl/app/.
+# Only `main` is published: a pull request builds the site and keeps it as an artifact
+# of the run (`github-pages`), to download and look at.
 
-# The page is rebuilt for every change of what it is made of: the example, Whisk itself
+# The site is rebuilt for every change of what it is made of: the examples, Whisk itself
 # with its loader and its packages, and the runtime it links (Artifacts.toml).
 on:
   workflow_dispatch:
@@ -13,8 +14,10 @@ on:
     branches: [main]
     paths:
       - 'examples/bonitobook/**'
+      - 'examples/makie-app/**'
       - 'lib/**'
       - 'src/**'
+      - 'ext/**'
       - 'js/**'
       - 'Project.toml'
       - 'Artifacts.toml'
@@ -22,8 +25,10 @@ on:
   pull_request:
     paths:
       - 'examples/bonitobook/**'
+      - 'examples/makie-app/**'
       - 'lib/**'
       - 'src/**'
+      - 'ext/**'
       - 'js/**'
       - 'Project.toml'
       - 'Artifacts.toml'
@@ -48,14 +53,23 @@ jobs:
       - uses: julia-actions/cache@v2
       - name: Install the example's packages
         run: julia --project=examples/bonitobook -e 'using Pkg; Pkg.instantiate()'
-      - name: Build the page
+      # In the directory the export below builds in: the two pages have the same base
+      # image, so they share the package images of everything but their own programs.
+      - name: Build the notebook's page
         run: |
           free -g | sed -n 1,2p; nproc; df -h . | tail -1
           julia --project=examples/bonitobook --threads=auto -e '
             include("examples/bonitobook/build.jl")
-            @time build_book_page("site/bonitobook"; builddir = "build")'
-          du -sh site/bonitobook build
+            @time build_book_page("site/bonitobook"; builddir = Whisk.builddir())'
+          du -sh site/bonitobook
           ls -l site/bonitobook
+      - name: Export the app
+        run: |
+          time julia --project=examples/bonitobook --threads=auto examples/makie-app/app.jl
+          mv examples/makie-app/site site/app
+          du -sh site/app
+          ls -l site/app
+          df -h . | tail -1
       # the address of the site itself leads to the page
       - name: Redirect the site's root to the page
         run: |

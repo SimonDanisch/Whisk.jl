@@ -122,12 +122,57 @@ What a page loads by URL (scripts, style sheets, fonts) the program publishes wi
 `lib/WhiskBonito` builds on both to run a [Bonito](https://github.com/SimonDanisch/Bonito.jl)
 app without a server: the app's Julia side is in the module, Bonito's connection to
 its page is the message channel in place of a websocket, and its assets are object
-URLs. [examples/bonito](examples/bonito) is a complete page.
+URLs. `serve_page(app)` is the program of such a module; see the next section for the
+build that makes a page of an app.
+
+## A Bonito app as a static page
+
+An app that a script defines becomes a page with Julia in it through Bonito's own
+export, with a `WhiskConnection` as the destination:
 
 ```julia
-using Bonito, WhiskBonito
-Base.@ccallable serve()::Cint = (serve_page(App(() -> DOM.h1("no server"))); 0)
+# app.jl
+using Bonito, WGLMakie, WhiskBonito
+
+app = App() do
+    size = Bonito.Slider(2:30)
+    DOM.div(size, scatter(rand(Point2f, 100); markersize = size.value))
+end
+
+Bonito.export_static("site/index.html", app, WhiskConnection())
 ```
+
+`julia --project app.jl` writes `site/`: the page, the loader, and the module with the
+files it reads, compressed and in parts that any static host serves. The project needs
+Bonito, Whisk, WhiskHost and WhiskBonito next to what the app uses.
+[examples/makie-app](examples/makie-app) is this with a few more widgets
+(online at <https://simondanisch.github.io/Whisk.jl/app/>), and
+[examples/bonito](examples/bonito) an app without a figure.
+
+- **The script is the program.** It is read once more while the module is built, into
+  a package of its own, so what it computes at top level is computed then and is part
+  of the module. That is why an app has to be exported from a file, and why the script
+  should do nothing after the export that a build should not do.
+- **Nothing is recorded and nothing is listed.** Bonito's export without Julia
+  (`record_states`) stores what the page shows for every state of every widget. Here
+  the page computes: the build opens the app natively with a page that is not there,
+  moves every slider to a few places, chooses every option of a dropdown, presses the
+  buttons, and takes the mouse to every figure (`WhiskBonito.interact`). Julia records
+  what it compiles for that, and the same methods are compiled into the module. What
+  an app computes from several widgets together needs no combination of their states:
+  one run of the code compiles it. An app that calls `record_states` works unchanged.
+- **Builds are incremental.** The first export of a project compiles every package the
+  app loads to WebAssembly (a quarter of an hour with Makie); after that an export
+  takes a minute or two. What is reused is kept in `Whisk.builddir()`, or where the
+  `builddir` keyword says.
+
+With a Bonito whose `export_static` hands its session on to
+`export_static(file, app, session)`, the call reads like any other export:
+`Bonito.export_static("site/index.html", app; connection = WhiskConnection())`.
+
+An app of a package can be served without the export: its module is built like the
+one of the notebook below, and its interactions are compiled by a precompile workload,
+`WhiskBonito.exercise(WhiskBonito.interact, app)`.
 
 ## Running code the module was not built with
 
@@ -139,7 +184,8 @@ Whisk.build("cell.jl", "out"; exports = ["whisk_eval"], trim = :no)   # out/cell
 ```
 
 [test/apps/cell.jl](test/apps/cell.jl) is a complete example: a function that
-evaluates source text and returns what a REPL would print.
+evaluates source text and returns what a REPL would print. `Whisk.kernel()` is the same
+as a program that comes with Whisk, for modules whose own program is a package.
 
 - Code that was compiled into the image runs at full speed. New code runs in Julia's
   interpreter, which is slow (microseconds per statement): fine for glue, not for
@@ -168,7 +214,7 @@ code, and the same methods are compiled into the module.
 ### Packages
 
 ```julia
-Whisk.build("kernel.jl", "out"; exports = ["whisk_eval"], trim = :no,
+Whisk.build(Whisk.kernel(), "out"; exports = ["whisk_eval"], trim = :no,
             packages = ["Bonito", "WGLMakie"])
 ```
 
@@ -182,8 +228,10 @@ What runs compiled in such a module is what the packages compiled when they were
 precompiled: their precompile workloads. Code that no workload ran is interpreted,
 which shows: a plot of a kind Makie's workload does not make takes seconds instead of
 milliseconds. A page closes that gap for what it does itself by running it natively
-once and compiling what Julia compiled for it (`Whisk.observe_compilation`); the
-notebook example below does that, see its `workload.jl`.
+once and compiling what Julia compiled for it (`Whisk.observe_compilation`). The
+export of a Bonito app does that by itself; the notebook example below does it with a
+`workload.jl` of its own, because the widgets and figures of a notebook are made by
+its cells.
 
 `files` adds files of the host to the module's file system: data, the program's own
 sources (`"host/path" => "/path/in/module"`), caches that a package keeps in the depot.

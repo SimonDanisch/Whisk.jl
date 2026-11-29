@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  body { font: 16px/1.55 system-ui, sans-serif; max-width: 40rem; margin: 4rem auto; padding: 0 1.2rem;
+         color: #222; background: #fff; }
+  h1 { font-size: 1.7rem; margin-bottom: 0.4rem; }
+  progress { width: 100%; height: 0.6rem; }
+  #status { font-variant-numeric: tabular-nums; }
+  small { color: #777; }
+  /* Bonito's widgets follow the system's color scheme, so this page does too */
+  @media (prefers-color-scheme: dark) {
+    body { color: #ddd; background: #1e1e1e; }
+    a { color: #6ab0f3; }
+  }
+</style>
+<!-- What is shown while the module loads. The page the app renders replaces it. -->
+<h1>__TITLE__</h1>
+<p>
+  This page runs a Julia program without a server. It is loading Julia itself, compiled
+  to WebAssembly by <a href="https://github.com/SimonDanisch/Whisk.jl">Whisk</a>.
+</p>
+<progress id="progress" max="1" value="0"></progress>
+<p id="status">Loading Julia…</p>
+<p><small>
+  Needs a desktop browser built on Chromium 137 or newer (Chrome, Edge).
+</small></p>
+<script type="module">
+// Hosts the module of an exported Bonito app: starts the app in it, shows the page it
+// renders, and carries Bonito's messages between that page and the program.
+import { JuliaWorker, parts } from './whisk.mjs';
+
+const PAGE = 'P'.charCodeAt(0);
+const status = document.getElementById('status');
+const progress = document.getElementById('progress');
+// what the connection's JavaScript (WhiskBonito) talks to; `early` holds Bonito
+// messages that arrive before that JavaScript has run
+window.whisk = {
+  post(bytes) { julia.post(bytes); return true; },
+  early: [],
+  receive(bytes) { this.early.push(bytes); },
+};
+const started = performance.now();
+const seconds = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
+const megabytes = (bytes) => Math.round(bytes / 2 ** 20);
+let julia;
+if (typeof WebAssembly.Suspending !== 'function') {
+  // Julia's tasks need a WebAssembly stack each, which the engine has to switch
+  status.textContent = 'This browser cannot run the page: it lacks JavaScript Promise Integration ' +
+    'for WebAssembly. Chrome and Edge have it from version 137.';
+  progress.remove();
+} else {
+  // the module and its files are served compressed and in parts (Whisk.publish)
+  julia = new JuliaWorker(parts('kernel.wasm.parts.json'), {
+    files: parts('kernel.tar.parts.json'),
+    progress(received, total) {
+      progress.value = received / total;
+      status.textContent = received < total
+        ? `Loading Julia: ${megabytes(received)} of ${megabytes(total)} MB`
+        : 'Starting Julia…';
+    },
+    onmessage(message) {
+      if (message[0] === PAGE) {
+        window.whisk.startup = seconds();
+        // the page the app rendered replaces this document; `window.whisk` stays
+        document.open();
+        document.write(new TextDecoder().decode(message.subarray(1)));
+        document.close();
+      } else {
+        window.whisk.receive(message.subarray(1));
+      }
+    },
+  });
+  // The program runs for as long as the page is open, so its end is a failure: a Julia
+  // error (the text it returns) or a trap of the module. By then the app has
+  // replaced this document, so the message goes on top of whatever is shown.
+  const stopped = (reason) => {
+    console.error(`The Julia program stopped: ${reason}`);
+    const notice = document.createElement('pre');
+    notice.textContent = `Julia stopped, and the page no longer answers. Reload the page to start again.\n\n${reason}`;
+    notice.style.cssText = 'position: fixed; left: 0; right: 0; bottom: 0; max-height: 40vh; overflow: auto; margin: 0; ' +
+      'padding: 0.8rem 1.2rem; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; z-index: 100000; ' +
+      'color: #fff; background: #a02020;';
+    document.body.append(notice);
+  };
+  try {
+    await julia.ready;
+    progress.removeAttribute('value');      // from here on: busy, without a known end
+    status.textContent = `Julia started after ${seconds()}. Opening the app…`;
+    const program = '__PROGRAM__';
+    stopped(await julia.call('whisk_eval', [program], 'string'));
+  } catch (error) {
+    stopped(error);
+  }
+}
+</script>
+</html>
