@@ -3,7 +3,7 @@
 #
 #     julia --project=<a project with Bonito, WGLMakie, Whisk and its lib/ packages> examples/makie-app/app.jl
 #
-# writes the page to `site/` next to this file; serve that directory with any static
+# writes the site to `site/` next to this file; serve that directory with any static
 # file server. The first build of a project compiles every package the app loads to
 # WebAssembly (about a quarter of an hour with Makie); later ones take a minute or two.
 #
@@ -61,4 +61,4 @@ app = App(; title = "A Makie app without a server") do
             fig; class = "app")
 end
 
-Bonito.export_static(joinpath(@__DIR__, "site", "index.html"), app, WhiskConnection())
+Bonito.export_static(joinpath(@__DIR__, "site"), Routes("/" => app); connection = WhiskConnection())

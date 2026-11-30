@@ -22,4 +22,4 @@ app = App(; title = "A Bonito app without a server") do
         style = "font-family: system-ui, sans-serif; max-width: 740px; margin: 2rem auto;")
 end
 
-Bonito.export_static(joinpath(@__DIR__, "site", "index.html"), app, WhiskConnection())
+Bonito.export_static(joinpath(@__DIR__, "site"), Routes("/" => app); connection = WhiskConnection())

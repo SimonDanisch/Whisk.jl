@@ -6,7 +6,7 @@ figures do when they change and when a reader takes the mouse to them.
 module WhiskBonitoWGLMakieExt
 
 using WhiskBonito, Bonito, WGLMakie
-using WhiskBonito: Frontend, WhiskConnection, inpage
+using WhiskBonito: Frontend, PageConnection, inpage
 using Bonito: Observables
 using WGLMakie: Makie
 
@@ -38,7 +38,7 @@ function capturing(observable::Observable, name::Symbol)
             if parentmodule(typeof(listener)) === WGLMakie && hasfield(typeof(listener), name)]
 end
 
-function WhiskBonito.figures(session::Session{WhiskConnection})
+function WhiskBonito.figures(session::Session{PageConnection})
     observables = [entry.object for entry in values(session.session_objects) if entry.object isa Observable]
     found = Canvas[]
     # the listener on a canvas's size captures the rest, except for the events

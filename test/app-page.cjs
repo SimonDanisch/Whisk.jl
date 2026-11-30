@@ -1,13 +1,13 @@
-// Check the page of an exported Bonito app (`Bonito.export_static` with a
+// Check a page of an exported Bonito app (`Bonito.export_static` with a
 // `WhiskConnection`) in a browser engine, as a reader would find it:
 //
 //     electron --ozone-platform=x11 test/app-page.cjs <directory or URL of the page>
 //
-// The page has to start Julia and show the app, and before that the still copy of it
-// if it was built with one. If the app has a figure, something has to be drawn there;
-// if it has sliders and dropdowns, Julia has to answer when they are operated; and
-// with both, the figure has to look different afterwards. Ends with status 1 if any of
-// this fails (test/browser.cjs).
+// Until Julia runs, the page has to show the app as a still copy; then it has to start
+// Julia and show the app Julia renders. If the app has a figure, something has to be
+// drawn there; if it has sliders and dropdowns, Julia has to answer when they are
+// operated; and with both, the figure has to look different afterwards. Ends with
+// status 1 if any of this fails (test/browser.cjs).
 const { run, check, pause, colors, difference, MESSAGES, STOPPED } = require('./browser.cjs');
 
 // Operate the `index`-th of the elements that match `selector` (move a slider to its
@@ -32,15 +32,15 @@ async function operate(page, selector, index) {
 }
 
 run(async (page) => {
-  // a page with a still copy of the app shows it long before Julia has started
-  await page.waitFor(`document.readyState !== 'loading'`, 30);
-  if (await page.evaluate(`document.getElementById('preview') !== null`)) {
-    const shown = await page.waitFor(`(() => {
-      const copy = document.getElementById('preview')?.contentDocument;
-      return copy && copy.readyState === 'complete' && (copy.body.innerText.trim().length > 0 || copy.querySelector('canvas') !== null);
-    })()`, 30);
-    check(shown, `the still copy of the app is shown while Julia loads (after ${page.seconds()} s)`);
-  }
+  // The page is the app from the start: what Bonito exports without a connection, with
+  // what is said about loading below it. Julia takes seconds to arrive.
+  const copy = await page.waitFor(`(() => {
+    if (!window.whisk || window.whisk.startup || !document.getElementById('whisk-loading')) return false;
+    const app = document.querySelector('[data-jscall-id=root]');
+    return app !== null && (app.innerText.trim().length > 0 || app.querySelector('canvas') !== null);
+  })() || ${STOPPED}`, 60, 0.1);
+  check(copy && !(await page.evaluate(`Boolean(window.whisk.startup) || ${STOPPED}`)),
+        `the page shows the app as a still copy while Julia loads (after ${page.seconds()} s)`);
 
   const started = await page.waitFor(`window.whisk && window.whisk.startup || ${STOPPED}`, 900);
   if (!check(started && !(await page.evaluate(STOPPED)), `Julia started and sent the page (after ${page.seconds()} s)`)) return;

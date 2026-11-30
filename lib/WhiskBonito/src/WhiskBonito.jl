@@ -15,9 +15,9 @@ A module cannot compile anything once it runs, so what an app is going to do sho
 happen once while its module is built: see [`exercise`](@ref) and [`interact`](@ref).
 
 An app that a script defines becomes such a page with Bonito's own export, see
-[`export_static`](@ref Bonito.export_static):
+[`WhiskConnection`](@ref):
 
-    Bonito.export_static("site/index.html", app; connection = WhiskConnection())
+    Bonito.export_static("site", Routes("/" => app); connection = WhiskConnection())
 """
 module WhiskBonito
 
@@ -30,35 +30,37 @@ using PrecompileTools: @compile_workload
 export serve_page, exercise, interact, WhiskConnection
 
 """
-    WhiskConnection()
+    PageConnection()
 
-The connection of a session whose frontend is the page hosting this module.
+The connection of a session whose frontend is the page hosting this module: what an
+app has while it runs in a page. (An export says that its pages should have that with
+a [`WhiskConnection`](@ref).)
 
 `widgets` is what a reader can operate in that page, as far as the app's DOM shows it
 (`Bonito.extract_widgets`): what [`interact`](@ref) operates. `watched` are the
 observables of the DOM that hold a part of the page: the widgets of what they come to
 hold are noted as well.
 """
-mutable struct WhiskConnection <: Bonito.FrontendConnection
+mutable struct PageConnection <: Bonito.FrontendConnection
     open::Bool
     const widgets::Vector{Any}
     const watched::Base.IdSet{Observable}
 end
-WhiskConnection() = WhiskConnection(true, Any[], Base.IdSet{Observable}())
+PageConnection() = PageConnection(true, Any[], Base.IdSet{Observable}())
 
-Base.isopen(connection::WhiskConnection) = connection.open
-Base.close(connection::WhiskConnection) = (connection.open = false; nothing)
+Base.isopen(connection::PageConnection) = connection.open
+Base.close(connection::PageConnection) = (connection.open = false; nothing)
 
 # The program posts two kinds of messages, told apart by their first byte: the page
 # to show (`P`), once, and then Bonito's own binary messages (`B`).
-function Base.write(::WhiskConnection, bytes::Vector{UInt8})
+function Base.write(::PageConnection, bytes::Vector{UInt8})
     WhiskHost.post(UInt8[UInt8('B'); bytes])
     return nothing
 end
-Base.write(connection::WhiskConnection, bytes::AbstractVector{UInt8}) = write(connection, Vector{UInt8}(bytes))
+Base.write(connection::PageConnection, bytes::AbstractVector{UInt8}) = write(connection, Vector{UInt8}(bytes))
 
 # The JavaScript half: `window.whisk` is provided by the hosting page.
-function Bonito.setup_connection(session::Session{WhiskConnection})
+function Bonito.setup_connection(session::Session{PageConnection})
     return js"""
     (() => {
         const julia = window.whisk;
@@ -101,19 +103,19 @@ isoperated(x) = Bonito.is_widget(x)
 isoperated(::Union{Bonito.Button,Bonito.TextField,Bonito.NumberInput,Bonito.RangeSlider}) = true
 
 "Note the widgets of `dom`, which still has them as objects, for [`interact`](@ref)."
-function note_widgets!(session::Session{WhiskConnection}, dom)
+function note_widgets!(session::Session{PageConnection}, dom)
     Bonito.walk_dom(x -> (note!(session, x); nothing), dom)
     return dom
 end
 
-function note!(session::Session{WhiskConnection}, x)
+function note!(session::Session{PageConnection}, x)
     known = session.connection.widgets
     isoperated(x) && !any(widget -> widget === x, known) && push!(known, x)
     return nothing
 end
 # An observable in the DOM shows what it holds, and a part of the page it holds has
 # widgets of its own: those of now, and those of every part it shows later.
-function note!(session::Session{WhiskConnection}, observable::Observable)
+function note!(session::Session{PageConnection}, observable::Observable)
     watched = session.connection.watched
     observable in watched && return nothing
     push!(watched, observable)
@@ -122,7 +124,7 @@ function note!(session::Session{WhiskConnection}, observable::Observable)
     return nothing
 end
 # (a number or a text is no part of a page that could have widgets)
-note!(::Session{WhiskConnection}, ::Observable{<:Union{Number,AbstractString,Symbol,Nothing}}) = nothing
+note!(::Session{PageConnection}, ::Observable{<:Union{Number,AbstractString,Symbol,Nothing}}) = nothing
 
 """
 A page with Julia in it needs no recorded states: every state is computed when it is
@@ -130,13 +132,13 @@ asked for. What `record_states` is given, the widgets of `dom`, is what a reader
 operates, so an app written for Bonito's static export says here what the export of a
 module should compile ([`interact`](@ref)).
 """
-Bonito.record_states(session::Session{WhiskConnection}, dom::Bonito.Hyperscript.Node) =
+Bonito.record_states(session::Session{PageConnection}, dom::Bonito.Hyperscript.Node) =
     Bonito.jsrender(session, note_widgets!(session, dom))
 
 "Render `app` for the hosting page and hand it the page; returns the app's session."
 function open_page(app::App)
     # no compression: zlib is not part of the wasm runtime
-    session = Session(WhiskConnection(); asset_server = WhiskAssets(), compression_enabled = false)
+    session = Session(PageConnection(); asset_server = WhiskAssets(), compression_enabled = false)
     session.title = app.title
     # what the app's handler returns still has the widgets as objects
     dom = Bonito.jsrender(session, note_widgets!(session, Bonito.rendered_dom(session, app; apply_jsrender = false)))
@@ -181,7 +183,7 @@ The frontend of a session that [`exercise`](@ref) serves: a page that is not the
 example `frontend[slider.index] = 4` (a slider's page side sets its `index`).
 """
 mutable struct Frontend
-    const session::Session{WhiskConnection}
+    const session::Session{PageConnection}
     const messages::Channel{Vector{UInt8}}
     "How many of the connection's widgets [`interact`](@ref) has got to."
     reached::Int
@@ -190,7 +192,7 @@ mutable struct Frontend
     "The figures it has shown."
     const shown::Vector{Any}
 end
-Frontend(session::Session{WhiskConnection}, messages::Channel{Vector{UInt8}}; most::Int = 200) =
+Frontend(session::Session{PageConnection}, messages::Channel{Vector{UInt8}}; most::Int = 200) =
     Frontend(session, messages, 0, most, Any[])
 
 "Send `message`, as Bonito's JavaScript would, to the session of `frontend`."
@@ -390,28 +392,122 @@ function interact(frontend::Frontend)
     return nothing
 end
 
-# --- an app as a page of its own -----------------------------------------------------
+# --- apps as a site of their own ------------------------------------------------------
 """
-Set while a script is read into the program of a page (`exported_app`): where the app
-goes that the script exports.
+The files of a site's module, as [`build_site`](@ref) wrote them to the folder of the
+site: the lists of the parts of the module and of its files, and of the memory it
+starts from if it starts from a snapshot, with what the host had made for it.
 """
-const EXPORTED = ScopedValue{Union{Nothing,Base.RefValue{Union{Nothing,App}}}}(nothing)
+struct ModuleFiles
+    wasm::String
+    files::String
+    snapshot::Union{Nothing,@NamedTuple{memory::String, made::String}}
+end
 
 """
-    exported_app(mod, script) -> App
+    WhiskConnection(; compiler = false, snapshot = true, jobs = 3, part_size = 20 * 2^20, builddir = nothing)
 
-Read the Julia file `script` into the module `mod` and return the app it exports with
-`Bonito.export_static(file, app; connection = WhiskConnection())`. This is how the
-script becomes the program of its page: read into a package of its own while the
-page's module is built, where that call says which app the page serves and builds
-nothing.
+The connection of an export whose pages take Julia along:
+
+    Bonito.export_static("site", Routes("/" => app); connection = WhiskConnection())
+
+writes a site that needs no server and still has Julia behind it. The Julia side of
+its apps runs in the page, in a WebAssembly module, which is written to the folder with
+the files it reads, compressed and in parts that any static host serves. The pages of
+a site share the module.
+
+The call has to be made from a Julia file, a script or one that is `include`d: the
+file becomes the program of the site. It is read once more while the module is built,
+into a package of its own, so what it computes at top level is computed then and is
+part of the module; the export then only says which app is at which place of the site.
+A script exports one site.
+
+A module cannot compile anything once it runs. So the build opens the apps natively
+with a page that is not there, does what a reader can do ([`interact`](@ref): every
+widget of an app's DOM, and every figure with the mouse), and compiles what Julia
+compiled for that into the module. This is the counterpart of `Bonito.record_states`
+for a page with Julia in it: no state is recorded, the code that computes the states is
+compiled.
+
+Until Julia has started, a page is what Bonito exports without a connection: it looks
+like the app and does not answer (it answers by itself where the app records states
+with `record_states`). It is shown paled, with the progress of the download below it,
+and the app replaces it when Julia has rendered it.
+
+The pages start from a snapshot: the build runs the module once (in node, version 26
+or newer, which has to be on the `PATH`) up to where the apps' packages are loaded, and
+a page continues from that state, which saves it the seconds that loading them takes.
+`snapshot = false` builds pages that load them themselves, and needs no node.
+
+`compiler = true` puts Julia's compiler into the module: code that the build did not
+see is then compiled in the page, where it is interpreted otherwise.
+
+`builddir` keeps what later builds reuse (by default a directory of the first depot,
+one per project): the first build of a project compiles every package the apps load to
+WebAssembly, which takes minutes; later ones only what changed. `jobs` is how many
+packages are compiled at a time, `part_size` the size of the parts in bytes.
+
+The folder is the one of the export's asset server, an `AssetFolder`, which is what
+Bonito makes for an export of `Routes`.
 """
-function exported_app(mod::Module, script::AbstractString)
-    exported = Ref{Union{Nothing,App}}(nothing)
+mutable struct WhiskConnection <: Bonito.FrontendConnection
+    const compiler::Bool
+    const snapshot::Bool
+    const jobs::Int
+    const part_size::Int
+    const builddir::Union{Nothing,String}
+    "The module of the site once it is built, or what building it failed with."
+    built::Union{Nothing,ModuleFiles,Exception}
+end
+WhiskConnection(; compiler::Bool = false, snapshot::Bool = true, jobs::Integer = 3, part_size::Integer = 20 * 2^20,
+                builddir::Union{Nothing,AbstractString} = nothing) =
+    WhiskConnection(compiler, snapshot, jobs, part_size, builddir, nothing)
+
+# Nobody is at the other end while a site is written: its pages get their Julia, and
+# with it a `PageConnection`, when they are opened.
+Base.isopen(::WhiskConnection) = false
+Base.close(::WhiskConnection) = nothing
+Base.write(::WhiskConnection, ::AbstractVector{UInt8}) =
+    error("the page of an export has no Julia to talk to until it has started its own")
+
+"""
+    page_place(assets) -> String
+
+The place of the page that is being exported in its site: the path from the folder of
+the site to the page's, `"."` for the front page. It is what tells the pages of a site
+apart, when the site is written and in the program they share.
+
+Only an export to a folder has places. A page with Julia in it is more than one file,
+so it cannot be exported as one.
+"""
+page_place(assets::Bonito.AssetFolder) =
+    join(splitpath(relpath(abspath(assets.current_dir), abspath(assets.folder))), '/')
+page_place(::Bonito.AbstractAssetServer) = error("""
+    A page that takes Julia along comes with files of its own, the module in parts, so it is exported to a folder:
+        Bonito.export_static(folder, Routes("/" => app); connection = WhiskConnection())
+    """)
+
+"""
+Set while a script is read into the program of its site (`exported_apps`): where the
+apps go that the script exports, by their places in the site.
+"""
+const EXPORTED = ScopedValue{Union{Nothing,Dict{String,App}}}(nothing)
+
+"""
+    exported_apps(mod, script) -> Dict(place => app)
+
+Read the Julia file `script` into the module `mod` and return the apps it exports with
+`Bonito.export_static(folder, routes; connection = WhiskConnection())`, by their places
+in the site ([`page_place`](@ref)). This is how the script becomes the program of its
+site: read into a package of its own while the module is built, where that call says
+which apps the pages serve and writes nothing.
+"""
+function exported_apps(mod::Module, script::AbstractString)
+    exported = Dict{String,App}()
     with(() -> Base.include(mod, script), EXPORTED => exported)
-    exported[] === nothing &&
-        error("$script did not export an app: it has to call `Bonito.export_static(file, app; connection = WhiskConnection())`")
-    return exported[]
+    isempty(exported) &&
+        error("$script did not export an app: it has to call `Bonito.export_static(folder, Routes(\"/\" => app); connection = WhiskConnection())`")
+    return exported
 end
 
 """
@@ -458,78 +554,103 @@ function compile_recorded(loaded::Module, file::AbstractString)
 end
 
 """
-    build_page(html_file, script, app; loaded, builddir, jobs, part_size, compiler, preview, snapshot) -> html_file
+    build_site(folder, script; loaded, builddir, jobs, part_size, compiler, snapshot) -> ModuleFiles
 
-Build the page of `app`, which `script` exports, with `html_file` as its document.
-`loaded` are the packages the script had loaded when it exported the app. The build is
+Build the module of the site that `script` exports and write it to `folder`, with the
+loader. `loaded` are the packages the script had loaded when it exported. The build is
 Whisk's: this function gets its method when Whisk is loaded.
 """
-function build_page end
+function build_site end
 
-"Whisk, the package that builds modules. It is loaded when a page is exported, and is no part of a module."
+"Whisk, the package that builds modules. It is loaded when a site is exported, and is no part of a module."
 const WHISK = Base.PkgId(Base.UUID("5b8e3c11-c6c3-4a7d-9b5d-6f1d2c8e7a01"), "Whisk")
 
 """
-    Bonito.export_static(html_file, app; connection = WhiskConnection())
-    Bonito.export_static(html_file, app, WhiskConnection(); builddir, jobs, part_size, compiler, preview, snapshot)
-
-Export `app` as a page that needs no server and still has Julia behind it: the Julia
-side of the app runs in the page, in a WebAssembly module. `html_file` is the page's
-document; the module and the files it reads are written next to it, compressed and in
-parts that any static host serves. (The first form needs a Bonito whose `export_static`
-hands the session it made on to `export_static(html_file, app, session)`.)
-
-The call has to be made from a Julia file, a script or one that is `include`d: the
-file becomes the program of the page. It is read once more while the module is built,
-into a package of its own, so what it computes at top level is computed then and is
-part of the module; this call then only says which app the page serves.
-
-A module cannot compile anything once it runs. So the build opens the app natively
-with a page that is not there, does what a reader can do ([`interact`](@ref): every
-widget of the app's DOM, and every figure with the mouse), and compiles what Julia
-compiled for that into the module. This is the counterpart of `Bonito.record_states`
-for a page with Julia in it: no state is recorded, the code that computes the states is
-compiled. An app that calls `record_states` works unchanged.
-
-Until Julia has started, the page shows a still copy of the app, `preview.html` next to
-it: Bonito's ordinary static export of the same app, which looks like the app and does
-not answer (it answers by itself where the app records states with `record_states`).
-`preview = false` leaves it out, and the page then says that it is loading.
-
-The page starts from a snapshot: the build runs the module once (in node, version 26
-or newer, which has to be on the `PATH`) up to where the app's packages are loaded, and
-the page continues from that state, which saves it the seconds that loading them
-takes. `snapshot = false` builds a page that loads them itself, and needs no node.
-
-`compiler = true` puts Julia's compiler into the module: code that the build did not
-see is then compiled in the page, where it is interpreted otherwise.
-
-`builddir` keeps what later builds reuse (by default a directory of the first depot,
-one per project): the first build of a project compiles every package the app loads to
-WebAssembly, which takes minutes; later ones only what changed.
+The module of the site that is being exported with `connection` to `folder`: built
+when the site's first page asks for it, and the same for the others.
 """
-function Bonito.export_static(html_file::String, app::App, session::Session{WhiskConnection}; options...)
-    exported = EXPORTED[]
-    if exported !== nothing
-        # the script is being read into the program of its page: this is the app
-        exported[] = app
-        return session
-    end
+function module_files!(connection::WhiskConnection, folder::AbstractString)
+    built = connection.built
+    built isa ModuleFiles && return built
+    # (the pages of a site are exported one by one: each would build, and fail, again)
+    built isa Exception && throw(built)
     script = Base.source_path(nothing)
     script === nothing &&
-        error("an app can only be exported from a Julia file (a script, or a file that is `include`d): the file becomes the program of the page")
+        error("a site can only be exported from a Julia file (a script, or a file that is `include`d): the file becomes the program of its pages")
     # what the script has loaded up to here is what its program may load
     loaded = collect(keys(Base.loaded_modules))
+    options = (; connection.compiler, connection.snapshot, connection.jobs, connection.part_size)
+    connection.builddir === nothing || (options = (; options..., builddir = connection.builddir))
     # the build is Whisk's, which a module must not load: it comes in here
     Base.require(WHISK)
-    Base.invokelatest(build_page, html_file, script, app; loaded, options...)
-    return session
+    try
+        connection.built = Base.invokelatest(build_site, folder, script; loaded, options...)::ModuleFiles
+    catch failure
+        connection.built = failure::Exception
+        rethrow()
+    end
+    return connection.built
 end
 
-# The same with the connection in the place of the session: for a Bonito whose
-# `export_static` does not hand the session on yet.
-Bonito.export_static(html_file::String, app::App, connection::WhiskConnection; options...) =
-    Bonito.export_static(html_file, app, Session(connection; asset_server = WhiskAssets(), compression_enabled = false); options...)
+"""
+The script that starts Julia in an exported page (`boot.js`), with what it needs to
+know: where the loader and the `files` of the module are, seen from the page, and the
+program that serves the app at `place`.
+"""
+function boot_script(files::ModuleFiles, assets::Bonito.AssetFolder, place::AbstractString)
+    # from the page's folder to that of the site, where the module is
+    up = join(splitpath(relpath(abspath(assets.folder), abspath(assets.current_dir))), '/') * "/"
+    snapshot = files.snapshot
+    # (every page continues from the same snapshot: its random numbers have to be its own)
+    load = snapshot === nothing ? "using WhiskAppCompiled" : "import Random; Random.seed!()"
+    from = snapshot === nothing ? (;) : (; dataMemory = up * snapshot.memory, dataMade = up * snapshot.made)
+    return DOM.script(read(joinpath(@__DIR__, "boot.js"), String); type = "module", id = "whisk-boot",
+                      dataLoader = up * "whisk.mjs", dataWasm = up * files.wasm, dataFiles = up * files.files,
+                      dataProgram = "$load; WhiskAppCompiled.serve($(repr(String(place))))", from...)
+end
+
+"""
+    Bonito.page_html(io, session::Session{WhiskConnection}, app::App)
+
+The page of `app` in an export with a [`WhiskConnection`](@ref), which is where
+Bonito's `export_static` arrives for each page of the site.
+
+The page is what Bonito exports without a connection, since that is what it is until
+Julia runs: a still copy of the app, figures included. Added to it is the script that
+starts Julia (`boot.js`) from the module in the site's folder, which the first page of
+a site builds, and that lets the app Julia renders replace the copy.
+
+While the script is read into the program of its site, nothing is written: the app is
+noted for its place (`exported_apps`).
+"""
+function Bonito.page_html(io::IO, session::Session{WhiskConnection}, app::App; options...)
+    assets = session.asset_server
+    place = page_place(assets)
+    exported = EXPORTED[]
+    if exported !== nothing
+        haskey(exported, place) &&
+            error("the script exports two pages to the same place of a site ($place): a script exports one site, with its pages in one `Routes`")
+        exported[place] = app
+        return nothing
+    end
+    files = module_files!(session.connection, abspath(assets.folder))
+    still = Session(Bonito.NoConnection(); asset_server = assets)
+    still.title = session.title
+    try
+        dom = Bonito.session_dom(still, app; html_document = true, options...)
+        head, _, _ = Bonito.find_head_body(dom)
+        # The first script of the page, so that the module is on its way while Bonito's
+        # own scripts and those of the app are loaded; behind what says how the page is
+        # to be read (its character set has to come early in the file).
+        parts = Bonito.Hyperscript.children(head)
+        said = findlast(part -> part isa Bonito.Hyperscript.Node && Bonito.Hyperscript.tag(part) in ("meta", "title"), parts)
+        insert!(parts, something(said, 0) + 1, boot_script(files, assets, place))
+        Bonito.print_as_page(io, dom)
+    finally
+        close(still)
+    end
+    return nothing
+end
 
 @compile_workload begin
     slider = Bonito.Slider(1:10)

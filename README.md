@@ -125,10 +125,10 @@ its page is the message channel in place of a websocket, and its assets are obje
 URLs. `serve_page(app)` is the program of such a module; see the next section for the
 build that makes a page of an app.
 
-## A Bonito app as a static page
+## Bonito apps as a static site
 
-An app that a script defines becomes a page with Julia in it through Bonito's own
-export, with a `WhiskConnection` as the destination:
+The apps that a script defines become a site with Julia in its pages through Bonito's
+own export, with a `WhiskConnection` as the connection:
 
 ```julia
 # app.jl
@@ -139,20 +139,26 @@ app = App() do
     DOM.div(size, scatter(rand(Point2f, 100); markersize = size.value))
 end
 
-Bonito.export_static("site/index.html", app, WhiskConnection())
+Bonito.export_static("site", Routes("/" => app); connection = WhiskConnection())
 ```
 
-`julia --project app.jl` writes `site/`: the page, the loader, and the module with the
-files it reads, compressed and in parts that any static host serves. The project needs
-Bonito, Whisk, WhiskHost and WhiskBonito next to what the app uses.
+`julia --project app.jl` writes `site/`: a page for every route, the loader, and the
+module with the files it reads, compressed and in parts that any static host serves.
+The pages of a site share the module. The project needs Bonito, Whisk, WhiskHost and
+WhiskBonito next to what the apps use.
 [examples/makie-app](examples/makie-app) is this with a few more widgets
 (online at <https://simondanisch.github.io/Whisk.jl/app/>), and
 [examples/bonito](examples/bonito) an app without a figure.
 
+- **It is Bonito's export.** Nothing of Bonito is replaced: the export arrives where
+  Bonito writes a page for a session with this connection, and the module goes to the
+  folder of the export's asset server. So far that has to be a folder: a module of
+  some hundred MB is not written into an HTML file.
 - **The script is the program.** It is read once more while the module is built, into
   a package of its own, so what it computes at top level is computed then and is part
-  of the module. That is why an app has to be exported from a file, and why the script
-  should do nothing after the export that a build should not do.
+  of the module. That is why a site has to be exported from a file, why a script
+  exports one site, and why it should do nothing after the export that a build should
+  not do.
 - **Nothing is recorded and nothing is listed.** Bonito's export without Julia
   (`record_states`) stores what the page shows for every state of every widget. Here
   the page computes: the build opens the app natively with a page that is not there,
@@ -167,23 +173,19 @@ Bonito, Whisk, WhiskHost and WhiskBonito next to what the app uses.
   it shows anything is loading the app's packages, seconds with Makie, in every visit.
   The build does that once: it runs the module in node up to there and publishes the
   state it is in ([a snapshot](#starting-from-a-snapshot)), and the page continues from
-  it. The example's page arrives after 3 s that way, where it took 9 to 10. The build
-  needs node 26 on the `PATH` for it; `snapshot = false` does without.
-- **The page is there at once.** Next to the page the export writes a still copy of
-  it, `preview.html`: Bonito's ordinary static export of the same app, figures
-  included. The page shows it, paled, while Julia loads, and replaces it with the app
-  when Julia has started (`preview = false` leaves it out).
+  it. The example's page arrives after 3.5 s that way, where it took 9 to 10. The build
+  needs node 26 on the `PATH` for it; `WhiskConnection(snapshot = false)` does without.
+- **The page is there at once.** Until Julia runs, a page is what Bonito exports
+  without a connection: the app as a still copy, figures included. It is shown paled,
+  with the progress of the download below it, and the app that Julia renders takes its
+  place when Julia has started.
 - **Builds are incremental.** The first export of a project compiles every package the
   app loads to WebAssembly (a quarter of an hour with Makie); after that an export
-  takes a minute or two. What is reused is kept in `Whisk.builddir()`, or where the
-  `builddir` keyword says.
+  takes a minute or two. What is reused is kept in `Whisk.builddir()`, or where
+  `WhiskConnection(builddir = ...)` says.
 - **What the build did not see is interpreted**, a branch that only some input takes,
-  for instance. `export_static(...; compiler = true)` puts Julia's compiler into the
-  page for that, see [Compiling in the module](#compiling-in-the-module).
-
-With a Bonito whose `export_static` hands its session on to
-`export_static(file, app, session)`, the call reads like any other export:
-`Bonito.export_static("site/index.html", app; connection = WhiskConnection())`.
+  for instance. `WhiskConnection(compiler = true)` puts Julia's compiler into the
+  pages for that, see [Compiling in the module](#compiling-in-the-module).
 
 An app of a package can be served without the export: its module is built like the
 one of the notebook below, and its interactions are compiled by a precompile workload,

@@ -72,6 +72,8 @@ jobs:
       - name: Export the app
         run: |
           time julia --project=examples/bonitobook --threads=auto examples/makie-app/app.jl
+          # (Bonito's export of routes logs a page that failed and goes on)
+          test -s examples/makie-app/site/index.html || { echo "the export wrote no page: see the error above"; exit 1; }
           mv examples/makie-app/site site/app
           du -sh site/app
           ls -l site/app

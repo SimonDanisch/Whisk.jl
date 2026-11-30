@@ -1,18 +1,17 @@
 """
-The build behind `Bonito.export_static(file, app; connection = WhiskConnection())`:
-a Bonito app, defined by a script, as a static page with Julia in it.
+The build behind `Bonito.export_static(folder, routes; connection = WhiskConnection())`:
+the Bonito apps of a script as a static site with Julia in its pages.
 
-The module of such a page is Julia with an entry point that evaluates text
+The module of such a site is Julia with an entry point that evaluates text
 (`Whisk.kernel()`) and package images. The script becomes a package for that, `WhiskApp`,
-which reads it at top level; a second one, `WhiskAppCompiled`, holds what the app was
-seen to compile when it was operated natively (`WhiskBonito.interact`) and is what the
+which reads it at top level; a second one, `WhiskAppCompiled`, holds what the apps were
+seen to compile when they were operated natively (`WhiskBonito.interact`) and is what a
 page loads. Both are written to the build directory and are part of an environment
 there, the project's own with these two added.
 """
 module WhiskBonitoExt
 
 using Whisk, WhiskBonito
-using Bonito: Bonito, App
 import TOML
 
 "Write `text` to `path` unless that is what the file holds: a file that is written again is compiled again."
@@ -35,13 +34,13 @@ end
 """
     program_packages(builddir, script, project, loaded) -> [name => directory, ...]
 
-Write the two packages that make the program of a page of `script`, a file of the
+Write the two packages that make the program of the pages of `script`, a file of the
 project `project`.
 
 `WhiskApp` reads the script at its top level. A script may load any package of its
 project, the project itself if that is a package, and the standard libraries; the
 package depends on those of them that are among `loaded`, the packages the script had
-loaded when it exported its app. (All of them would do as well, but every dependency
+loaded when it exported its apps. (All of them would do as well, but every dependency
 is compiled for the module, used or not.) `WhiskAppCompiled` gets `src/recorded.jl`
 from [`record_interactions`](@ref).
 """
@@ -59,13 +58,13 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
         "name" => "WhiskApp", "uuid" => "6f0c2a1e-93b7-4e58-a5d4-1c7e2b9f4a60", "version" => "0.1.0",
         "deps" => dependencies))))
     write_changed(joinpath(app, "src", "WhiskApp.jl"), """
-        # Written by the export of $script (WhiskBonito): that file as the program of a page.
+        # Written by the export of $script (WhiskBonito): that file as the program of a site.
         module WhiskApp
 
         using WhiskBonito
 
-        "The app that the script exports."
-        const APP = WhiskBonito.exported_app(@__MODULE__, $(repr(script)))
+        "The apps that the script exports, by their places in the site."
+        const APPS = WhiskBonito.exported_apps(@__MODULE__, $(repr(script)))
 
         end # module WhiskApp
         """)
@@ -75,8 +74,8 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
         "deps" => Dict{String,Any}("WhiskApp" => "6f0c2a1e-93b7-4e58-a5d4-1c7e2b9f4a60",
                                    "WhiskBonito" => dependencies["WhiskBonito"])))))
     write_changed(joinpath(compiled, "src", "WhiskAppCompiled.jl"), """
-        # Written by the export of $script (WhiskBonito): what the page loads. Its image
-        # holds the methods Julia compiled when the app was operated natively.
+        # Written by the export of $script (WhiskBonito): what a page loads. Its image
+        # holds the methods Julia compiled when the apps were operated natively.
         module WhiskAppCompiled
 
         using WhiskApp, WhiskBonito
@@ -86,8 +85,8 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
 
         WhiskBonito.compile_recorded(Loaded, joinpath(@__DIR__, "recorded.jl"))
 
-        "Serve the app to the page that hosts this module, until the page is closed."
-        serve() = WhiskBonito.serve_page(WhiskApp.APP)
+        "Serve the app at `place` of the site to the page that hosts this module, until the page is closed."
+        serve(place::String) = WhiskBonito.serve_page(WhiskApp.APPS[place])
 
         end # module WhiskAppCompiled
         """)
@@ -154,10 +153,10 @@ end
 """
     record_interactions(builddir, environment, compiled) -> recorded
 
-Open the app natively with a page that is not there, do what a reader can do
+Open the apps natively, each with a page that is not there, do what a reader can do
 (`WhiskBonito.interact`), and write the methods Julia compiled on the way to
 `src/recorded.jl` of the package directory `compiled`, whose image they become part
-of. The process loads the app's package but not that one: what its image already holds
+of. The process loads the apps' package but not that one: what its image already holds
 would not be compiled again, and so not be recorded. The file is only written when it
 changes: a new one makes Julia precompile the package again.
 """
@@ -166,7 +165,8 @@ function record_interactions(builddir::AbstractString, environment::AbstractStri
     # a statement at top level: inside a function the compiler would make one piece of
     # code of it and of what it calls, which no other caller could use
     statements = Whisk.observe_compilation(workload, joinpath(builddir, "workload"),
-                                           "WhiskBonito.exercise(WhiskBonito.interact, WhiskApp.APP)"; project = environment)
+                                           "for place in sort!(collect(keys(WhiskApp.APPS))); WhiskBonito.exercise(WhiskBonito.interact, WhiskApp.APPS[place]); end";
+                                           project = environment)
     # the order in which Julia compiles is not always the same
     return write_changed(joinpath(compiled, "src", "recorded.jl"), join(sort!(unique!(readlines(statements))), '\n') * '\n')
 end
@@ -178,49 +178,31 @@ function makie_atlases()
     return [joinpath(scratch, name) for name in readdir(scratch) if endswith(name, ".bin")]
 end
 
-function WhiskBonito.build_page(html_file::AbstractString, script::AbstractString, app::App;
+function WhiskBonito.build_site(folder::AbstractString, script::AbstractString;
                                 loaded::Vector{Base.PkgId}, project::AbstractString = Base.active_project(),
                                 builddir::AbstractString = Whisk.builddir(project), jobs::Integer = 3,
-                                part_size::Integer = 20 * 2^20, compiler::Bool = false, preview::Bool = true,
-                                snapshot::Bool = true)
+                                part_size::Integer = 20 * 2^20, compiler::Bool = false, snapshot::Bool = true)
     builddir = mkpath(abspath(builddir))
     packages = program_packages(builddir, abspath(script), project, loaded)
     environment = program_environment(builddir, project, packages)
-    # first: operating the app also makes Makie write its atlases, where it has none yet
+    # first: operating the apps also makes Makie write its atlases, where it has none yet
     record_interactions(builddir, environment, last(last(packages)))
     wasm = Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
                        trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(), project = environment,
                        compiler)
-    site = mkpath(dirname(abspath(html_file)))
+    site = mkpath(abspath(folder))
     # (what an earlier export left of the module, which may have been in another form)
     name = first(splitext(basename(wasm)))
     foreach(file -> startswith(file, name * ".") && rm(joinpath(site, file)), readdir(site))
-    # Most of what a page does before it shows the app is loading the app's packages:
-    # with a snapshot that is done here, once, and the page continues from there.
-    if snapshot
-        started = Whisk.snapshot(wasm, "using WhiskAppCompiled; GC.gc()")
-        names = Whisk.publish(started, site; part_size)
-        from = "{ memory: parts('$(names.memory)'), made: '$(names.made)' }"
-        # (every page continues from the same state: its random numbers have to be its own)
-        program = "import Random; Random.seed!(); WhiskAppCompiled.serve()"
-    else
-        names = (wasm = basename(Whisk.publish(wasm, site; part_size)),
-                 files = basename(Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)))
-        from = "undefined"
-        program = "using WhiskAppCompiled; WhiskAppCompiled.serve()"
-    end
-    # The page as it is without Julia, to look at until Julia has started: Bonito's own
-    # export of it, one file with everything in it.
-    preview && Bonito.export_static(joinpath(site, "preview.html"), app)
-    frame = """<iframe id="preview" src="preview.html" title="A still copy of the page, shown while Julia loads"></iframe>"""
-    title = replace(app.title, '&' => "&amp;", '<' => "&lt;", '>' => "&gt;")
-    page = replace(read(joinpath(@__DIR__, "page.html"), String),
-                   "__TITLE__" => title, "__PROGRAM__" => program,
-                   "__WASM__" => names.wasm, "__FILES__" => names.files, "__SNAPSHOT__" => from,
-                   "__LAYOUT__" => (preview ? "preview" : "plain"), "__PREVIEW__" => (preview ? frame : ""))
-    write(html_file, page)
     cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)
-    return html_file
+    # Most of what a page does before it shows its app is loading the apps' packages:
+    # with a snapshot that is done here, once, and the pages continue from there.
+    if snapshot
+        names = Whisk.publish(Whisk.snapshot(wasm, "using WhiskAppCompiled; GC.gc()"), site; part_size)
+        return WhiskBonito.ModuleFiles(names.wasm, names.files, (memory = names.memory, made = names.made))
+    end
+    return WhiskBonito.ModuleFiles(basename(Whisk.publish(wasm, site; part_size)),
+                                   basename(Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)), nothing)
 end
 
 end # module WhiskBonitoExt
