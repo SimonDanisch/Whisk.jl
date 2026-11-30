@@ -457,12 +457,13 @@ code. The demo site is only published when both of its pages pass
 ([pages.yml](.github/workflows/pages.yml)):
 
 ```sh
-npm install electron@38
-npx electron --ozone-platform=x11 test/app-page.cjs <directory or URL of an exported app>
-npx electron --ozone-platform=x11 examples/bonitobook/check.cjs <directory or URL of the notebook's page>
+electron --ozone-platform=x11 test/app-page.cjs <directory or URL of an exported app>
+electron --ozone-platform=x11 examples/bonitobook/check.cjs <directory or URL of the notebook's page>
 ```
 
-The window is never shown; a machine without a display runs it under `xvfb-run`.
+`electron` is Electron 38, from its [release archive](https://github.com/electron/electron/releases)
+(its npm package does not install under node 26). The window is never shown; a machine
+without a display runs it under `xvfb-run`.
 
 ## The runtime
 

@@ -86,8 +86,10 @@ jobs:
       # start Julia, draw its figures and answer is not published.
       - name: Check the pages in a browser
         run: |
-          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/browser" electron@38
-          electron="$RUNNER_TEMP/browser/node_modules/.bin/electron"
+          # (Electron's release archive: its npm package does not install under node 26)
+          curl -fsSL -o "$RUNNER_TEMP/electron.zip" https://github.com/electron/electron/releases/download/v38.8.6/electron-v38.8.6-linux-x64.zip
+          unzip -q "$RUNNER_TEMP/electron.zip" -d "$RUNNER_TEMP/electron"
+          electron="$RUNNER_TEMP/electron/electron"
           xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 examples/bonitobook/check.cjs site/bonitobook
           xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/app-page.cjs site/app
       - uses: actions/upload-pages-artifact@v3
