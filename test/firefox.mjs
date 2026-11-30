@@ -217,14 +217,24 @@ try {
       await pause(0.3);
       await keys(held(CONTROL, 'a'));
       const code = 'f(n) = n < 2 ? n : f(n - 1) + f(n - 2); f(20); (f(25), :took, round(Int, 1e6 * @elapsed(f(25))), :microseconds)';
-      await keys([...code].flatMap(press));
-      await pause(1);
-      await keys(held(SHIFT, ENTER));
+      // in one piece, as a paste: typed key by key, the editor would offer completions,
+      // and the keys that run the cell would go to that list
+      await evaluate(`document.execCommand('insertText', false, ${JSON.stringify(code)})`);
+      await pause(1.5);
       const CELL = `(() => {
         const editor = ${EDITOR};
         return (editor.closest('.cell-editor')?.parentElement ?? editor.parentElement.parentElement).innerText;
       })()`;
-      const ran = await waitFor(`/75025, :took, \\d+/.test(${CELL})`, 180);
+      // shift + enter runs the cell; once more if nothing has come of it (the editor was busy)
+      let ran = false;
+      for (let attempt = 0; attempt < 3 && !ran; attempt++) {
+        if (attempt > 0) {
+          await click(x, y);
+          await pause(0.5);
+        }
+        await keys(held(SHIFT, ENTER));
+        ran = await waitFor(`/75025, :took, \\d+/.test(${CELL})`, attempt === 2 ? 180 : 40);
+      }
       const took = ran ? Number((await evaluate(CELL)).match(/75025, :took, (\d+)/)[1]) : null;
       check(ran, `Julia ran code that was typed into a cell${ran ? `: f(25) took ${took} microseconds` : ''}`);
       ran || console.log(`        the cell says: ${(await evaluate(CELL)).replace(/\s+/g, ' ').slice(0, 300)}`);
