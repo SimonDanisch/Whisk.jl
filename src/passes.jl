@@ -4,8 +4,6 @@
 # passes here cover the few places where Julia's native code generation assumes a
 # property of the host that wasm does not have.
 
-const FUNCTION_INDEX = reinterpret(LLVM.API.LLVMAttributeIndex, Int32(-1))
-
 """
     strip_host_attributes!(mod)
 
@@ -14,8 +12,8 @@ describe the machine that built the image and would otherwise be handed to the w
 backend.
 """
 function strip_host_attributes!(mod::LLVM.Module)
-    for f in functions(mod), attribute in ("target-cpu", "target-features", "tune-cpu")
-        LLVM.API.LLVMRemoveStringAttributeAtIndex(f, FUNCTION_INDEX, attribute, length(attribute))
+    for f in mod.functions, attribute in ("target-cpu", "target-features", "tune-cpu")
+        delete!(f.function_attributes, attribute)
     end
     return mod
 end
@@ -35,15 +33,11 @@ code that reaches the module as bitcode; C code compiled by clang is compiled wi
 automatic tail calls for the same reason (substrate/env.sh).
 """
 function untail_struct_calls!(mod::LLVM.Module)
-    byval = LLVM.API.LLVMGetEnumAttributeKindForName("byval", 5)
     count = 0
-    for f in functions(mod), block in blocks(f), instruction in instructions(block)
-        instruction isa LLVM.CallInst && LLVM.istailcall(instruction) || continue
-        passes_struct = any(eachindex(LLVM.arguments(instruction))) do index
-            LLVM.API.LLVMGetCallSiteEnumAttribute(instruction, LLVM.API.LLVMAttributeIndex(index), byval) != C_NULL
-        end
-        passes_struct || continue
-        LLVM.tailcall!(instruction, false)
+    for f in mod.functions, block in f.blocks, instruction in block.instructions
+        instruction isa LLVM.CallInst && instruction.tailcall || continue
+        any(attributes -> haskey(attributes, :byval), instruction.argument_attributes) || continue
+        instruction.tailcall = false
         count += 1
     end
     return count
@@ -61,13 +55,13 @@ was emitted on the host for the host CPU, so that entry is rewritten to the one 
 target. An image compiled for several CPU targets cannot be retargeted.
 """
 function retarget_multiversioning!(mod::LLVM.Module, target)
-    haskey(flags(mod), "julia.mv.specs") || return mod
-    specs = operands(flags(mod)["julia.mv.specs"])
+    haskey(mod.flags, "julia.mv.specs") || return mod
+    specs = mod.flags["julia.mv.specs"].operands
     length(specs) == 1 ||
         error("the image was built for $(length(specs)) CPU targets; Whisk needs exactly one")
-    spec = Value(specs[1])
-    LLVM.API.LLVMReplaceMDNodeOperandWith(spec, 0, MDString("generic"))
-    LLVM.API.LLVMReplaceMDNodeOperandWith(spec, 1, MDString(target.features))
+    spec = specs[1]
+    spec.operands[1] = MDString("generic")
+    spec.operands[2] = MDString(target.features)
     return mod
 end
 
@@ -82,13 +76,13 @@ assembly cannot be translated and is an error.
 function drop_host_cpu_hints!(mod::LLVM.Module)
     hints = ("pause", "wfe", "sev", "yield", "isb", "nop", "")
     count = 0
-    for f in functions(mod), block in blocks(f), instruction in collect(instructions(block))
+    for f in mod.functions, block in f.blocks, instruction in collect(block.instructions)
         instruction isa LLVM.CallInst || continue
-        callee = LLVM.called_operand(instruction)
+        callee = instruction.called_operand
         callee isa LLVM.InlineAsm || continue
         assembly = strip(unsafe_string(LLVM.API.LLVMGetInlineAsmAsmString(callee, Ref{Csize_t}(0))))
         assembly in hints ||
-            error("cannot retarget host inline assembly \"$assembly\" in $(name(f)) to wasm")
+            error("cannot retarget host inline assembly \"$assembly\" in $(f.name) to wasm")
         erase!(instruction)
         count += 1
     end
@@ -108,13 +102,13 @@ index in the function table, which only a reference to a function symbol gives.
 """
 function declare_runtime_functions!(mod::LLVM.Module, runtime::Runtime)
     count = 0
-    for variable in collect(globals(mod))
-        LLVM.isdeclaration(variable) || continue
-        symbol = name(variable)
+    for variable in collect(mod.globals)
+        isdeclaration(variable) || continue
+        symbol = variable.name
         # `nothing` for data, and for what the runtime does not define
         signature = get(runtime.symbols, symbol, nothing)
         signature === nothing && continue
-        name!(variable, "")
+        variable.name = ""
         replace_uses!(variable, LLVM.Function(mod, symbol, llvm_type(signature)))
         erase!(variable)
         count += 1
@@ -140,23 +134,23 @@ function lower_setjmp!(mod::LLVM.Module)
     setjmp_type = LLVM.FunctionType(i32, [ptr])
     count = 0
     for host_name in ("__sigsetjmp", "sigsetjmp", "_setjmp", "jl_setjmp", "ijl_setjmp")
-        haskey(functions(mod), host_name) || continue
-        host_setjmp = functions(mod)[host_name]
-        setjmp = if haskey(functions(mod), "setjmp")
-            functions(mod)["setjmp"]
+        haskey(mod.functions, host_name) || continue
+        host_setjmp = mod.functions[host_name]
+        setjmp = if haskey(mod.functions, "setjmp")
+            mod.functions["setjmp"]
         else
             f = LLVM.Function(mod, "setjmp", setjmp_type)
-            push!(function_attributes(f), EnumAttribute("returns_twice", 0))
-            push!(function_attributes(f), EnumAttribute("nounwind", 0))
+            push!(f.function_attributes, EnumAttribute(:returns_twice))
+            push!(f.function_attributes, EnumAttribute(:nounwind))
             f
         end
-        for use in collect(uses(host_setjmp))
-            call = user(use)::LLVM.CallInst
+        for use in collect(host_setjmp.uses)
+            call = use.user::LLVM.CallInst
             replacement = @dispose builder = IRBuilder() begin
-                position!(builder, call)
-                call!(builder, setjmp_type, setjmp, [first(arguments(call))])
+                position!(builder, LLVM.before(call))
+                call!(builder, setjmp_type, setjmp, [first(call.arguments)])
             end
-            push!(function_attributes(replacement), EnumAttribute("returns_twice", 0))
+            push!(replacement.function_attributes, EnumAttribute(:returns_twice))
             replace_uses!(call, replacement)
             erase!(call)
             count += 1
@@ -179,21 +173,20 @@ is exact for every `Float16` value, except that a signaling NaN comes back quiet
 function freeze_float16!(mod::LLVM.Module)
     half = LLVM.HalfType()
     count = 0
-    for f in functions(mod), block in blocks(f), instruction in collect(instructions(block))
+    for f in mod.functions, block in f.blocks, instruction in collect(block.instructions)
         instruction isa LLVM.FreezeInst || continue
-        type = value_type(instruction)
+        type = instruction.value_type
         wide = if type == half
             LLVM.FloatType()
-        elseif type isa LLVM.VectorType && eltype(type) == half
-            LLVM.VectorType(LLVM.FloatType(), length(type))
+        elseif type isa LLVM.VectorType && type.element_type == half
+            LLVM.VectorType(LLVM.FloatType(), type.length)
         else
             continue
         end
         replacement = @dispose builder = IRBuilder() begin
-            position!(builder, instruction)
-            widened = fpext!(builder, operands(instruction)[1], wide)
-            frozen = LLVM.Instruction(LLVM.API.LLVMBuildFreeze(builder, widened, ""))
-            fptrunc!(builder, frozen, type)
+            position!(builder, LLVM.before(instruction))
+            widened = fpext!(builder, instruction.operands[1], wide)
+            fptrunc!(builder, freeze!(builder, widened), type)
         end
         replace_uses!(instruction, replacement)
         erase!(instruction)
@@ -203,9 +196,9 @@ function freeze_float16!(mod::LLVM.Module)
 end
 
 "Whether a value of `type` is or contains a pointer that the garbage collector tracks (address space 10)."
-holds_tracked_pointer(type::LLVM.PointerType) = LLVM.addrspace(type) == 10
-holds_tracked_pointer(type::LLVM.StructType) = any(holds_tracked_pointer, elements(type))
-holds_tracked_pointer(type::Union{LLVM.ArrayType,LLVM.VectorType}) = holds_tracked_pointer(eltype(type))
+holds_tracked_pointer(type::LLVM.PointerType) = type.addrspace == 10
+holds_tracked_pointer(type::LLVM.StructType) = any(holds_tracked_pointer, type.elements)
+holds_tracked_pointer(type::Union{LLVM.ArrayType,LLVM.VectorType}) = holds_tracked_pointer(type.element_type)
 holds_tracked_pointer(::LLVM.LLVMType) = false
 
 """
@@ -226,27 +219,23 @@ Null is one of the values `undef` may take, and the one a root may hold.
 """
 function define_tracked_pointers!(mod::LLVM.Module)
     count = 0
-    for f in functions(mod), block in blocks(f), instruction in instructions(block)
+    for f in mod.functions, block in f.blocks, instruction in block.instructions
         instruction isa LLVM.PHIInst || continue
-        type = value_type(instruction)
+        type = instruction.value_type
         holds_tracked_pointer(type) || continue
-        for (index, operand) in enumerate(operands(instruction))
+        for (index, operand) in enumerate(instruction.operands)
             operand isa Union{LLVM.UndefValue,LLVM.PoisonValue} || continue
-            LLVM.API.LLVMSetOperand(instruction, index - 1, LLVM.null(type))
+            instruction.operands[index] = LLVM.null(type)
             count += 1
         end
     end
     return count
 end
 
-has_parameter_attribute(f::LLVM.Function, index::Integer, name::String) =
-    LLVM.API.LLVMGetEnumAttributeAtIndex(f, index,
-        LLVM.API.LLVMGetEnumAttributeKindForName(name, length(name))) != C_NULL
-
 "The parameter Julia passes the task's GC-stack pointer in, if `f` has one."
 function swiftself_parameter(f::LLVM.Function)
-    for (index, parameter) in enumerate(parameters(f))
-        has_parameter_attribute(f, index, "swiftself") && return parameter
+    for (parameter, attributes) in zip(f.parameters, f.parameter_attributes)
+        haskey(attributes, :swiftself) && return parameter
     end
     return nothing
 end
@@ -274,9 +263,9 @@ function lower_ptls!(mod::LLVM.Module)
     getter_type = LLVM.FunctionType(ptr)
 
     function tls_offset_slot()
-        haskey(globals(mod), "jl_tls_offset") && return globals(mod)["jl_tls_offset"]
+        haskey(mod.globals, "jl_tls_offset") && return mod.globals["jl_tls_offset"]
         slot = GlobalVariable(mod, i64, "jl_tls_offset")
-        visibility!(slot, LLVM.API.LLVMHiddenVisibility)
+        slot.visibility = LLVM.Visibility.Hidden
         return slot
     end
     function load_pgcstack!(builder)
@@ -287,42 +276,42 @@ function lower_ptls!(mod::LLVM.Module)
     # so call sites need no control flow
     function pgcstack_or_new()
         name = "whisk.pgcstack_or_new"
-        haskey(functions(mod), name) && return functions(mod)[name]
+        haskey(mod.functions, name) && return mod.functions[name]
         adopt_name = "ijl_autoinit_and_adopt_thread"
-        adopt = haskey(functions(mod), adopt_name) ? functions(mod)[adopt_name] :
+        adopt = haskey(mod.functions, adopt_name) ? mod.functions[adopt_name] :
                 LLVM.Function(mod, adopt_name, getter_type)
         f = LLVM.Function(mod, name, getter_type)
-        linkage!(f, LLVM.API.LLVMInternalLinkage)
+        f.linkage = LLVM.Linkage.Internal
         entry = BasicBlock(f, "entry")
         slow = BasicBlock(f, "adopt")
         done = BasicBlock(f, "done")
         @dispose builder = IRBuilder() begin
-            position!(builder, entry)
+            position!(builder, LLVM.at_end(entry))
             current = load_pgcstack!(builder)
-            br!(builder, icmp!(builder, LLVM.API.LLVMIntEQ, current, LLVM.null(ptr)), slow, done)
-            position!(builder, slow)
+            br!(builder, icmp!(builder, LLVM.IntPredicate.EQ, current, LLVM.null(ptr)), slow, done)
+            position!(builder, LLVM.at_end(slow))
             adopted = call!(builder, getter_type, adopt)
             br!(builder, done)
-            position!(builder, done)
+            position!(builder, LLVM.at_end(done))
             result = phi!(builder, ptr)
-            append!(LLVM.incoming(result), [(current, entry), (adopted, slow)])
+            append!(result.incoming, [(current, entry), (adopted, slow)])
             ret!(builder, result)
         end
         return f
     end
 
     for (intrinsic, or_new) in (("julia.get_pgcstack", false), ("julia.get_pgcstack_or_new", true))
-        haskey(functions(mod), intrinsic) || continue
-        getter = functions(mod)[intrinsic]
-        for use in collect(uses(getter))
-            call = user(use)::LLVM.CallInst
-            caller = LLVM.parent(LLVM.parent(call))
+        haskey(mod.functions, intrinsic) || continue
+        getter = mod.functions[intrinsic]
+        for use in collect(getter.uses)
+            call = use.user::LLVM.CallInst
+            caller = call.parent.parent
             argument = swiftself_parameter(caller)
             replacement = if argument !== nothing
                 argument
             else
                 @dispose builder = IRBuilder() begin
-                    position!(builder, call)
+                    position!(builder, LLVM.before(call))
                     or_new ? call!(builder, getter_type, pgcstack_or_new()) : load_pgcstack!(builder)
                 end
             end
@@ -379,11 +368,11 @@ for its own copies, and with the other images. Renaming them consistently across
 of an image's modules keeps them apart.
 """
 function privatize_image_symbols!(mod::LLVM.Module, image::ImageSymbols)
-    for value in Iterators.flatten((collect(globals(mod)), collect(functions(mod))))
-        symbol = name(value)
-        visibility(value) == LLVM.API.LLVMHiddenVisibility ||
+    for value in Iterators.flatten((collect(mod.globals), collect(mod.functions)))
+        symbol = value.name
+        value.visibility == LLVM.Visibility.Hidden ||
             (image.loader_symbols && symbol in IMAGE_LOADER_SYMBOLS) || continue
-        name!(value, image.prefix * symbol)
+        value.name = image.prefix * symbol
     end
     return mod
 end
@@ -404,33 +393,33 @@ tail-calls it.
 function widen_invoke_wrappers!(mod::LLVM.Module)
     ptr = LLVM.PointerType(LLVM.Int8Type())
     count = 0
-    for table in collect(globals(mod))
-        startswith(name(table), "jl_fvar_ptrs") || continue
-        LLVM.isdeclaration(table) && continue
-        entries = collect(operands(initializer(table)))
+    for table in collect(mod.globals)
+        startswith(table.name, "jl_fvar_ptrs") || continue
+        isdeclaration(table) && continue
+        entries = collect(table.initializer.operands)
         changed = false
         for (index, entry) in enumerate(entries)
-            entry isa LLVM.Function && startswith(name(entry), "jfptr_") || continue
+            entry isa LLVM.Function && startswith(entry.name, "jfptr_") || continue
             entries[index] = invoke_thunk!(mod, entry, ptr)
             changed = true
             count += 1
         end
-        changed && initializer!(table, ConstantArray(ptr, convert(Vector{LLVM.Constant}, entries)))
+        changed && (table.initializer = ConstantArray(ptr, convert(Vector{LLVM.Constant}, entries)))
     end
     return count
 end
 
 function invoke_thunk!(mod::LLVM.Module, wrapper::LLVM.Function, ptr::LLVM.LLVMType)
-    wrapper_type = function_type(wrapper)
-    wrapper_parameters = collect(parameters(wrapper_type))
-    thunk_type = LLVM.FunctionType(return_type(wrapper_type), vcat(wrapper_parameters, LLVM.LLVMType[ptr]))
-    thunk = LLVM.Function(mod, name(wrapper) * ".invoke", thunk_type)
-    linkage!(thunk, LLVM.API.LLVMInternalLinkage)
+    wrapper_type = wrapper.function_type
+    wrapper_parameters = collect(wrapper_type.parameters)
+    thunk_type = LLVM.FunctionType(wrapper_type.return_type, vcat(wrapper_parameters, LLVM.LLVMType[ptr]))
+    thunk = LLVM.Function(mod, wrapper.name * ".invoke", thunk_type)
+    thunk.linkage = LLVM.Linkage.Internal
     @dispose builder = IRBuilder() begin
-        position!(builder, BasicBlock(thunk, "entry"))
-        arguments = collect(parameters(thunk))[1:length(wrapper_parameters)]
+        position!(builder, LLVM.at_end(BasicBlock(thunk, "entry")))
+        arguments = collect(thunk.parameters)[1:length(wrapper_parameters)]
         result = call!(builder, wrapper_type, wrapper, arguments)
-        LLVM.tailcall!(result, true)
+        result.tailcall = true
         ret!(builder, result)
     end
     return thunk

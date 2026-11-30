@@ -13,7 +13,7 @@ Base.@kwdef struct WasmTarget
 end
 
 machine(target::WasmTarget) =
-    LLVM.TargetMachine(LLVM.Target(; triple = target.triple), target.triple, "", target.features)
+    LLVM.TargetMachine(LLVM.Target(; triple = target.triple), target.triple; features = target.features)
 
 """
     julia_datalayout(tm) -> String
@@ -27,7 +27,7 @@ ordinary 64-bit pointers while Julia's passes run. After those passes all pointe
 in address space 0 and the backend's own layout applies again.
 """
 function julia_datalayout(tm::LLVM.TargetMachine)
-    layout = string(DataLayout(tm))
+    layout = string(LLVM.DataLayout(tm))
     layout = replace(layout, r"-p(10|20):\d+:\d+" => "", r"-ni:[\d:]+" => "")
     return layout * "-ni:10:11:12:13"
 end
@@ -69,15 +69,15 @@ function retarget(bitcode::Vector{UInt8}, bindings::CcallBindings, runtime::Runt
         tm = machine(target)
         mod = parse(LLVM.Module, bitcode)
         retarget!(mod, tm, bindings, runtime, target; optlevel, image)
-        return convert(Vector{UInt8}, emit(tm, mod, LLVM.API.LLVMObjectFile))
+        return convert(Vector{UInt8}, LLVM.emit(tm, mod, LLVM.API.LLVMObjectFile))
     end
 end
 
 "The IR half of [`retarget`](@ref): turn Julia's host bitcode `mod` into IR for `tm`."
 function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBindings, runtime::Runtime,
                    target::WasmTarget; optlevel::Integer = 3, image::ImageSymbols = ImageSymbols())
-    triple!(mod, target.triple)
-    datalayout!(mod, julia_datalayout(tm))
+    mod.triple = target.triple
+    mod.datalayout = julia_datalayout(tm)
     strip_host_attributes!(mod)
     retarget_multiversioning!(mod, target)
     drop_host_cpu_hints!(mod)
@@ -117,7 +117,7 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
 end
 
 function run_passes!(mod::LLVM.Module, tm::LLVM.TargetMachine, pipeline::String)
-    @dispose builder = NewPMPassBuilder() begin
+    @dispose builder = PassBuilder() begin
         add!(builder, pipeline)
         run!(builder, mod, tm)
     end

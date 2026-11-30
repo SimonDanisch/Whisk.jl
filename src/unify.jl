@@ -13,9 +13,9 @@
 "The wasm signature of a function of LLVM type `type`, or `nothing` if it has none of its own (it takes or returns values that are not a single wasm value)."
 function wasm_signature(type::LLVM.FunctionType)
     LLVM.isvararg(type) && return nothing
-    params = Union{Nothing,Symbol}[wasm_type(parameter) for parameter in parameters(type)]
+    params = Union{Nothing,Symbol}[wasm_type(parameter) for parameter in type.parameters]
     any(isnothing, params) && return nothing
-    result = return_type(type)
+    result = type.return_type
     result isa LLVM.VoidType && return WasmSignature(Symbol[params...], Symbol[])
     wasm_type(result) === nothing && return nothing
     return WasmSignature(Symbol[params...], Symbol[wasm_type(result)])
@@ -44,26 +44,26 @@ function unify_calls(bitcode::Vector{Pair{String,Vector{UInt8}}},
         for (name, signature) in known
             signature === nothing || (defined[name] = signature)
         end
-        for (_, mod) in modules, f in functions(mod)
-            LLVM.isdeclaration(f) && continue
-            signature = wasm_signature(function_type(f))
-            signature === nothing || get!(defined, LLVM.name(f), signature)
+        for (_, mod) in modules, f in mod.functions
+            isdeclaration(f) && continue
+            signature = wasm_signature(f.function_type)
+            signature === nothing || get!(defined, f.name, signature)
         end
         notes = Channel{String}(Inf)
         unresolved = String[]
         objects = Pair{String,Vector{UInt8}}[]
         for (name, mod) in modules
-            for f in collect(functions(mod))
-                LLVM.isdeclaration(f) && !LLVM.isintrinsic(f) || continue
+            for f in collect(mod.functions)
+                isdeclaration(f) && !LLVM.isintrinsic(f) || continue
                 # a variadic declaration compiles to the function's type as it is
-                LLVM.isvararg(function_type(f)) && continue
-                symbol = LLVM.name(f)
+                LLVM.isvararg(f.function_type) && continue
+                symbol = f.name
                 signature = get(defined, symbol, nothing)
                 signature === nothing && continue
-                wasm_signature(function_type(f)) == signature && continue
+                wasm_signature(f.function_type) == signature && continue
                 unify_declaration!(mod, f, signature, notes) || push!(unresolved, "$name: $symbol")
             end
-            push!(objects, name => convert(Vector{UInt8}, emit(tm, mod, LLVM.API.LLVMObjectFile)))
+            push!(objects, name => convert(Vector{UInt8}, LLVM.emit(tm, mod, LLVM.API.LLVMObjectFile)))
         end
         return objects, unresolved
     end
@@ -75,20 +75,20 @@ calls of it ([`adapt_call!`](@ref)). Returns `false` and leaves `f` alone if tha
 not possible.
 """
 function unify_declaration!(mod::LLVM.Module, f::LLVM.Function, signature::WasmSignature, notes::Channel{String})
-    symbol = LLVM.name(f)
+    symbol = f.name
     calls = LLVM.CallInst[]
-    for use in uses(f)
-        instruction = user(use)
-        instruction isa LLVM.CallInst && LLVM.called_operand(instruction) == f || return false
+    for use in f.uses
+        instruction = use.user
+        instruction isa LLVM.CallInst && instruction.called_operand == f || return false
         push!(calls, instruction)
     end
     type = llvm_type(signature)
     adapted = LLVM.CallInst[adapt_call!(call, symbol, signature, notes; coerced_struct_result = false) for call in calls]
     # a call adapt_call! could not handle keeps its own type and would still disagree
-    all(call -> wasm_signature(LLVM.called_type(call)) == signature, adapted) || return false
+    all(call -> wasm_signature(call.called_type) == signature, adapted) || return false
     replacement = LLVM.Function(mod, "", type)
     replace_uses!(f, replacement)
     erase!(f)
-    LLVM.name!(replacement, symbol)
+    replacement.name = symbol
     return true
 end

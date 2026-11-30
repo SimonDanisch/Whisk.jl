@@ -49,17 +49,17 @@ function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget())
     @dispose ctx = Context() begin
         tm = machine(target)
         mod = LLVM.Module("whisk_symbols")
-        triple!(mod, target.triple)
-        datalayout!(mod, string(DataLayout(tm)))
+        mod.triple = target.triple
+        mod.datalayout = LLVM.DataLayout(tm)
         pointer = LLVM.PointerType(LLVM.Int8Type())
         # a private, unnamed string constant (unnamed, so that it cannot take the name
         # of a symbol of the runtime)
         function literal(text::String)
             value = ConstantDataArray(LLVM.Int8Type(), UInt8[codeunits(text); 0x00])
-            global_value = GlobalVariable(mod, value_type(value), "")
-            initializer!(global_value, value)
-            constant!(global_value, true)
-            linkage!(global_value, LLVM.API.LLVMPrivateLinkage)
+            global_value = GlobalVariable(mod, value.value_type, "")
+            global_value.initializer = value
+            global_value.constant = true
+            global_value.linkage = LLVM.Linkage.Private
             return global_value
         end
         signatures = Dict{String,LLVM.GlobalVariable}()
@@ -76,13 +76,13 @@ function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget())
             end
             push!(entries, ConstantStruct(entry))
         end
-        table = ConstantArray(value_type(first(entries)), entries)
-        symbols = GlobalVariable(mod, value_type(table), "whisk_symbols")
-        initializer!(symbols, table)
-        constant!(symbols, true)
+        table = ConstantArray(first(entries).value_type, entries)
+        symbols = GlobalVariable(mod, table.value_type, "whisk_symbols")
+        symbols.initializer = table
+        symbols.constant = true
         count = GlobalVariable(mod, LLVM.Int64Type(), "whisk_symbol_count")
-        initializer!(count, ConstantInt(LLVM.Int64Type(), length(entries)))
-        constant!(count, true)
-        return convert(Vector{UInt8}, emit(tm, mod, LLVM.API.LLVMObjectFile))
+        count.initializer = ConstantInt(LLVM.Int64Type(), length(entries))
+        count.constant = true
+        return convert(Vector{UInt8}, LLVM.emit(tm, mod, LLVM.API.LLVMObjectFile))
     end
 end

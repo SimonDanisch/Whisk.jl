@@ -21,7 +21,7 @@ The pipeline has three steps, each leaning on stock Julia as far as it goes:
 """
 module Whisk
 
-using LLVM
+using LLVM, LLVM.IR, LLVM.Build, LLVM.Passes
 using LLVM.Interop
 using LLD_jll
 using Artifacts, LazyArtifacts

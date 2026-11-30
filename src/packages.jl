@@ -199,16 +199,16 @@ function image_table(images::Vector{PackageImage}, target::WasmTarget = WasmTarg
     @dispose ctx = Context() begin
         tm = machine(target)
         mod = LLVM.Module("whisk_images")
-        triple!(mod, target.triple)
-        datalayout!(mod, string(DataLayout(tm)))
+        mod.triple = target.triple
+        mod.datalayout = LLVM.DataLayout(tm)
         pointer = LLVM.PointerType(LLVM.Int8Type())
         entries = LLVM.Constant[]
         for image in images
             text = ConstantDataArray(LLVM.Int8Type(), UInt8[codeunits(library(image)); 0x00])
-            name = GlobalVariable(mod, value_type(text), "")
-            initializer!(name, text)
-            constant!(name, true)
-            linkage!(name, LLVM.API.LLVMPrivateLinkage)
+            name = GlobalVariable(mod, text.value_type, "")
+            name.initializer = text
+            name.constant = true
+            name.linkage = LLVM.Linkage.Private
             prefix = ImageSymbols(image).prefix
             fields = LLVM.Constant[name]
             for symbol in IMAGE_LOADER_SYMBOLS
@@ -219,13 +219,13 @@ function image_table(images::Vector{PackageImage}, target::WasmTarget = WasmTarg
             end
             push!(entries, ConstantStruct(fields))
         end
-        table = ConstantArray(value_type(first(entries)), entries)
-        symbols = GlobalVariable(mod, value_type(table), "whisk_images")
-        initializer!(symbols, table)
-        constant!(symbols, true)
+        table = ConstantArray(first(entries).value_type, entries)
+        symbols = GlobalVariable(mod, table.value_type, "whisk_images")
+        symbols.initializer = table
+        symbols.constant = true
         count = GlobalVariable(mod, LLVM.Int64Type(), "whisk_image_count")
-        initializer!(count, ConstantInt(LLVM.Int64Type(), length(entries)))
-        constant!(count, true)
-        return convert(Vector{UInt8}, emit(tm, mod, LLVM.API.LLVMObjectFile))
+        count.initializer = ConstantInt(LLVM.Int64Type(), length(entries))
+        count.constant = true
+        return convert(Vector{UInt8}, LLVM.emit(tm, mod, LLVM.API.LLVMObjectFile))
     end
 end
