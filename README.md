@@ -358,10 +358,10 @@ The online page is built from this repository by the workflow
 |---|---|
 | module | 883 MB, about 330 package images and the compiler |
 | files | 131 MB |
-| the site: both compressed, in parts of 20 MB | 234 MB |
+| the site: both compressed, in parts of 20 MB | 272 MB, and 19 MB for the page until Julia runs |
 | first build | 12 minutes (6 of them Julia's precompilation) |
-| Julia started | 3.6 s after the page (Chromium 140, files from localhost) |
-| notebook shown | 12 s |
+| the notebook as a still copy | 0.4 s after the page is opened (Chromium 140, files from localhost) |
+| the notebook from Julia, with its cells run | 10.5 s |
 | a function typed into a cell | compiled in milliseconds, then at the speed of compiled code: 160 000 points of the Mandelbrot set in 28 ms |
 | a plot of a kind the notebook does not make | 1 to 7 s the first time |
 | all cells of the notebook, four plots among them | 2.1 s |
@@ -370,6 +370,12 @@ The online page is built from this repository by the workflow
 The page's Julia program is the package `BookPage`. Its notebooks are run natively
 when the page is built (`workload.jl`), and the 1500 methods Julia compiles for them
 are compiled into the package's image; without that, running all cells takes 17 s.
+
+Until Julia runs, the page is the notebook as a still copy, results and figures
+included: the build runs its cells natively and writes what Bonito exports without a
+connection, with the script that starts Julia (`WhiskBonito.write_page`). In the page,
+Julia runs the cells before it renders the notebook, so what takes the copy's place has
+the same results at the same places, and the reader stays where they had scrolled to.
 
 ## Hosting
 

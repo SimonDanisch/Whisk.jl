@@ -113,23 +113,28 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
     wasm = Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
                        trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook", "BookPage"], files, compiler)
     mkpath(site)
-    # (what an earlier build left of the module, which may have been in another form)
-    foreach(file -> startswith(file, "kernel.") && rm(joinpath(site, file)), readdir(site))
+    cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)
     if snapshot
-        started = Whisk.snapshot(wasm, "using BookPage; GC.gc()")
-        names = Whisk.publish(started, site; part_size)
-        from = "{ memory: parts('$(names.memory)'), made: '$(names.made)' }"
+        names = Whisk.publish(Whisk.snapshot(wasm, "using BookPage; GC.gc()"), site; part_size)
+        lists = [names.wasm, names.files, names.memory]
         # (every page continues from the same state: its random numbers have to be its own)
         program = "import Random; Random.seed!(); BookPage.serve_book(\"/book/demo.md\")"
+        published = [names.wasm, names.files, names.memory, names.made]
     else
-        names = (wasm = basename(Whisk.publish(wasm, site; part_size)),
-                 files = basename(Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)))
-        from = "undefined"
+        lists = [basename(Whisk.publish(wasm, site; part_size)),
+                 basename(Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size))]
         program = "using BookPage; serve_book(\"/book/demo.md\")"
+        published = lists
     end
-    page = replace(read(joinpath(@__DIR__, "index.html"), String), "__WASM__" => names.wasm, "__FILES__" => names.files,
-                   "__SNAPSHOT__" => from, "__PROGRAM__" => program)
-    write(joinpath(site, "index.html"), page)
-    cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)
+    # what an earlier build left of the module in another form (with a snapshot, or without)
+    kept = Set{String}(published)
+    foreach(list -> union!(kept, first.(Whisk.listed_parts(joinpath(site, list)))), lists)
+    foreach(file -> startswith(file, "kernel.") && !(file in kept) && rm(joinpath(site, file)), readdir(site))
+    # The page until Julia has started: the notebook with its cells run, which is done
+    # natively, in a process that has the notebook's packages (workload.jl).
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    write_page = "include($(repr(joinpath(@__DIR__, "workload.jl")))); write_book_page(ARGS...)"
+    run(`$julia --startup-file=no --history-file=no --project=$(Base.active_project()) -e $write_page
+         $(abspath(site)) $(abspath(notebook)) $program $published`)
     return site
 end

@@ -2,10 +2,11 @@
 //
 //     electron --ozone-platform=x11 examples/bonitobook/check.cjs <directory or URL of the page>
 //
-// The page has to start Julia and show the notebook with the outputs of its cells, none
-// of them an error and at least one a figure that is drawn. Julia has to answer a
-// slider, and has to run code that the page was not built with. Ends with status 1 if
-// any of this fails (test/browser.cjs).
+// Until Julia runs, the page has to show the notebook as a still copy, with the outputs
+// of its cells. Then it has to start Julia and show the notebook Julia renders, again
+// with the outputs of its cells, none of them an error and at least one a figure that
+// is drawn. Julia has to answer a slider, and has to run code that the page was not
+// built with. Ends with status 1 if any of this fails (test/browser.cjs).
 const { run, check, pause, colors, MESSAGES, STOPPED } = require('../../test/browser.cjs');
 
 // the code editors that are shown, top to bottom
@@ -46,13 +47,23 @@ const cellText = (index) => `(() => {
 })()`;
 
 run(async (page) => {
-  const started = await page.waitFor(`document.querySelectorAll('.monaco-editor').length >= 2 || ${STOPPED}`, 900);
-  if (!check(started && !(await page.evaluate(STOPPED)), `Julia started and the notebook shows its cells (after ${page.seconds()} s)`)) return;
+  // The page is the notebook from the start: what Bonito exports without a connection,
+  // with the cells run when the page was built. Julia takes seconds to arrive.
+  const copy = await page.waitFor(`(() => {
+    if (!window.whisk || window.whisk.startup || !document.getElementById('whisk-loading')) return false;
+    return ${OUTPUTS}.shown >= 10;
+  })() || ${STOPPED}`, 90, 0.1);
+  check(copy && !(await page.evaluate(`Boolean(window.whisk.startup) || ${STOPPED}`)),
+        `the page shows the notebook as a still copy while Julia loads (after ${page.seconds()} s)`);
+
+  const started = await page.waitFor(`window.whisk && window.whisk.startup || ${STOPPED}`, 900);
+  if (!check(started && !(await page.evaluate(STOPPED)), `Julia started and sent the notebook (after ${page.seconds()} s)`)) return;
+  await page.waitFor(`document.querySelectorAll('.monaco-editor').length >= 2`, 120);
   await page.evaluate(MESSAGES);
 
-  // the cells run when the notebook opens: until no further output has come for a while
+  // the cells ran before Julia rendered the page: their outputs come with it
   let outputs = await page.evaluate(OUTPUTS);
-  for (let quiet = 0; quiet < 10 && Number(page.seconds()) < 600; quiet++) {
+  for (let quiet = 0; quiet < 5 && Number(page.seconds()) < 600; quiet++) {
     await pause(1);
     const now = await page.evaluate(OUTPUTS);
     if (now.shown !== outputs.shown) quiet = 0;

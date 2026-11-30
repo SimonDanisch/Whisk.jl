@@ -119,8 +119,8 @@ const waitFor = async (js, seconds, said = () => {}) => {
 
 const STOPPED = `document.body !== null && /Julia (stopped|could not be loaded)|cannot run the page/.test(document.body.innerText)`;
 const STATUS = `(document.getElementById('whisk-status') ?? document.getElementById('status'))?.textContent ?? null`;
-// Julia has sent the page: an app's host says when, a notebook shows its editors
-const STARTED = `window.whisk !== undefined && (window.whisk.startup !== undefined || document.querySelectorAll('.monaco-editor').length >= 2)`;
+// Julia has sent the page, which replaced the still copy
+const STARTED = `window.whisk !== undefined && window.whisk.startup !== undefined`;
 // counts Bonito's messages from Julia (see test/browser.cjs)
 const MESSAGES = `(() => {
   const julia = window.whisk;

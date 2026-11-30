@@ -21,15 +21,15 @@ export serve_book
 """
     serve_book(path)
 
-Open the notebook at `path` (Markdown or Jupyter) and serve it to the page that hosts
-this module, until the page is closed. Its cells are run once the page shows it, so a
-reader finds the results and not a list of code to run.
+Open the notebook at `path` (Markdown or Jupyter), run its cells, and serve it to the
+page that hosts this module, until the page is closed. The cells run before the page is
+rendered: a reader finds the results and not a list of code to run, and the page looks
+like the still copy it replaces (`../build.jl` writes that from the same notebook).
 """
 function serve_book(path::AbstractString)
     book = BonitoBook.create_book(path)
-    serve_page(App(() -> book; title = first(splitext(basename(path))))) do session
-        BonitoBook.run_all!(book)
-    end
+    BonitoBook.run_all!(book)
+    serve_page(App(() -> book; title = first(splitext(basename(path)))))
     return nothing
 end
 

@@ -41,6 +41,16 @@ end
 WhiskBonito.operate(frontend::Frontend, button::Components.Button) = (act(frontend, button.value, true); nothing)
 
 """
+Wait until `book` has stopped watching its file for changes, which it does once the
+session that showed it has closed: only then can the file be removed.
+"""
+function watching_ended(book)
+    watcher = book.file_watcher
+    watcher === nothing || wait(watcher.watcher_task[])
+    return nothing
+end
+
+"""
     exercise_book(notebook; completions)
 
 Use the notebook the way its readers will, with a page that is not there
@@ -56,7 +66,10 @@ of reach, which is why `workload.md` repeats such apps with their widgets in glo
 function exercise_book(notebook::AbstractString;
                        completions = ("prin", "Base.ma", "xs.", "using LinearAl", "lines(xs; col", "sin(1"))
     book = BonitoBook.create_book(notebook)
+    # as the page does it: the cells have run when it is rendered
+    BonitoBook.run_all!(book)
     exercise(App(() -> book; title = "workload")) do frontend
+        # and as a reader does it, who runs them again in the page
         BonitoBook.run_all!(book)
         figures = WhiskBonito.figures(frontend.session)
         @info "workload: $(basename(notebook)) shows $(length(figures)) figures"
@@ -73,6 +86,7 @@ function exercise_book(notebook::AbstractString;
         # the cells' tasks draw their frames, and the session sends what they produced
         sleep(3.0)
     end
+    watching_ended(book)
     return nothing
 end
 
@@ -83,6 +97,32 @@ function exercise_notebooks(notebooks = (joinpath(@__DIR__, "demo.md"), joinpath
             # a notebook keeps its settings next to its file
             exercise_book(cp(notebook, joinpath(directory, basename(notebook))))
         end
+    end
+    return nothing
+end
+
+
+"""
+    write_book_page(site, notebook, program, wasm, files[, memory, made])
+
+Write `index.html` of the page in the directory `site`: the notebook as it is once its
+cells have run, which they do here, with what starts Julia in the page and runs
+`program` there (`WhiskBonito.write_page`). Until Julia has started, that is what a
+reader sees: the notebook with its results, which does not answer yet. `wasm`, `files`,
+`memory` and `made` are the names of the module's files in `site` (`Whisk.publish`).
+"""
+function write_book_page(site::AbstractString, notebook::AbstractString, program::AbstractString,
+                         wasm::AbstractString, files::AbstractString, snapshot::AbstractString...)
+    from = isempty(snapshot) ? nothing : (memory = String(snapshot[1]), made = String(snapshot[2]))
+    mktempdir() do directory
+        # a notebook keeps its settings next to its file
+        book = BonitoBook.create_book(cp(notebook, joinpath(directory, basename(notebook))))
+        BonitoBook.run_all!(book)
+        app = App(() -> book; title = first(splitext(basename(notebook))))
+        open(joinpath(site, "index.html"), "w") do io
+            WhiskBonito.write_page(io, app, AssetFolder(site, site), WhiskBonito.ModuleFiles(wasm, files, from), program)
+        end
+        watching_ended(book)
     end
     return nothing
 end

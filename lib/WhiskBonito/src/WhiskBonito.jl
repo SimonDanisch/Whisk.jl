@@ -593,32 +593,63 @@ function module_files!(connection::WhiskConnection, folder::AbstractString)
 end
 
 """
-The script that starts Julia in an exported page (`boot.js`), with what it needs to
-know: where the loader and the `files` of the module are, seen from the page, and the
-program that serves the app at `place`.
+The script that starts Julia in a page (`boot.js`), with what it needs to know: where
+the loader and the `files` of the module are, seen from the page, and the `program` it
+runs in the module.
 """
-function boot_script(files::ModuleFiles, assets::Bonito.AssetFolder, place::AbstractString)
+function boot_script(files::ModuleFiles, assets::Bonito.AssetFolder, program::AbstractString)
     # from the page's folder to that of the site, where the module is
     up = join(splitpath(relpath(abspath(assets.folder), abspath(assets.current_dir))), '/') * "/"
     snapshot = files.snapshot
-    # (every page continues from the same snapshot: its random numbers have to be its own)
-    load = snapshot === nothing ? "using WhiskAppCompiled" : "import Random; Random.seed!()"
     from = snapshot === nothing ? (;) : (; dataMemory = up * snapshot.memory, dataMade = up * snapshot.made)
     return DOM.script(read(joinpath(@__DIR__, "boot.js"), String); type = "module", id = "whisk-boot",
                       dataLoader = up * "whisk.mjs", dataWasm = up * files.wasm, dataFiles = up * files.files,
-                      dataProgram = "$load; WhiskAppCompiled.serve($(repr(String(place))))", from...)
+                      dataProgram = String(program), from...)
+end
+
+"""
+    write_page(io, app, assets, files, program; options...)
+
+Write the page of `app` for a site whose module is in the folder of `assets`, as the
+`files` say.
+
+The page is what Bonito exports without a connection, since that is what it is until
+Julia runs: a still copy of the app, figures included. Added to it is the script that
+starts Julia from the module (`boot.js`), runs `program` in it, and lets the page that
+the program renders replace the copy. `program` is Julia code that serves the app to
+the page hosting the module ([`serve_page`](@ref)) for as long as the page is open.
+
+An export with a [`WhiskConnection`](@ref) writes its pages with this. A module that is
+built in another way gets its page here as well (examples/bonitobook).
+"""
+function write_page(io::IO, app::App, assets::Bonito.AssetFolder, files::ModuleFiles, program::AbstractString; options...)
+    # (a session of its own, with the connection that says there is none: WGLMakie
+    # up to 0.13 draws a figure into a page without Julia only for `Bonito.NoConnection`)
+    still = Session(Bonito.NoConnection(); asset_server = assets)
+    still.title = app.title
+    try
+        dom = Bonito.session_dom(still, app; html_document = true, options...)
+        head, _, _ = Bonito.find_head_body(dom)
+        # The first script of the page, so that the module is on its way while Bonito's
+        # own scripts and those of the app are loaded; behind what says how the page is
+        # to be read (its character set has to come early in the file).
+        parts = Bonito.Hyperscript.children(head)
+        said = findlast(part -> part isa Bonito.Hyperscript.Node && Bonito.Hyperscript.tag(part) in ("meta", "title"), parts)
+        insert!(parts, something(said, 0) + 1, boot_script(files, assets, program))
+        Bonito.print_as_page(io, dom)
+    finally
+        close(still)
+    end
+    return nothing
 end
 
 """
     Bonito.page_html(io, session::Session{WhiskConnection}, app::App)
 
 The page of `app` in an export with a [`WhiskConnection`](@ref), which is where
-Bonito's `export_static` arrives for each page of the site.
-
-The page is what Bonito exports without a connection, since that is what it is until
-Julia runs: a still copy of the app, figures included. Added to it is the script that
-starts Julia (`boot.js`) from the module in the site's folder, which the first page of
-a site builds, and that lets the app Julia renders replace the copy.
+Bonito's `export_static` arrives for each page of the site: [`write_page`](@ref), with
+the module in the site's folder, which the first page of a site builds, and the program
+that serves the app of this page's place.
 
 While the script is read into the program of its site, nothing is written: the app is
 noted for its place (`exported_apps`).
@@ -634,22 +665,9 @@ function Bonito.page_html(io::IO, session::Session{WhiskConnection}, app::App; o
         return nothing
     end
     files = module_files!(session.connection, abspath(assets.folder))
-    still = Session(Bonito.NoConnection(); asset_server = assets)
-    still.title = session.title
-    try
-        dom = Bonito.session_dom(still, app; html_document = true, options...)
-        head, _, _ = Bonito.find_head_body(dom)
-        # The first script of the page, so that the module is on its way while Bonito's
-        # own scripts and those of the app are loaded; behind what says how the page is
-        # to be read (its character set has to come early in the file).
-        parts = Bonito.Hyperscript.children(head)
-        said = findlast(part -> part isa Bonito.Hyperscript.Node && Bonito.Hyperscript.tag(part) in ("meta", "title"), parts)
-        insert!(parts, something(said, 0) + 1, boot_script(files, assets, place))
-        Bonito.print_as_page(io, dom)
-    finally
-        close(still)
-    end
-    return nothing
+    # (every page continues from the same snapshot: its random numbers have to be its own)
+    load = files.snapshot === nothing ? "using WhiskAppCompiled" : "import Random; Random.seed!()"
+    return write_page(io, app, assets, files, "$load; WhiskAppCompiled.serve($(repr(String(place))))"; options...)
 end
 
 @compile_workload begin
