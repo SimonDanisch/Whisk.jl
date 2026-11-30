@@ -4,7 +4,7 @@
 #     julia --project=<a project with Bonito, Whisk and its lib/ packages> examples/bonito/app.jl
 #
 # writes the page to `site/` next to this file; serve that directory with any static
-# file server and open it in Chrome or Edge 137, Firefox 153, or newer. See
+# file server and open it in Chrome or Edge 137 or newer. See
 # `examples/makie-app` for an app with a figure.
 
 using Bonito, WhiskBonito

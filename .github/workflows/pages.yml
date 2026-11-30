@@ -96,10 +96,11 @@ jobs:
           electron="$RUNNER_TEMP/electron/electron"
           xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 examples/bonitobook/check.cjs site/bonitobook
           xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/app-page.cjs site/app
-          # and in Firefox, which the runner has: Julia starts, answers, and compiles what is typed into a cell
+          # And in Firefox, which the runner has. Firefox is not supported yet (a reader found
+          # the page grinding to a halt there), so this is reported and decides nothing.
           firefox --version
-          node test/firefox.mjs site/bonitobook
-          node test/firefox.mjs site/app
+          node test/firefox.mjs site/bonitobook || echo "::warning::the notebook does not pass its check in Firefox"
+          node test/firefox.mjs site/app || echo "::warning::the app does not pass its check in Firefox"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

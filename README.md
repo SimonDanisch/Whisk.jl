@@ -33,9 +33,10 @@ Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl")
 Whisk needs Julia 1.12.7 or 1.13.4 on Linux x86-64 and nothing else: no C compiler, no
 Emscripten, no node. The wasm build of Julia's runtime is downloaded the first time a
 module is built (5 MB), and the linker is the `lld` that comes with Julia. A module runs
-in Chrome and Edge from version 137, in Firefox from version 153, and in node 26. (It
-needs 64-bit WebAssembly memory and JavaScript Promise Integration; Safari has neither
-yet.)
+in Chrome and Edge from version 137 and in node 26. It needs 64-bit WebAssembly memory
+and JavaScript Promise Integration. Firefox has both from version 153 on and starts
+the pages, but is not supported yet: a reader found it grinding to a halt there, and
+the pages say so in Firefox. Safari has neither.
 
 The packages for the Julia side of a page are in the same repository:
 
@@ -342,7 +343,7 @@ runs when the page opens: a Julia set that follows two sliders, an animated surf
 reaction-diffusion simulation, LAPACK, and timings taken in your browser. The page has
 the compiler in it (`compiler = true`): what a reader writes in a cell is compiled
 there. It is online at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (272 MB;
-Chrome or Edge 137, Firefox 153, or newer), built and published by [pages.yml](.github/workflows/pages.yml)
+Chrome or Edge 137 or newer), built and published by [pages.yml](.github/workflows/pages.yml)
 on every push to `main` that changes what the page is made of.
 
 ```julia
@@ -482,9 +483,10 @@ electron --ozone-platform=x11 examples/bonitobook/check.cjs <directory or URL of
 (its npm package does not install under node 26). The window is never shown; a machine
 without a display runs it under `xvfb-run`.
 
-The same pages are opened in Firefox, without a window and with a profile of its own:
-Julia has to start and answer there, and in the notebook it has to compile and run
-what is typed into a cell.
+A page can be opened in Firefox the same way, without a window and with a profile of its
+own: whether Julia starts and answers there, and in the notebook compiles and runs what
+is typed into a cell. Firefox is not supported yet, so this does not decide whether the
+site is published; the workflow reports its result.
 
 ```sh
 node test/firefox.mjs <directory or URL of a page>
