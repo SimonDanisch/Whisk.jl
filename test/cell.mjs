@@ -5,7 +5,8 @@
 // (encodeURIComponent), which is what the tests read.
 //
 // The module's file system is filled from the archive next to the module
-// (`cell.tar`, written by `Whisk.build`), if there is one.
+// (`cell.tar`, written by `Whisk.build`), if there is one. The module of a snapshot
+// (`cell.snapshot.wasm`, written by `Whisk.snapshot`) continues from that snapshot.
 import { existsSync, readFileSync } from 'node:fs';
 import { instantiate, FileSystem } from '../js/whisk.mjs';
 
@@ -27,7 +28,10 @@ if (existsSync(archive)) files.unpack(new Uint8Array(readFileSync(archive)));
 // to debug the garbage collector (JULIA_GC_ALLOC_POOL and its like, gc-debug.c)
 const environment = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => name.startsWith('JULIA_DEBUG') || name.startsWith('JULIA_GC_')));
-const julia = await instantiate(module, { output, files, environment });
+const made = wasmPath.replace(/\.wasm$/, '.made.json');
+const snapshot = existsSync(made) ?
+  { memory: new Uint8Array(readFileSync(wasmPath.replace(/\.wasm$/, '.memory'))), ...JSON.parse(readFileSync(made, 'utf8')) } : undefined;
+const julia = await instantiate(module, { output, files, environment, snapshot });
 log(`started in ${(performance.now() - start).toFixed(0)} ms, memory ${(julia.memory.buffer.byteLength / 2 ** 20).toFixed(0)} MB`);
 
 const encoder = new TextEncoder();

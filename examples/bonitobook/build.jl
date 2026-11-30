@@ -73,7 +73,7 @@ end
 
 """
     build_book_page(site; builddir = site * "-build", notebook = "demo.md", jobs = 3,
-                    part_size = 20 * 2^20, compiler = false) -> site
+                    part_size = 20 * 2^20, compiler = false, snapshot = true) -> site
 
 Build the page into the directory `site`, ready for a static host: `index.html`, the
 loader `whisk.mjs`, and the module and the files it reads (which include `notebook`),
@@ -90,10 +90,14 @@ natively first, Julia records the methods it compiles for them, and `BookPage` c
 those into its package image. What a reader types beyond that is interpreted, or, with
 `compiler`, compiled in the page by Julia's own compiler (`Whisk.build`), which adds
 36 MB to the module.
+
+With `snapshot` the page starts from the state of a module that has loaded all of this
+already (`Whisk.snapshot`, which runs the module in node once), and not by loading
+some 330 package images in every visit.
 """
 function build_book_page(site::AbstractString; builddir::AbstractString = site * "-build",
                          notebook::AbstractString = joinpath(@__DIR__, "demo.md"), jobs::Integer = 3,
-                         part_size::Integer = 20 * 2^20, compiler::Bool = false)
+                         part_size::Integer = 20 * 2^20, compiler::Bool = false, snapshot::Bool = true)
     # first: running the notebooks also makes Makie write the atlases, where it has none yet
     record_workload(mkpath(builddir))
     bonitobook = package_directory("BonitoBook")
@@ -109,9 +113,23 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
     wasm = Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
                        trim = :no, jobs, packages = ["Bonito", "WGLMakie", "BonitoBook", "BookPage"], files, compiler)
     mkpath(site)
-    Whisk.publish(wasm, site; part_size)
-    Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)
-    cp(joinpath(@__DIR__, "index.html"), joinpath(site, "index.html"); force = true)
+    # (what an earlier build left of the module, which may have been in another form)
+    foreach(file -> startswith(file, "kernel.") && rm(joinpath(site, file)), readdir(site))
+    if snapshot
+        started = Whisk.snapshot(wasm, "using BookPage; GC.gc()")
+        names = Whisk.publish(started, site; part_size)
+        from = "{ memory: parts('$(names.memory)'), made: '$(names.made)' }"
+        # (every page continues from the same state: its random numbers have to be its own)
+        program = "import Random; Random.seed!(); BookPage.serve_book(\"/book/demo.md\")"
+    else
+        names = (wasm = basename(Whisk.publish(wasm, site; part_size)),
+                 files = basename(Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)))
+        from = "undefined"
+        program = "using BookPage; serve_book(\"/book/demo.md\")"
+    end
+    page = replace(read(joinpath(@__DIR__, "index.html"), String), "__WASM__" => names.wasm, "__FILES__" => names.files,
+                   "__SNAPSHOT__" => from, "__PROGRAM__" => program)
+    write(joinpath(site, "index.html"), page)
     cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)
     return site
 end

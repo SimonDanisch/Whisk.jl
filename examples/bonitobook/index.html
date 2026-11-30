@@ -54,9 +54,12 @@ if (typeof WebAssembly.Suspending !== 'function') {
     'for WebAssembly. Chrome and Edge have it from version 137.';
   progress.remove();
 } else {
-  // the module and its files are served compressed and in parts (Whisk.publish)
-  julia = new JuliaWorker(parts('kernel.wasm.parts.json'), {
-    files: parts('kernel.tar.parts.json'),
+  // The module and its files are served compressed and in parts (Whisk.publish). With a
+  // snapshot they are those of a module that has loaded the notebook's packages
+  // already, and this one continues from there. (build.jl fills in the names.)
+  julia = new JuliaWorker(parts('__WASM__'), {
+    files: parts('__FILES__'),
+    snapshot: __SNAPSHOT__,
     progress(received, total) {
       progress.value = received / total;
       status.textContent = received < total
@@ -91,7 +94,7 @@ if (typeof WebAssembly.Suspending !== 'function') {
     await julia.ready;
     progress.removeAttribute('value');      // from here on: busy, without a known end
     status.textContent = `Julia started after ${seconds()}. Opening the notebook…`;
-    const program = 'using BookPage; serve_book("/book/demo.md")';
+    const program = '__PROGRAM__';
     stopped(await julia.call('whisk_eval', [program], 'string'));
   } catch (error) {
     stopped(error);

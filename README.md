@@ -163,6 +163,12 @@ Bonito, Whisk, WhiskHost and WhiskBonito next to what the app uses.
   one run of the code compiles it. A part of the page that only appears when a widget
   is operated (an observable that shows it) is operated when it appears. An app that
   calls `record_states` works unchanged.
+- **The page starts where the build stopped.** Most of what such a page does before
+  it shows anything is loading the app's packages, seconds with Makie, in every visit.
+  The build does that once: it runs the module in node up to there and publishes the
+  state it is in ([a snapshot](#starting-from-a-snapshot)), and the page continues from
+  it. The example's page arrives after 4 s that way, where it took 9 to 10. The build
+  needs node 26 on the `PATH` for it; `snapshot = false` does without.
 - **The page is there at once.** Next to the page the export writes a still copy of
   it, `preview.html`: Bonito's ordinary static export of the same app, figures
   included. The page shows it, paled, while Julia loads, and replaces it with the app
@@ -282,6 +288,41 @@ its cells.
 sources (`"host/path" => "/path/in/module"`), caches that a package keeps in the depot.
 The artifacts the packages name are included, except native libraries: a JLL package
 loads, and calling its library raises an error unless the runtime has that library.
+
+### Starting from a snapshot
+
+Loading package images is work: Julia checks every method of an image against all that
+is loaded, and restores its types and method tables. A module with Makie spends three
+to five seconds on `using` before its program does anything, in every visit of the
+page. `Whisk.snapshot` runs the module once, in node, up to the end of a program you
+give it, and writes the state it is in then; a module that is started from that state
+continues there, without starting the runtime and without loading anything:
+
+```julia
+wasm = Whisk.build(Whisk.kernel(), "out"; exports = ["whisk_eval", "malloc", "free"], trim = :no,
+                   packages = ["MyProgram"])
+started = Whisk.snapshot(wasm, "using MyProgram")       # needs node 26 on the PATH
+names = Whisk.publish(started, "site")
+```
+
+```js
+new JuliaWorker(parts(names.wasm), {
+  files: parts(names.files),
+  snapshot: { memory: parts(names.memory), made: names.made },
+});
+```
+
+The snapshot is the module's memory after the program, its file system, and the list
+of the functions its host had made for it (what interpreted code needs to call C, and
+code that Julia compiled in the module). The module itself is published without its
+data, which the memory holds. That is a larger download than the module alone, by
+about a sixth: the memory also has what loading created.
+
+A snapshot can be taken where nothing is going on: no Julia task waits for anything,
+and no file is open. A program that continues from one finds everything as the
+snapshot's program left it, the state of the random number generators included, so it
+should call `Random.seed!()` first. The export of a Bonito app and the notebook example
+both start from a snapshot taken after their `using`.
 
 ## Example: a notebook with plots
 

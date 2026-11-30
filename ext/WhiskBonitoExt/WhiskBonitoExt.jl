@@ -181,7 +181,8 @@ end
 function WhiskBonito.build_page(html_file::AbstractString, script::AbstractString, app::App;
                                 loaded::Vector{Base.PkgId}, project::AbstractString = Base.active_project(),
                                 builddir::AbstractString = Whisk.builddir(project), jobs::Integer = 3,
-                                part_size::Integer = 20 * 2^20, compiler::Bool = false, preview::Bool = true)
+                                part_size::Integer = 20 * 2^20, compiler::Bool = false, preview::Bool = true,
+                                snapshot::Bool = true)
     builddir = mkpath(abspath(builddir))
     packages = program_packages(builddir, abspath(script), project, loaded)
     environment = program_environment(builddir, project, packages)
@@ -191,15 +192,31 @@ function WhiskBonito.build_page(html_file::AbstractString, script::AbstractStrin
                        trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(), project = environment,
                        compiler)
     site = mkpath(dirname(abspath(html_file)))
-    Whisk.publish(wasm, site; part_size)
-    Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)
+    # (what an earlier export left of the module, which may have been in another form)
+    name = first(splitext(basename(wasm)))
+    foreach(file -> startswith(file, name * ".") && rm(joinpath(site, file)), readdir(site))
+    # Most of what a page does before it shows the app is loading the app's packages:
+    # with a snapshot that is done here, once, and the page continues from there.
+    if snapshot
+        started = Whisk.snapshot(wasm, "using WhiskAppCompiled; GC.gc()")
+        names = Whisk.publish(started, site; part_size)
+        from = "{ memory: parts('$(names.memory)'), made: '$(names.made)' }"
+        # (every page continues from the same state: its random numbers have to be its own)
+        program = "import Random; Random.seed!(); WhiskAppCompiled.serve()"
+    else
+        names = (wasm = basename(Whisk.publish(wasm, site; part_size)),
+                 files = basename(Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)))
+        from = "undefined"
+        program = "using WhiskAppCompiled; WhiskAppCompiled.serve()"
+    end
     # The page as it is without Julia, to look at until Julia has started: Bonito's own
     # export of it, one file with everything in it.
     preview && Bonito.export_static(joinpath(site, "preview.html"), app)
     frame = """<iframe id="preview" src="preview.html" title="A still copy of the page, shown while Julia loads"></iframe>"""
     title = replace(app.title, '&' => "&amp;", '<' => "&lt;", '>' => "&gt;")
     page = replace(read(joinpath(@__DIR__, "page.html"), String),
-                   "__TITLE__" => title, "__PROGRAM__" => "using WhiskAppCompiled; WhiskAppCompiled.serve()",
+                   "__TITLE__" => title, "__PROGRAM__" => program,
+                   "__WASM__" => names.wasm, "__FILES__" => names.files, "__SNAPSHOT__" => from,
                    "__LAYOUT__" => (preview ? "preview" : "plain"), "__PREVIEW__" => (preview ? frame : ""))
     write(html_file, page)
     cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)

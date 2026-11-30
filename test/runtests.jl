@@ -311,6 +311,22 @@ try
             @testset "$cell" for (cell, result, wanted) in zip(cells, evaluate(wasm), expected)
                 @test result == wanted
             end
+            # A module that continues from a snapshot of one that had already done
+            # something: what that one defined, loaded and had the host make for it (the
+            # function behind a `ccall` of interpreted code, a C function made of a Julia
+            # function) is there, and the answers are those of a module that did it itself.
+            before = "using Dates; kept = [1, 2, 3]; double(x) = 2x; ccall(:strlen, Csize_t, (Cstring,), \"before\"); " *
+                     "triple(x::Cint)::Cint = x * Cint(3); tripled = @cfunction(triple, Cint, (Cint,)); ccall(tripled, Cint, (Cint,), 5)"
+            after = ["kept, double(21)", "string(Date(2026, 1, 2) + Day(40))", "ccall(:strlen, Csize_t, (Cstring,), \"afterwards\")",
+                     "ccall(tripled, Cint, (Cint,), 7)", "task = @async (sleep(0.02); 42); fetch(task)",
+                     "path = joinpath(mktempdir(), \"note.txt\"); write(path, \"kept\"); read(path, String)",
+                     "import Random; Random.seed!(); 0 <= rand() < 1"]
+            cell_runner = joinpath(@__DIR__, "cell.mjs")
+            continued(module_file) = percent_decode.(readlines(`$node $cell_runner --encoded $(Whisk.snapshot(module_file, before).wasm) $after`))
+            in_one_go(module_file) = percent_decode.(readlines(`$node $cell_runner --encoded $module_file $before $after`))[2:end]
+            @testset "continued from a snapshot: $cell" for (cell, result, wanted) in zip(after, continued(wasm), in_one_go(wasm))
+                @test result == wanted
+            end
             # The same image in a module with Julia's code generator and LLVM in it: what the
             # image has no compiled version of is compiled when it is first called, where the
             # module above interprets it. Only the link differs. (A runtime built in a
@@ -323,6 +339,11 @@ try
                 # compiled, and not interpreted: a million calls in well under a second
                 timed = "fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2); fib(15); seconds = @elapsed fib(25); seconds < 1"
                 @test only(percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $compiling $timed`))) == "true"
+                # code that was compiled before a snapshot is part of it
+                compiled = Whisk.snapshot(compiling, "fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2); fib(15)")
+                @test contains(read(compiled.made, String), "\"load\"")
+                still_fast = "seconds = @elapsed(result = fib(25)); (result, seconds < 1)"
+                @test only(percent_decode.(readlines(`$node $cell_runner --encoded $(compiled.wasm) $still_fast`))) == "(75025, true)"
             else
                 @info "no compiler for the runtime of Julia $VERSION: the cells are not run in a module that compiles"
             end

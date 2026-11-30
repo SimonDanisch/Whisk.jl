@@ -458,7 +458,7 @@ function compile_recorded(loaded::Module, file::AbstractString)
 end
 
 """
-    build_page(html_file, script, app; loaded, builddir, jobs, part_size, compiler, preview) -> html_file
+    build_page(html_file, script, app; loaded, builddir, jobs, part_size, compiler, preview, snapshot) -> html_file
 
 Build the page of `app`, which `script` exports, with `html_file` as its document.
 `loaded` are the packages the script had loaded when it exported the app. The build is
@@ -471,7 +471,7 @@ const WHISK = Base.PkgId(Base.UUID("5b8e3c11-c6c3-4a7d-9b5d-6f1d2c8e7a01"), "Whi
 
 """
     Bonito.export_static(html_file, app; connection = WhiskConnection())
-    Bonito.export_static(html_file, app, WhiskConnection(); builddir, jobs, part_size, compiler, preview)
+    Bonito.export_static(html_file, app, WhiskConnection(); builddir, jobs, part_size, compiler, preview, snapshot)
 
 Export `app` as a page that needs no server and still has Julia behind it: the Julia
 side of the app runs in the page, in a WebAssembly module. `html_file` is the page's
@@ -495,6 +495,11 @@ Until Julia has started, the page shows a still copy of the app, `preview.html` 
 it: Bonito's ordinary static export of the same app, which looks like the app and does
 not answer (it answers by itself where the app records states with `record_states`).
 `preview = false` leaves it out, and the page then says that it is loading.
+
+The page starts from a snapshot: the build runs the module once (in node, version 26
+or newer, which has to be on the `PATH`) up to where the app's packages are loaded, and
+the page continues from that state, which saves it the seconds that loading them
+takes. `snapshot = false` builds a page that loads them itself, and needs no node.
 
 `compiler = true` puts Julia's compiler into the module: code that the build did not
 see is then compiled in the page, where it is interpreted otherwise.

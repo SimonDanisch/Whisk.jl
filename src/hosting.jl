@@ -92,3 +92,78 @@ function publish(file::AbstractString, directory::AbstractString; part_size::Int
         """)
     return list
 end
+
+"""
+    Snapshot(wasm, memory, files, made)
+
+The files of a module that has already started ([`snapshot`](@ref)): the module
+without its data, its memory, its file system as an archive, and the list of what its
+host had made for it.
+"""
+struct Snapshot
+    wasm::String
+    memory::String
+    files::String
+    made::String
+end
+
+"""
+    snapshot(wasm, program; entry = "whisk_eval") -> Snapshot
+
+Start the module `wasm`, run the Julia code `program` in it, and write the state it is
+in then, for other modules to start from: they continue where this one stopped,
+without starting the runtime and without doing what `program` did.
+
+    started = Whisk.snapshot(wasm, "using MyProgram")
+    Whisk.publish(started, "site")
+
+What a page does before it shows anything is mostly this: it loads its packages, and
+loading a package image means checking every method of it against all that is loaded.
+For a page with Makie that takes seconds, in every visit; from a snapshot it takes the
+time of copying the memory.
+
+`entry` is the module's function that evaluates text (the one of [`kernel`](@ref)).
+The module is run by node, version 26 or newer, which has to be on the `PATH`; the
+files of the module's file system are expected next to it (`<name>.tar`, as `build`
+writes them). The snapshot is written next to the module as `<name>.snapshot.*`, and
+only when the module, its files or the program have changed.
+
+`program` should end where nothing is going on: a snapshot cannot be taken while a
+Julia task waits for something or a file is open. And it should not make what must be
+new for every visitor: a program that continues from a snapshot draws the same random
+numbers as any other one that does, until it calls `Random.seed!()`.
+"""
+function snapshot(wasm::AbstractString, program::AbstractString; entry::AbstractString = "whisk_eval")
+    node = Sys.which("node")
+    node === nothing &&
+        error("a snapshot is made by running the module, which takes node (26 or newer) on the PATH")
+    files = first(splitext(wasm)) * ".tar"
+    prefix = first(splitext(wasm)) * ".snapshot"
+    started = Snapshot(prefix * ".wasm", prefix * ".memory", prefix * ".tar", prefix * ".made.json")
+    scripts = [joinpath(pkgdir(Whisk), "js", name) for name in ("snapshot.mjs", "whisk.mjs")]
+    inputs = string(hash((mtime(wasm), mtime(files), program, entry, read.(scripts, String)...)))
+    stamp = prefix * ".made-from"
+    outputs = (started.wasm, started.memory, started.files, started.made)
+    isfile(stamp) && read(stamp, String) == inputs && all(isfile, outputs) && return started
+    rm(stamp; force = true)
+    success(run(ignorestatus(`$node $(first(scripts)) $wasm $files $entry $program $prefix`))) ||
+        error("the snapshot of $wasm could not be made (the messages of the module are above)")
+    write(stamp, inputs)
+    return started
+end
+
+"""
+    publish(started::Snapshot, directory; part_size = 20 * 2^20, level = 6) -> NamedTuple
+
+Write the files of a snapshot into `directory` for a static host, the large ones in
+parts as `publish` writes any file. Returns the names the loader is given:
+
+```js
+new JuliaWorker(parts(wasm), { files: parts(files), snapshot: { memory: parts(memory), made } });
+```
+"""
+function publish(started::Snapshot, directory::AbstractString; options...)
+    lists = map(file -> basename(publish(file, directory; options...)), (started.wasm, started.memory, started.files))
+    cp(started.made, joinpath(mkpath(directory), basename(started.made)); force = true)
+    return (wasm = lists[1], memory = lists[2], files = lists[3], made = basename(started.made))
+end

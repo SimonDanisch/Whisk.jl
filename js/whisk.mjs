@@ -202,6 +202,63 @@ export class FileSystem {
       offset += 512 + Math.ceil(size / 512) * 512;
     }
   }
+
+  /**
+   * All files and directories as a tar archive, which `unpack` reads: the state of the
+   * file system, to start another module with (see `instantiate`, `snapshot`). Times
+   * are not kept; `unpack` gives every file the same one.
+   */
+  pack() {
+    const encoder = new TextEncoder();
+    const blocks = [];
+    const header = (name, size, type) => {
+      const block = new Uint8Array(512);
+      const put = (text, offset, length) => block.set(encoder.encode(text).subarray(0, length), offset);
+      put(name, 0, 100);
+      put(type === '5' ? '0000755' : '0000644', 100, 8);
+      put('0000000', 108, 8);
+      put('0000000', 116, 8);
+      put(size.toString(8).padStart(11, '0'), 124, 12);
+      put('00000000001', 136, 12);
+      block.fill(0x20, 148, 156);                         // the checksum counts as spaces
+      put(type, 156, 1);
+      put('ustar', 257, 6);
+      put('00', 263, 2);
+      put(block.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0') + '\0 ', 148, 8);
+      return block;
+    };
+    const padded = (bytes) => {
+      const whole = new Uint8Array(Math.ceil(bytes.length / 512) * 512);
+      whole.set(bytes);
+      return whole;
+    };
+    const add = (path, node) => {
+      const type = node.entries ? '5' : '0';
+      const name = encoder.encode(node.entries ? `${path}/` : path);
+      if (name.length > 100) {
+        // a name too long for the header goes into an entry of its own before it
+        const long = new Uint8Array(name.length + 1);
+        long.set(name);
+        blocks.push(header('././@LongLink', long.length, 'L'), padded(long));
+      }
+      const size = node.entries ? 0 : node.size;
+      blocks.push(header(node.entries ? `${path}/` : path, size, type));
+      if (node.entries) {
+        for (const [entry, child] of node.entries) add(`${path}/${entry}`, child);
+      } else {
+        blocks.push(padded(node.data.subarray(0, node.size)));
+      }
+    };
+    for (const [entry, child] of this.root.entries) add(entry, child);
+    blocks.push(new Uint8Array(1024));                    // the end of an archive
+    const archive = new Uint8Array(blocks.reduce((sum, block) => sum + block.length, 0));
+    let offset = 0;
+    for (const block of blocks) {
+      archive.set(block, offset);
+      offset += block.length;
+    }
+    return archive;
+  }
 }
 
 /**
@@ -210,9 +267,9 @@ export class FileSystem {
  *
  * `output(fd, text)` receives what Julia writes to stdout (1) and stderr (2), `files`
  * is the module's file system, mounted as `/`, and `environment` its environment
- * variables.
+ * variables. `open` is filled with the files the module has open, by descriptor.
  */
-function wasiImports(getMemory, output, files, environment) {
+function wasiImports(getMemory, output, files, environment, open) {
   const view = () => new DataView(getMemory().buffer);
   const bytes = (pointer, length) => new Uint8Array(getMemory().buffer, Number(pointer), Number(length));
   const decoder = new TextDecoder();
@@ -223,7 +280,7 @@ function wasiImports(getMemory, output, files, environment) {
   // Open files. 0-2 are the standard streams; 3 is the root directory, which the libc
   // finds by asking for "preopened" directories and resolves every path against.
   const ROOT = 3;
-  const open = new Map([[ROOT, { node: files.root, position: 0, append: false }]]);
+  open.set(ROOT, { node: files.root, position: 0, append: false });
   let nextDescriptor = ROOT + 1;
   const descriptor = (fd) => {
     const entry = open.get(fd);
@@ -563,6 +620,11 @@ const TASK_FINISHED = Symbol('Julia task finished');
  *   start      begins a new execution (set once the module is instantiated)
  *   exports    the module's exports (set once the module is instantiated)
  *   onmessage  receives the messages Julia posts to the host
+ *   made       what was added to the function table since the module started, in order
+ *
+ * The functions the host makes for the module (`make`) are part of its state as much as
+ * its memory is: the memory holds their addresses. A module that starts from a
+ * snapshot gets them made again, in the same order and so at the same places.
  */
 function hostImports(host) {
   // A private word of shared memory to sleep on; nobody ever notifies it. Shared memory
@@ -618,28 +680,75 @@ function hostImports(host) {
   // module's memory). Returns the trampoline's index in the function table, which is
   // what a C function pointer is.
   const decoder = new TextDecoder();
+  const make = {
+    trampoline(letters) {
+      const { memory, __indirect_function_table: table } = host.exports;
+      const module = new WebAssembly.Module(trampolineModule(letters, wideTable(table)));
+      const instance = new WebAssembly.Instance(module, { env: { memory, table } });
+      return appendToTable(table, instance.exports.call);
+    },
+    callback(letters, record, invoke, getStackPointer, setStackPointer) {
+      const { memory, __indirect_function_table: table } = host.exports;
+      const module = new WebAssembly.Module(
+        callbackModule(letters, BigInt(record), invoke, getStackPointer, setStackPointer, wideTable(table)));
+      const instance = new WebAssembly.Instance(module, { env: { memory, table } });
+      return appendToTable(table, instance.exports.call);
+    },
+    reserve(count) {
+      const table = host.exports.__indirect_function_table;
+      return BigInt(table.grow(wideTable(table) ? BigInt(count) : Number(count)));
+    },
+    // `places` lists, for the functions the module imports, where they are in the
+    // table. An empty slot belongs to a function that is still being compiled; the
+    // module refers to it by its address only, so anything will do for the import.
+    load(bytes, places) {
+      const { memory, __indirect_function_table: table } = host.exports;
+      const module = new WebAssembly.Module(bytes);
+      const env = {};
+      let next = 0;
+      for (const { name, kind } of WebAssembly.Module.imports(module)) {
+        if (kind === 'function') {
+          const place = BigInt(places[next++]);
+          env[name] = table.get(wideTable(table) ? place : Number(place)) ??
+            (() => { throw new Error(`${name} was called before it was loaded`); });
+        } else if (kind === 'memory') {
+          env[name] = memory;
+        } else if (kind === 'table') {
+          env[name] = table;
+        } else {
+          // the stack pointer, and the tag of the exception that longjmp is made of
+          if (!(name in host.exports))
+            throw new Error(`the Julia module does not export ${name}`);
+          env[name] = host.exports[name];
+        }
+      }
+      new WebAssembly.Instance(module, { env });
+    },
+  };
+  // Make what `step` says ([kind, arguments...]), and remember it.
+  host.make = (step) => {
+    const result = make[step[0]](...step.slice(1));
+    host.made.push(step);
+    return result;
+  };
+  const needsTable = (what) => {
+    if (!host.exports.__indirect_function_table)
+      throw new Error(`this module was not built to ${what} (its function table is not exported)`);
+  };
   function trampoline(signature, length) {
-    const { memory, __indirect_function_table: table } = host.exports;
-    if (!table)
-      throw new Error('this module was not built to make foreign calls from interpreted code (its function table is not exported)');
-    const letters = decoder.decode(new Uint8Array(memory.buffer, Number(signature), Number(length)));
-    const module = new WebAssembly.Module(trampolineModule(letters, wideTable(table)));
-    const instance = new WebAssembly.Instance(module, { env: { memory, table } });
-    return appendToTable(table, instance.exports.call);
+    needsTable('make foreign calls from interpreted code');
+    const letters = decoder.decode(new Uint8Array(host.exports.memory.buffer, Number(signature), Number(length)));
+    return host.make(['trampoline', letters]);
   }
 
   // The interpreter makes a C function out of a Julia function (`@cfunction`): of the
   // type `signature`, calling the runtime's `invoke` for the callback `record`. Returns
   // its index in the function table.
   function callback(signature, length, record, invoke, getStackPointer, setStackPointer) {
-    const { memory, __indirect_function_table: table } = host.exports;
-    if (!table)
-      throw new Error('this module was not built to make C functions from interpreted code (its function table is not exported)');
-    const letters = decoder.decode(new Uint8Array(memory.buffer, Number(signature), Number(length)));
-    const module = new WebAssembly.Module(
-      callbackModule(letters, record, Number(invoke), Number(getStackPointer), Number(setStackPointer), wideTable(table)));
-    const instance = new WebAssembly.Instance(module, { env: { memory, table } });
-    return appendToTable(table, instance.exports.call);
+    needsTable('make C functions from interpreted code');
+    const letters = decoder.decode(new Uint8Array(host.exports.memory.buffer, Number(signature), Number(length)));
+    // (`record` is an address: kept as text, which a snapshot can be written with)
+    return host.make(['callback', letters, String(record), Number(invoke), Number(getStackPointer), Number(setStackPointer)]);
   }
 
   // Julia posts a message to the host (WhiskHost.post): the bytes are copied out of the
@@ -668,38 +777,14 @@ function hostImports(host) {
   // table for its functions and returns the index of the first slot; the module puts
   // them there itself when it is instantiated.
   function reserve(count) {
-    const table = host.exports.__indirect_function_table;
-    if (!table)
-      throw new Error('this module was not built to load code at run time (its function table is not exported)');
-    return BigInt(table.grow(wideTable(table) ? count : Number(count)));
+    needsTable('load code at run time');
+    return host.make(['reserve', String(count)]);
   }
-  // `functions` lists, for the functions the module imports, where they are in the
-  // table. An empty slot belongs to a function that is still being compiled; the module
-  // refers to it by its address only, so anything will do for the import.
   function load(bytes, length, functions, count) {
-    const { memory, __indirect_function_table: table } = host.exports;
+    const { memory } = host.exports;
     try {
-      const module = new WebAssembly.Module(new Uint8Array(memory.buffer, Number(bytes), Number(length)));
-      const places = new BigUint64Array(memory.buffer, Number(functions), Number(count));
-      const env = {};
-      let next = 0;
-      for (const { name, kind } of WebAssembly.Module.imports(module)) {
-        if (kind === 'function') {
-          const place = places[next++];
-          env[name] = table.get(wideTable(table) ? place : Number(place)) ??
-            (() => { throw new Error(`${name} was called before it was loaded`); });
-        } else if (kind === 'memory') {
-          env[name] = memory;
-        } else if (kind === 'table') {
-          env[name] = table;
-        } else {
-          // the stack pointer, and the tag of the exception that longjmp is made of
-          if (!(name in host.exports))
-            throw new Error(`the Julia module does not export ${name}`);
-          env[name] = host.exports[name];
-        }
-      }
-      new WebAssembly.Instance(module, { env });
+      const places = Array.from(new BigUint64Array(memory.buffer, Number(functions), Number(count)), String);
+      host.make(['load', new Uint8Array(memory.buffer, Number(bytes), Number(length)).slice(), places]);
       return 0;
     } catch (error) {
       console.error(`Code that Julia compiled could not be loaded: ${error}`);
@@ -910,6 +995,13 @@ function consoleOutput() {
  *        the Julia program declared)
  * @param {boolean} [options.init=true]  start the Julia runtime now; with `false` it
  *        starts on the first call of an exported Julia function
+ * @param {{memory: Uint8Array|AsyncIterable<Uint8Array>, size: number, made: Array}} [options.snapshot]
+ *        the state of a module of the same code that had already started (what its
+ *        `snapshot()` returned, or what `Whisk.snapshot` wrote of it): this one
+ *        continues where that one was, without starting the runtime or loading
+ *        anything again. `files` has to be the file system of that moment (the
+ *        snapshot's `files`, unpacked), and `environment` is what it was then.
+ *        `memory` may arrive in pieces, of `size` bytes in all.
  * @returns {Promise<{instance: WebAssembly.Instance, exports: object, async: object,
  *        memory: WebAssembly.Memory, files: FileSystem, wake: Function}>}
  *   `exports` are the module's functions as plain calls: fastest, but such a call
@@ -919,6 +1011,13 @@ function consoleOutput() {
  *   be called at any time, also while an `async` call is pending, which is how a
  *   program that never returns is talked to.
  *   `wake(handle)` signals the `Base.AsyncCondition` whose handle address is `handle`.
+ *   `snapshot()` is the module's state for `options.snapshot`: `{ memory, size, made,
+ *   files }`, with `files` the file system as an archive. It can be taken between calls
+ *   while no Julia task waits for anything and no file is open: the stack of a waiting
+ *   task is the engine's and cannot be kept. What the host itself holds for the module
+ *   is not part of it (URLs it made, messages on their way), and a program that
+ *   continues from a snapshot draws the same random numbers as every other one that
+ *   does, until it seeds its generators again.
  */
 export async function instantiate(wasm, options = {}) {
   const { output = consoleOutput(), files = new FileSystem(), environment = {}, env = {}, init = true,
@@ -926,13 +1025,14 @@ export async function instantiate(wasm, options = {}) {
   const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
   let memory;
   files.mkdir('/tmp');                 // Julia's tempdir(), which it expects to exist
-  const wasi = wasiImports(() => memory, output, files, environment);
+  const open = new Map();
+  const wasi = wasiImports(() => memory, output, files, environment, open);
   // Any other WASI call the module imports (sockets, polling) is not available.
   for (const imp of WebAssembly.Module.imports(module)) {
     if (imp.module === 'wasi_snapshot_preview1' && !(imp.name in wasi))
       wasi[imp.name] = () => ERRNO.NOSYS;
   }
-  const host = { call: null, suspended: new Map(), wake: null, start: null, exports: null, onmessage };
+  const host = { call: null, suspended: new Map(), wake: null, start: null, exports: null, onmessage, made: [] };
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: wasi, whisk: hostImports(host), env,
   });
@@ -948,8 +1048,21 @@ export async function instantiate(wasm, options = {}) {
       if (error !== TASK_FINISHED) host.call?.reject(error);
     });
   }
-  exports._initialize();
-  if (init) exports.ijl_init_with_image_handle(0n);
+  if (options.snapshot) {
+    await restore(options.snapshot, memory, host);
+  } else {
+    exports._initialize();
+    if (init) exports.ijl_init_with_image_handle(0n);
+  }
+  const snapshot = () => {
+    if (host.call) throw new Error('a snapshot can only be taken between calls');
+    if (host.suspended.size > 0)
+      throw new Error(`${host.suspended.size} Julia tasks are waiting for something: their stacks cannot be part of a snapshot`);
+    // (the root directory is always open)
+    if (open.size > 1) throw new Error(`the module has ${open.size - 1} files open, which a snapshot does not keep`);
+    const bytes = new Uint8Array(memory.buffer).slice();
+    return { memory: bytes, size: bytes.length, made: host.made.slice(), files: files.pack() };
+  };
   const wake = (handle) => {
     exports.uv_async_send(handle);
     host.wake?.();
@@ -962,7 +1075,43 @@ export async function instantiate(wasm, options = {}) {
     exports.whisk_message_deliver(data);
     host.wake?.();
   };
-  return { instance, exports, async: CAN_SUSPEND ? asyncExports(exports, host) : undefined, memory, files, wake, post };
+  return { instance, exports, async: CAN_SUSPEND ? asyncExports(exports, host) : undefined, memory, files, wake, post,
+           snapshot };
+}
+
+// Put a module that was just instantiated into the state of `snapshot`: its memory as
+// it was, and the functions the host had made for it, at the same places in the table.
+async function restore(snapshot, memory, host) {
+  const missing = snapshot.size - memory.buffer.byteLength;
+  if (missing > 0) {
+    const pages = Math.ceil(missing / 65536);
+    memory.grow(growArgument(memory, pages));
+  }
+  if (snapshot.memory instanceof Uint8Array) {
+    new Uint8Array(memory.buffer).set(snapshot.memory);
+  } else {
+    let offset = 0;
+    for await (const piece of snapshot.memory) {
+      new Uint8Array(memory.buffer).set(piece, offset);
+      offset += piece.length;
+    }
+    if (offset !== snapshot.size) throw new Error(`the memory of the snapshot has ${offset} bytes, and it should have ${snapshot.size}`);
+  }
+  // (in a list that was written to a file, code that Julia compiled is base64)
+  const bytes = (text) => Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+  for (const step of snapshot.made)
+    host.make(step.map((part) => (typeof part?.base64 === 'string' ? bytes(part.base64) : part)));
+}
+
+// How many pages to grow `memory` by, as the number its `grow` takes: a BigInt for a
+// 64-bit memory.
+function growArgument(memory, pages) {
+  try {
+    memory.grow(0n);
+    return BigInt(pages);
+  } catch {
+    return pages;
+  }
 }
 
 /**
@@ -1123,6 +1272,10 @@ export class JuliaWorker {
    * @param {boolean} [options.init]  as for `instantiate`
    * @param {Uint8Array|string|object} [options.files]  a tar archive to unpack into the
    *        module's file system, its URL, or `parts(url)`
+   * @param {{memory: string|object, made: string}} [options.snapshot]  where the state
+   *        of an already started module is, to continue from (`Whisk.snapshot`): the URL
+   *        of its memory or `parts(url)`, and the URL of the list of what its host had
+   *        made for it. `wasm` and `files` are then the ones of the snapshot.
    * @param {(received: number, total: number) => void} [options.progress]  told how many
    *        bytes of the files in parts have arrived, and how many there are
    * @param {object} [options.environment]  the module's environment variables
@@ -1162,8 +1315,10 @@ export class JuliaWorker {
       typeof source === 'string' ? new URL(source, here).href :
       typeof source?.parts === 'string' ? parts(new URL(source.parts, here).href) : source;
     /** Resolves when the Julia runtime has started; rejects if it could not. */
+    const snapshot = options.snapshot &&
+      { memory: absolute(options.snapshot.memory), made: absolute(options.snapshot.made) };
     this.ready = this.request({
-      wasm: absolute(wasm), init: options.init ?? true, files: absolute(options.files),
+      wasm: absolute(wasm), init: options.init ?? true, files: absolute(options.files), snapshot,
       environment: options.environment, forwardOutput: options.output !== undefined,
     });
   }
@@ -1246,15 +1401,20 @@ export function serve() {
         progress.told = now;
         self.postMessage({ progress: { received: progress.received, total: progress.total } });
       };
-      const [module, archive] = await Promise.all([
+      // The memory of a snapshot is the largest download, and is asked for at once like
+      // the others. It is read when the module exists, straight into its memory.
+      const memory = data.snapshot && download(data.snapshot.memory, 'application/octet-stream', progress);
+      const [module, archive, made] = await Promise.all([
         remote(data.wasm) ? WebAssembly.compileStreaming(download(data.wasm, 'application/wasm', progress)) : data.wasm,
         remote(data.files) ? download(data.files, 'application/x-tar', progress).then((response) => response.arrayBuffer()) : data.files,
+        data.snapshot && fetch(data.snapshot.made, { cache: 'no-cache' }).then((response) => response.json()),
       ]);
       const files = new FileSystem();
       if (archive) files.unpack(new Uint8Array(archive));
       const output = data.forwardOutput ? (fd, text) => self.postMessage({ output: { fd, text } }) : undefined;
       const onmessage = (message) => self.postMessage({ message }, [message.buffer]);
-      julia = await instantiate(module, { init: data.init, files, environment: data.environment, output, onmessage });
+      const snapshot = made && { memory: (await memory).body, size: made.size, made: made.made };
+      julia = await instantiate(module, { init: data.init, files, environment: data.environment, output, onmessage, snapshot });
       return { value: true };
     }
     const strings = [];

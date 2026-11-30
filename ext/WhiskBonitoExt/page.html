@@ -67,9 +67,12 @@ if (typeof WebAssembly.Suspending !== 'function') {
     'for WebAssembly. Chrome and Edge have it from version 137.';
   progress.remove();
 } else {
-  // the module and its files are served compressed and in parts (Whisk.publish)
-  julia = new JuliaWorker(parts('kernel.wasm.parts.json'), {
-    files: parts('kernel.tar.parts.json'),
+  // The module and its files are served compressed and in parts (Whisk.publish). With a
+  // snapshot they are those of a module that has loaded the app's packages already,
+  // and this one continues from there.
+  julia = new JuliaWorker(parts('__WASM__'), {
+    files: parts('__FILES__'),
+    snapshot: __SNAPSHOT__,
     progress(received, total) {
       progress.value = received / total;
       status.textContent = received < total

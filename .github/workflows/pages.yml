@@ -53,6 +53,10 @@ jobs:
         with:
           version: '1.12.7'
       - uses: julia-actions/cache@v2
+      # the pages start from snapshots, which the build makes by running the modules
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
       - name: Install the example's packages
         run: julia --project=examples/bonitobook -e 'using Pkg; Pkg.instantiate()'
       # In the directory the export below builds in: the two pages have the same base
