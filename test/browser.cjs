@@ -249,7 +249,8 @@ const MESSAGES = `(() => {
   return julia.counted;
 })()`;
 
-// Whether Julia has stopped: the hosts say so in the page, on top of what it shows.
-const STOPPED = `document.body !== null && document.body.innerText.includes('Julia stopped')`;
+// Whether Julia has stopped, or never started: the hosts say so in the page, on top of
+// what it shows.
+const STOPPED = `document.body !== null && /Julia (stopped|could not be loaded)/.test(document.body.innerText)`;
 
 module.exports = { run, openPage, check, pause, colors, difference, MESSAGES, STOPPED };

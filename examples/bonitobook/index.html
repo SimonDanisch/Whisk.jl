@@ -78,26 +78,30 @@ if (typeof WebAssembly.Suspending !== 'function') {
       }
     },
   });
-  // The program runs for as long as the page is open, so its end is a failure: a Julia
-  // error (the text it returns) or a trap of the module. By then the notebook has
-  // replaced this document, so the message goes on top of whatever is shown.
-  const stopped = (reason) => {
-    console.error(`The Julia program stopped: ${reason}`);
+  // What ends the page: `what` happened, for `reason`. The notebook may have replaced
+  // this document by then, so the message goes on top of whatever is shown.
+  const failed = (what, reason) => {
+    console.error(`${what}\n${reason}`);
     const notice = document.createElement('pre');
-    notice.textContent = `Julia stopped, and the notebook no longer answers. Reload the page to start again.\n\n${reason}`;
+    notice.textContent = `${what}\n\n${reason}`;
     notice.style.cssText = 'position: fixed; left: 0; right: 0; bottom: 0; max-height: 40vh; overflow: auto; margin: 0; ' +
       'padding: 0.8rem 1.2rem; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; z-index: 100000; ' +
       'color: #fff; background: #a02020;';
     document.body.append(notice);
   };
-  try {
-    await julia.ready;
+  // (a download that fails on the way is tried again by the loader: this is what is left)
+  const loaded = await julia.ready.then(() => true, (error) => {
+    failed('Julia could not be loaded. Reload the page to try again.', error);
+    return false;
+  });
+  if (loaded) {
     progress.removeAttribute('value');      // from here on: busy, without a known end
     status.textContent = `Julia started after ${seconds()}. Opening the notebook…`;
     const program = '__PROGRAM__';
-    stopped(await julia.call('whisk_eval', [program], 'string'));
-  } catch (error) {
-    stopped(error);
+    // The program runs for as long as the page is open, so its end is a failure: a Julia
+    // error (the text it returns) or a trap of the module.
+    const stopped = (reason) => failed('Julia stopped, and the notebook no longer answers. Reload the page to start again.', reason);
+    await julia.call('whisk_eval', [program], 'string').then(stopped, stopped);
   }
 }
 </script>

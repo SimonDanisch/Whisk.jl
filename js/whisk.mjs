@@ -1155,42 +1155,121 @@ function answered(request, milliseconds = 3000) {
 }
 
 /**
- * The bytes of `part` of a file in parts, whose list is at the URL `base`: from `store`
- * if the part is there, else downloaded, checked against the hash its list gives it,
- * and put there. A part is kept under its hash, so one that changed is not found, and
- * one that did not change is never downloaded again.
+ * A download that failed in a way that may be over a moment later: the server could not
+ * answer just now, or nothing arrived any more. (`fetch` reports a connection that
+ * failed or ended with a `TypeError`, which is taken the same way.)
  */
-async function partBytes(part, base, store, progress) {
-  const arrived = (count) => {
-    progress.received += count;
-    progress.report?.();
+class Interrupted extends Error {}
+
+/**
+ * The response to `fetch(url, options)`. One that is not a success is an error: an
+ * `Interrupted` if the server may well answer the next time.
+ */
+async function requested(url, options) {
+  const response = await fetch(url, options);
+  if (response.ok) return response;
+  const briefly = [408, 425, 429, 500, 502, 503, 504].includes(response.status);
+  throw new (briefly ? Interrupted : Error)(`${response.url}: ${response.status} ${response.statusText}`);
+}
+
+// Count `bytes` that arrived for a download in `progress`, and tell about it.
+function count(progress, bytes) {
+  progress.received += bytes;
+  progress.heard = performance.now();
+  progress.report?.();
+}
+
+// Watch the try of a download that `control` can give up, one of those that count in
+// `progress`: when nothing has arrived for any of them for `quiet` milliseconds, they
+// are all given up, at the same moment. (Each on its own would not do: a server sends
+// the files a page asked for at once one after the other, so most of them wait for a
+// long time while all is well, and of several that are stuck each would be found only
+// after the one before it had arrived.) Returns the function that ends the watch.
+function watch(progress, control, quiet) {
+  progress.heard = performance.now();
+  progress.open ??= new Set();
+  progress.open.add(control);
+  progress.watching ??= setInterval(() => {
+    const silent = performance.now() - progress.heard;
+    if (silent <= quiet) return;
+    for (const open of progress.open) open.abort(new Interrupted(`nothing arrived for ${(silent / 1000).toFixed(1)} s`));
+  }, Math.min(1000, quiet / 4));
+  return () => {
+    progress.open.delete(control);
+    if (progress.open.size > 0) return;
+    clearInterval(progress.watching);
+    progress.watching = undefined;
   };
+}
+
+/**
+ * What `attempt(signal, arrived)` resolves to: one try to download `name`, which gives
+ * `signal` to its `fetch` and calls `arrived(bytes)` for what it gets. A try that fails
+ * in a way that may be over a moment later is repeated, `tries` times in all: the
+ * connection failed or ended, or the server could not answer just now. So is a try
+ * during which nothing arrives for `quiet` milliseconds, neither for it nor for any
+ * other download that counts in `progress` (`watch`): a connection can stay open and
+ * silent without end, and a page that waits for it does so too.
+ */
+async function persistently(attempt, progress, name, { tries = 4, quiet = 15000 } = {}) {
+  for (let number = 1; ; number++) {
+    const control = new AbortController();
+    const unwatch = watch(progress, control, quiet);
+    let counted = 0;
+    let failure;
+    try {
+      return await attempt(control.signal, (bytes) => { counted += bytes; count(progress, bytes); });
+    } catch (error) {
+      // (a try that was given up fails with an error of the engine's: the reason is this one's)
+      failure = control.signal.aborted ? control.signal.reason : error;
+    } finally {
+      unwatch();
+    }
+    // what this try counted has not arrived after all
+    progress.received -= counted;
+    progress.report?.();
+    if (!(failure instanceof Interrupted || failure instanceof TypeError)) throw failure;
+    if (number === tries) throw new Error(`${name} could not be downloaded in ${tries} tries: ${failure.message}`, { cause: failure });
+    console.warn(`Whisk: ${name} is downloaded again: ${failure.message}`);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(quiet, 500 * 2 ** (number - 1))));
+  }
+}
+
+/**
+ * The bytes of `part` of a file in parts, whose list is at the URL `base`: from `store`
+ * if the part is there, else downloaded (`persistently`, with `options`), checked
+ * against the hash its list gives it, and put there. A part is kept under its hash, so
+ * one that changed is not found, and one that did not change is never downloaded again.
+ */
+async function partBytes(part, base, store, progress, options) {
   const url = new URL(part.name, base);
   // a list written by an older Whisk gives no hashes: its parts are downloaded each time
   if (part.hash) url.search = part.hash;
   const kept = part.hash && store ? await answered(store.match(url)) : undefined;
   if (kept) {
     const bytes = new Uint8Array(await kept.arrayBuffer());
-    arrived(bytes.length);
+    count(progress, bytes.length);
     return bytes;
   }
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`${response.url}: ${response.status} ${response.statusText}`);
-  const bytes = new Uint8Array(part.size);
-  let length = 0;
-  for (const reader = response.body.getReader(); ;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (length + value.length > bytes.length) throw new Error(`${response.url} is larger than its list says`);
-    bytes.set(value, length);
-    length += value.length;
-    arrived(value.length);
-  }
-  if (!part.hash) return bytes.subarray(0, length);
-  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes.subarray(0, length))),
+  const bytes = await persistently(async (signal, arrived) => {
+    const response = await requested(url, { signal });
+    const bytes = new Uint8Array(part.size);
+    let length = 0;
+    for (const reader = response.body.getReader(); ;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.length > bytes.length) throw new Error(`${url} is larger than its list says`);
+      bytes.set(value, length);
+      length += value.length;
+      arrived(value.length);
+    }
+    return bytes.subarray(0, length);
+  }, progress, part.name, options);
+  if (!part.hash) return bytes;
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
                             (byte) => byte.toString(16).padStart(2, '0')).join('');
   // the page was published again between the download of the list and of this part
-  if (digest !== part.hash) throw new Error(`${response.url} is not the file its list names: load the page again`);
+  if (digest !== part.hash) throw new Error(`${url} is not the file its list names: load the page again`);
   // not waited for: the part is used whether or not the store takes it
   store?.put(url, new Response(bytes, { headers: { 'Content-Type': 'application/octet-stream' } }))
     .catch((error) => console.warn(`Whisk: ${part.name} is not kept for the next visit: ${error}`));
@@ -1221,11 +1300,25 @@ async function forgetOldParts(parts, base, store) {
  * their sizes are added to `total` as soon as their list is known, what has arrived
  * (or was read from the store) to `received`. `progress.report?.()` is called after
  * every change.
+ *
+ * A part whose download fails on the way, or stops arriving, is downloaded again:
+ * `options` are `{ tries, quiet }`, how often at most (4) and after how many
+ * milliseconds without anything arriving (15000).
  */
-export async function download(source, type, progress = { received: 0, total: 0 }) {
+export async function download(source, type, progress = { received: 0, total: 0 }, options = {}) {
   if (typeof source === 'string') return fetch(source);
-  const { list, pending } = await requestParts(source, progress);
+  const { list, pending } = await requestParts(source, progress, options);
   return new Response(inOrder(list, pending), { headers: { 'Content-Type': type } });
+}
+
+// What `use` makes of the Response that `download` resolves to. If a part of the file
+// fails, so does this, with the error of the part: the reader of a response reports a
+// body that failed in words of its own, which do not say what happened.
+async function downloaded(source, type, progress, use) {
+  if (typeof source === 'string') return use(await fetch(source));
+  const { list, pending } = await requestParts(source, progress);
+  const failed = new Promise((_, reject) => pending.forEach((part) => part.catch(reject)));
+  return Promise.race([use(new Response(inOrder(list, pending), { headers: { 'Content-Type': type } })), failed]);
 }
 
 // The file that `list` describes, as one stream, from the `pending` bytes of its parts.
@@ -1271,16 +1364,15 @@ function decompressed(bytes, compression) {
 
 // The list of the file in parts `source`, and its parts, all asked for at once:
 // `{ list, pending }`, with a promise of the bytes of each part.
-async function requestParts(source, progress) {
+async function requestParts(source, progress, options = {}) {
   // the list says what the file is now, so it is never taken from the HTTP cache unchecked
-  const listed = await fetch(source.parts, { cache: 'no-cache' });
-  if (!listed.ok) throw new Error(`${source.parts}: ${listed.status} ${listed.statusText}`);
-  const list = await listed.json();
+  const list = await persistently(async (signal) => (await requested(source.parts, { cache: 'no-cache', signal })).json(),
+                                  progress, source.parts, options);
   progress.total += list.parts.reduce((sum, part) => sum + part.size, 0);
   progress.report?.();
   const base = new URL(source.parts, globalThis.location?.href);
   const store = await partStore();
-  const pending = list.parts.map((part) => partBytes(part, base, store, progress));
+  const pending = list.parts.map((part) => partBytes(part, base, store, progress, options));
   // a part that fails is reported when its turn comes
   pending.forEach((part) => part.catch(() => {}));
   if (store && list.parts.every((part) => part.hash)) {
@@ -1299,9 +1391,10 @@ async function requestParts(source, progress) {
  * memory of a module, which has to be compiled first.
  *
  * Parts that were compressed on their own (`Whisk.publish` with `apart`) are
- * decompressed side by side, each to its own place in `target`.
+ * decompressed side by side, each to its own place in `target`. `progress` and
+ * `options` are those of `download`.
  */
-export function beginDownload(source, progress = { received: 0, total: 0 }) {
+export function beginDownload(source, progress = { received: 0, total: 0 }, options = {}) {
   const copy = async (stream, target, offset) => {
     for await (const piece of stream) {
       target.set(piece, offset);
@@ -1314,10 +1407,10 @@ export function beginDownload(source, progress = { received: 0, total: 0 }) {
     response.catch(() => {});
     return async (target) => { await copy((await response).body, target, 0); };
   }
-  const requested = requestParts(source, progress);
-  requested.catch(() => {});
+  const asked = requestParts(source, progress, options);
+  asked.catch(() => {});
   return async (target) => {
-    const { list, pending } = await requested;
+    const { list, pending } = await asked;
     if (!list.apart) {
       await copy(inOrder(list, pending), target, 0);
       return;
@@ -1548,9 +1641,10 @@ export function serve() {
       // the others. It is read when the module exists, straight into its memory.
       const memory = data.snapshot && beginDownload(data.snapshot.memory, progress);
       const [module, archive, made] = await Promise.all([
-        remote(data.wasm) ? WebAssembly.compileStreaming(download(data.wasm, 'application/wasm', progress)) : data.wasm,
-        remote(data.files) ? download(data.files, 'application/x-tar', progress).then((response) => response.arrayBuffer()) : data.files,
-        data.snapshot && fetch(data.snapshot.made, { cache: 'no-cache' }).then((response) => response.json()),
+        remote(data.wasm) ? downloaded(data.wasm, 'application/wasm', progress, (response) => WebAssembly.compileStreaming(response)) : data.wasm,
+        remote(data.files) ? downloaded(data.files, 'application/x-tar', progress, (response) => response.arrayBuffer()) : data.files,
+        data.snapshot && persistently(async (signal) => (await requested(data.snapshot.made, { cache: 'no-cache', signal })).json(),
+                                      progress, data.snapshot.made),
       ]);
       const files = new FileSystem();
       if (archive) files.unpack(new Uint8Array(archive));

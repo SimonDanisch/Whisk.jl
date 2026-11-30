@@ -385,7 +385,10 @@ const julia = new JuliaWorker(parts('kernel.wasm.parts.json'), {
 ```
 
 The loader requests the parts side by side, and decompresses and compiles the module
-while they arrive.
+while they arrive. A part whose download fails on the way is downloaded again, up to
+four times: when the connection ends, when the server answers that it cannot just now,
+and when nothing has arrived for 15 seconds, for which a page would otherwise wait
+without end.
 
 A page that is opened again downloads only the two lists. The list gives every part
 its SHA-256, and the loader keeps the parts it downloaded in the browser's Cache

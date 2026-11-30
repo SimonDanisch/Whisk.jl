@@ -136,6 +136,13 @@ try
             @test parse(Int, fields[1]) == filesize(original)
             @test fields[2] == bytes2hex(open(sha256, original))
             @test fields[3] == fields[4] == string(sum(name -> filesize(joinpath(site, name)), pieces))
+            # A server that once answers 503, ends the connection or goes silent, for the
+            # list and for every part, delays the download and changes nothing else: each
+            # file is asked for a second time. One that never serves a part ends it.
+            download(trouble) = pipeline(ignorestatus(`$node $(joinpath(@__DIR__, "parts.mjs")) $site $(basename(apart)) $(isempty(how) ? String[] : [how]) $trouble`); stderr = devnull)
+            @test fields[5] == "1"
+            @test split(readchomp(download("flaky")), '\t') == [fields[1:4]; "2"]
+            @test !success(download("broken"))
         end
         # publishing a smaller file again leaves no parts of the larger one behind
         write(original, "small")
