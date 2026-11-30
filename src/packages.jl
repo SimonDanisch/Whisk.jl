@@ -87,12 +87,17 @@ Julia does this itself, in a process on that system image; see
 the usual ones, and the bitcode to `outdir/bitcode`. Both are kept: a package that has
 not changed is not compiled again. Up to `jobs` packages are compiled at the same time
 (the largest ones take a few GB each), fewer on a machine that is short of memory.
+
+Julia keeps several cache files of a package, each for the versions of its dependencies
+it was compiled against, and goes back to an older one when the environment does. The
+bitcode of each is kept under the name of its cache file ([`bitcode_archive`](@ref)).
 """
 function precompile_packages(packages::AbstractVector{<:AbstractString}, sysimage::AbstractString,
                              outdir::AbstractString; project::Union{Nothing,AbstractString} = Base.active_project(),
                              jobs::Integer = 4)
     depot = mkpath(joinpath(outdir, "depot"))
     bitcode = mkpath(joinpath(outdir, "bitcode"))
+    drop_images_without_bitcode(depot, bitcode)
     listing = joinpath(outdir, "package-images.tsv")
     rm(listing; force = true)
     julia = joinpath(Sys.BINDIR, Base.julia_exename())
@@ -110,13 +115,49 @@ function precompile_packages(packages::AbstractVector{<:AbstractString}, sysimag
     for line in eachline(listing)
         name, uuid, cachefile = split(line, '\t')
         id = Base.PkgId(Base.UUID(uuid), String(name))
-        archive = joinpath(bitcode, string(name, '-', uuid, ".bc.a"))
+        archive = bitcode_archive(bitcode, cachefile)
         isfile(archive) || error("""
             $name was loaded from $cachefile, which was not compiled by this build:
             there is no bitcode for it in $bitcode.""")
         push!(images, PackageImage(id, String(cachefile), archive))
     end
     return images
+end
+
+"""
+    bitcode_archive(bitcode, cachefile) -> path
+
+Where the bitcode of the package image with the cache file `cachefile` is, within the
+directory `bitcode`: the compile that wrote the cache file put it there
+(buildscript/bitcode.jl, `archive_path`).
+"""
+bitcode_archive(bitcode::AbstractString, cachefile::AbstractString) =
+    joinpath(bitcode, basename(dirname(cachefile)), first(splitext(basename(cachefile))) * ".bc.a")
+
+"""
+    drop_images_without_bitcode(depot, bitcode)
+
+Remove the package images of the build's `depot` that have no bitcode in `bitcode`,
+and bitcode that belongs to no cache file. A package image is of use to a build only
+with its bitcode; without it (it was compiled by a Whisk that kept bitcode by package
+name, or its compile was interrupted) Julia would still load it, and the build would
+have nothing to link for it. Removed, it is compiled again.
+"""
+function drop_images_without_bitcode(depot::AbstractString, bitcode::AbstractString)
+    compiled = joinpath(depot, "compiled", "v$(VERSION.major).$(VERSION.minor)")
+    isdir(compiled) || return nothing
+    for package in readdir(compiled; join = true), cachefile in filter(endswith(".ji"), readdir(package; join = true))
+        library = first(splitext(cachefile)) * "." * Libc.Libdl.dlext
+        isfile(library) && !isfile(bitcode_archive(bitcode, cachefile)) && rm.((cachefile, library))
+    end
+    # what a compile wrote and no cache file took: of an interrupted compile, or of an earlier Whisk
+    foreach(rm, filter(isfile, readdir(bitcode; join = true)))
+    # and the bitcode of cache files that Julia has replaced or removed since
+    for package in filter(isdir, readdir(bitcode; join = true)), archive in readdir(package; join = true)
+        cachefile = joinpath(compiled, basename(package), replace(basename(archive), r"\.bc\.a$" => ".ji"))
+        isfile(cachefile) || rm(archive)
+    end
+    return nothing
 end
 
 """

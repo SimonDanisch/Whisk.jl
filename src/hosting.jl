@@ -32,8 +32,18 @@ function gzip(source::AbstractString, target::AbstractString; level::Integer = 6
     return target
 end
 
+"Compress `bytes` in the format of zlib, which a browser reads as `deflate`."
+function deflate(bytes::Vector{UInt8}; level::Integer = 6)
+    compressed = Vector{UInt8}(undef, ccall((:compressBound, libz), Culong, (Culong,), length(bytes)))
+    used = Ref{Culong}(length(compressed))
+    status = ccall((:compress2, libz), Cint, (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong, Cint),
+                   compressed, used, bytes, length(bytes), level)
+    status == 0 || error("zlib could not compress $(length(bytes)) bytes (status $status)")
+    return resize!(compressed, used[])
+end
+
 """
-    publish(file, directory; part_size = 20 * 2^20, level = 6) -> list
+    publish(file, directory; part_size = 20 * 2^20, level = 6, apart = false) -> list
 
 Write `file` into `directory` in the form a static host can serve: compressed with
 gzip (at `level`) and cut into parts of at most `part_size` bytes, named
@@ -53,16 +63,23 @@ In a browser the loader keeps every part it has downloaded (Cache Storage), unde
 hash, and checks what it downloads against the list. A page that is opened again
 fetches the list and reads from there what has not changed since, whatever the host's
 caching headers say.
+
+With `apart` every part is a piece of the file that was compressed on its own
+(`<name>.zz.000`, ...), and the list says where it belongs. Such parts can be
+decompressed side by side and in any order, which is what the loader does with the
+memory of a snapshot: for a file that is wanted as a whole and at once, it is several
+times faster than one stream. They compress a little less well.
 """
 function publish(file::AbstractString, directory::AbstractString; part_size::Integer = 20 * 2^20,
-                 level::Integer = 6)
+                 level::Integer = 6, apart::Bool = false)
     part_size > 0 || throw(ArgumentError("part_size must be positive, got $part_size"))
     mkpath(directory)
     name = basename(file)
     # the parts of an earlier, larger version would stay behind otherwise
     for existing in readdir(directory)
-        startswith(existing, name * ".gz.") && rm(joinpath(directory, existing))
+        (startswith(existing, name * ".gz.") || startswith(existing, name * ".zz.")) && rm(joinpath(directory, existing))
     end
+    apart && return publish_apart(file, directory; part_size, level)
     parts = Tuple{String,Int,String}[]
     mktemp(directory) do compressed, io
         close(io)
@@ -87,6 +104,44 @@ function publish(file::AbstractString, directory::AbstractString; part_size::Int
           "size": $(filesize(file)),
           "parts": [
             $entries
+          ]
+        }
+        """)
+    return list
+end
+
+# Parts that are compressed on their own: pieces of the file, each as large as fits
+# into a part once it is compressed.
+function publish_apart(file::AbstractString, directory::AbstractString; part_size::Integer, level::Integer)
+    name = basename(file)
+    entries = String[]
+    open(file) do input
+        offset = 0
+        # (what compresses to a fifth, as images do, fills a part from the first try)
+        piece = 4 * part_size
+        while offset < filesize(file)
+            seek(input, offset)
+            bytes = read(input, piece)
+            compressed = deflate(bytes; level)
+            if length(compressed) > part_size && length(bytes) > 1
+                piece = length(bytes) ÷ 2
+                continue
+            end
+            part = string(name, ".zz.", lpad(length(entries), 3, '0'))
+            write(joinpath(directory, part), compressed)
+            push!(entries, "{\"name\": \"$(escape_string(part))\", \"size\": $(length(compressed)), " *
+                           "\"hash\": \"$(bytes2hex(sha256(compressed)))\", \"offset\": $offset, \"length\": $(length(bytes))}")
+            offset += length(bytes)
+        end
+    end
+    list = joinpath(directory, name * ".parts.json")
+    write(list, """
+        {
+          "compression": "deflate",
+          "apart": true,
+          "size": $(filesize(file)),
+          "parts": [
+            $(join(entries, ",\n    "))
           ]
         }
         """)
@@ -163,7 +218,10 @@ new JuliaWorker(parts(wasm), { files: parts(files), snapshot: { memory: parts(me
 ```
 """
 function publish(started::Snapshot, directory::AbstractString; options...)
-    lists = map(file -> basename(publish(file, directory; options...)), (started.wasm, started.memory, started.files))
+    # (the memory is wanted as a whole before anything runs: its parts are decompressed side by side)
+    lists = (basename(publish(started.wasm, directory; options...)),
+             basename(publish(started.memory, directory; apart = true, options...)),
+             basename(publish(started.files, directory; options...)))
     cp(started.made, joinpath(mkpath(directory), basename(started.made)); force = true)
     return (wasm = lists[1], memory = lists[2], files = lists[3], made = basename(started.made))
 end

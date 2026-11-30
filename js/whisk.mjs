@@ -995,13 +995,14 @@ function consoleOutput() {
  *        the Julia program declared)
  * @param {boolean} [options.init=true]  start the Julia runtime now; with `false` it
  *        starts on the first call of an exported Julia function
- * @param {{memory: Uint8Array|AsyncIterable<Uint8Array>, size: number, made: Array}} [options.snapshot]
+ * @param {{memory: Uint8Array|AsyncIterable<Uint8Array>|Function, size: number, made: Array}} [options.snapshot]
  *        the state of a module of the same code that had already started (what its
  *        `snapshot()` returned, or what `Whisk.snapshot` wrote of it): this one
  *        continues where that one was, without starting the runtime or loading
  *        anything again. `files` has to be the file system of that moment (the
  *        snapshot's `files`, unpacked), and `environment` is what it was then.
- *        `memory` may arrive in pieces, of `size` bytes in all.
+ *        `memory` may arrive in pieces, of `size` bytes in all, or be a function that
+ *        fills the memory it is given (`beginDownload`).
  * @returns {Promise<{instance: WebAssembly.Instance, exports: object, async: object,
  *        memory: WebAssembly.Memory, files: FileSystem, wake: Function}>}
  *   `exports` are the module's functions as plain calls: fastest, but such a call
@@ -1089,6 +1090,9 @@ async function restore(snapshot, memory, host) {
   }
   if (snapshot.memory instanceof Uint8Array) {
     new Uint8Array(memory.buffer).set(snapshot.memory);
+  } else if (typeof snapshot.memory === 'function') {
+    // (a download that was begun before there was a memory to put it in)
+    await snapshot.memory(new Uint8Array(memory.buffer));
   } else {
     let offset = 0;
     for await (const piece of snapshot.memory) {
@@ -1220,6 +1224,54 @@ async function forgetOldParts(parts, base, store) {
  */
 export async function download(source, type, progress = { received: 0, total: 0 }) {
   if (typeof source === 'string') return fetch(source);
+  const { list, pending } = await requestParts(source, progress);
+  return new Response(inOrder(list, pending), { headers: { 'Content-Type': type } });
+}
+
+// The file that `list` describes, as one stream, from the `pending` bytes of its parts.
+function inOrder(list, pending) {
+  let next = 0;
+  const nextPart = async () => {
+    const bytes = await pending[next];
+    pending[next++] = null;
+    return bytes;
+  };
+  if (!list.apart) {
+    // the parts as they are, one after the other: together they are one compressed file
+    const joined = new ReadableStream({
+      async pull(controller) {
+        if (next === pending.length) return controller.close();
+        controller.enqueue(await nextPart());
+      },
+    });
+    return list.compression ? joined.pipeThrough(new DecompressionStream(list.compression)) : joined;
+  }
+  // Parts that were compressed on their own are decompressed one after the other
+  // here, where the bytes are wanted in order (`beginDownload` does it side by side).
+  let current;
+  return new ReadableStream({
+    async pull(controller) {
+      for (;;) {
+        if (!current) {
+          if (next === pending.length) return controller.close();
+          current = decompressed(await nextPart(), list.compression).getReader();
+        }
+        const { done, value } = await current.read();
+        if (!done) return controller.enqueue(value);
+        current = undefined;
+      }
+    },
+  });
+}
+
+/** `bytes`, compressed as `compression` names it, as a stream of what they were. */
+function decompressed(bytes, compression) {
+  return new Blob([bytes]).stream().pipeThrough(new DecompressionStream(compression));
+}
+
+// The list of the file in parts `source`, and its parts, all asked for at once:
+// `{ list, pending }`, with a promise of the bytes of each part.
+async function requestParts(source, progress) {
   // the list says what the file is now, so it is never taken from the HTTP cache unchecked
   const listed = await fetch(source.parts, { cache: 'no-cache' });
   if (!listed.ok) throw new Error(`${source.parts}: ${listed.status} ${listed.statusText}`);
@@ -1228,7 +1280,6 @@ export async function download(source, type, progress = { received: 0, total: 0 
   progress.report?.();
   const base = new URL(source.parts, globalThis.location?.href);
   const store = await partStore();
-  // all parts are requested at once; they are passed on in order
   const pending = list.parts.map((part) => partBytes(part, base, store, progress));
   // a part that fails is reported when its turn comes
   pending.forEach((part) => part.catch(() => {}));
@@ -1238,17 +1289,109 @@ export async function download(source, type, progress = { received: 0, total: 0 
     // once the file is complete; if it is not, nothing is forgotten
     Promise.all(pending).then(forget, () => {});
   }
-  let next = 0;
-  const joined = new ReadableStream({
-    async pull(controller) {
-      if (next === pending.length) return controller.close();
-      const bytes = await pending[next];
-      pending[next++] = null;
-      controller.enqueue(bytes);
+  return { list, pending };
+}
+
+/**
+ * Start to download `source` (a URL, or a file in parts) for a place that does not
+ * exist yet: returns the function that puts the file into `target`, a `Uint8Array` of
+ * its size, once there is one. That is how the memory of a snapshot gets into the
+ * memory of a module, which has to be compiled first.
+ *
+ * Parts that were compressed on their own (`Whisk.publish` with `apart`) are
+ * decompressed side by side, each to its own place in `target`.
+ */
+export function beginDownload(source, progress = { received: 0, total: 0 }) {
+  const copy = async (stream, target, offset) => {
+    for await (const piece of stream) {
+      target.set(piece, offset);
+      offset += piece.length;
+    }
+    return offset;
+  };
+  if (typeof source === 'string') {
+    const response = fetch(source);
+    response.catch(() => {});
+    return async (target) => { await copy((await response).body, target, 0); };
+  }
+  const requested = requestParts(source, progress);
+  requested.catch(() => {});
+  return async (target) => {
+    const { list, pending } = await requested;
+    if (!list.apart) {
+      await copy(inOrder(list, pending), target, 0);
+      return;
+    }
+    // Decompressing takes a processor for as long as it lasts: in workers of their own,
+    // the parts take several at a time. (Without workers, as in node, one after the other.)
+    const helpers = typeof Worker === 'function' ? inflaters(Math.min(globalThis.navigator?.hardwareConcurrency ?? 4, 6, list.parts.length)) : null;
+    try {
+      await Promise.all(list.parts.map(async (part, index) => {
+        const bytes = await pending[index];
+        pending[index] = null;
+        if (helpers) {
+          const inflated = await helpers.inflate(bytes, list.compression, part.length);
+          target.set(inflated, part.offset);
+          return;
+        }
+        const end = await copy(decompressed(bytes, list.compression), target, part.offset);
+        if (end !== part.offset + part.length) throw new Error(`${part.name} does not hold the ${part.length} bytes its list names`);
+      }));
+    } finally {
+      helpers?.close();
+    }
+  };
+}
+
+// `count` workers that decompress: `inflate(bytes, compression, length)` resolves to
+// the `length` bytes that `bytes` are the compressed form of. Each worker does one piece
+// at a time; what is asked of them meanwhile waits its turn.
+function inflaters(count) {
+  const source = `
+    onmessage = async ({ data: { bytes, compression, length } }) => {
+      try {
+        const inflated = new Uint8Array(length);
+        let offset = 0;
+        for await (const piece of new Blob([bytes]).stream().pipeThrough(new DecompressionStream(compression))) {
+          inflated.set(piece, offset);
+          offset += piece.length;
+        }
+        if (offset !== length) throw new Error('a part holds ' + offset + ' bytes, and its list names ' + length);
+        postMessage({ inflated }, [inflated.buffer]);
+      } catch (error) {
+        postMessage({ error: String(error) });
+      }
+    };`;
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  const idle = Array.from({ length: count }, () => new Worker(url));
+  const all = idle.slice();
+  const waiting = [];
+  const next = () => {
+    while (idle.length > 0 && waiting.length > 0) {
+      const worker = idle.pop();
+      const { message, resolve, reject } = waiting.shift();
+      worker.onmessage = ({ data }) => {
+        idle.push(worker);
+        if (data.error) reject(new Error(data.error));
+        else resolve(data.inflated);
+        next();
+      };
+      worker.onerror = (event) => reject(new Error(event.message));
+      worker.postMessage(message);
+    }
+  };
+  return {
+    inflate(bytes, compression, length) {
+      return new Promise((resolve, reject) => {
+        waiting.push({ message: { bytes, compression, length }, resolve, reject });
+        next();
+      });
     },
-  });
-  const body = list.compression ? joined.pipeThrough(new DecompressionStream(list.compression)) : joined;
-  return new Response(body, { headers: { 'Content-Type': type } });
+    close() {
+      all.forEach((worker) => worker.terminate());
+      URL.revokeObjectURL(url);
+    },
+  };
 }
 
 /**
@@ -1403,7 +1546,7 @@ export function serve() {
       };
       // The memory of a snapshot is the largest download, and is asked for at once like
       // the others. It is read when the module exists, straight into its memory.
-      const memory = data.snapshot && download(data.snapshot.memory, 'application/octet-stream', progress);
+      const memory = data.snapshot && beginDownload(data.snapshot.memory, progress);
       const [module, archive, made] = await Promise.all([
         remote(data.wasm) ? WebAssembly.compileStreaming(download(data.wasm, 'application/wasm', progress)) : data.wasm,
         remote(data.files) ? download(data.files, 'application/x-tar', progress).then((response) => response.arrayBuffer()) : data.files,
@@ -1413,7 +1556,7 @@ export function serve() {
       if (archive) files.unpack(new Uint8Array(archive));
       const output = data.forwardOutput ? (fd, text) => self.postMessage({ output: { fd, text } }) : undefined;
       const onmessage = (message) => self.postMessage({ message }, [message.buffer]);
-      const snapshot = made && { memory: (await memory).body, size: made.size, made: made.made };
+      const snapshot = made && { memory, size: made.size, made: made.made };
       julia = await instantiate(module, { init: data.init, files, environment: data.environment, output, onmessage, snapshot });
       return { value: true };
     }

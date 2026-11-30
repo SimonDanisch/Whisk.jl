@@ -124,10 +124,46 @@ try
         content[1] = ~content[1]
         write(changed, content)
         @test !success(pipeline(ignorestatus(`$node $(joinpath(@__DIR__, "parts.mjs")) $site $(basename(list))`); stderr = devnull))
+        # parts that are compressed on their own: read in order, or each put to its place
+        content[1] = ~content[1]
+        write(changed, content)
+        apart = publish(original, site; part_size = 100_000, apart = true)
+        pieces = filter(startswith("data.bin.zz."), readdir(site))
+        @test length(pieces) > 3 && isempty(filter(startswith("data.bin.gz."), readdir(site)))
+        @test all(name -> filesize(joinpath(site, name)) <= 100_000, pieces)
+        @testset "parts apart, $(isempty(how) ? "in order" : "each to its place")" for how in ("", "into")
+            fields = split(readchomp(`$node $(joinpath(@__DIR__, "parts.mjs")) $site $(basename(apart)) $(isempty(how) ? String[] : [how])`), '\t')
+            @test parse(Int, fields[1]) == filesize(original)
+            @test fields[2] == bytes2hex(open(sha256, original))
+            @test fields[3] == fields[4] == string(sum(name -> filesize(joinpath(site, name)), pieces))
+        end
         # publishing a smaller file again leaves no parts of the larger one behind
         write(original, "small")
         publish(original, site; part_size = 100_000)
         @test filter(startswith("data.bin.gz."), readdir(site)) == ["data.bin.gz.000"]
+    end
+
+    # Julia keeps several cache files of a package, for different versions of what it
+    # depends on, and a build links the bitcode that belongs to the one Julia loads.
+    @testset "bitcode kept by cache file" begin
+        depot, bitcode = mktempdir(scratch), mktempdir(scratch)
+        compiled = mkpath(joinpath(depot, "compiled", "v$(VERSION.major).$(VERSION.minor)", "Example"))
+        library = Libc.Libdl.dlext
+        for stem in ("abcde_11111", "abcde_22222"), extension in ("ji", library)
+            write(joinpath(compiled, "$stem.$extension"), "image")
+        end
+        kept = Whisk.bitcode_archive(bitcode, joinpath(compiled, "abcde_11111.ji"))
+        @test kept == joinpath(bitcode, "Example", "abcde_11111.bc.a")
+        mkpath(dirname(kept))
+        write(kept, "bitcode")
+        # of a cache file that is gone, and as an earlier Whisk kept it (by package)
+        write(joinpath(bitcode, "Example", "abcde_00000.bc.a"), "bitcode")
+        write(joinpath(bitcode, "Example-7876af07-990d-54b4-ab0e-23690620f79a.bc.a"), "bitcode")
+        Whisk.drop_images_without_bitcode(depot, bitcode)
+        # the image without bitcode is gone (Julia compiles it again), and so is bitcode without an image
+        @test sort(readdir(compiled)) == sort(["abcde_11111.ji", "abcde_11111.$library"])
+        @test readdir(bitcode) == ["Example"]
+        @test readdir(joinpath(bitcode, "Example")) == ["abcde_11111.bc.a"]
     end
 
     @testset "kernels" begin

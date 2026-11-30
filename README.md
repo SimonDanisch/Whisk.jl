@@ -167,7 +167,7 @@ Bonito, Whisk, WhiskHost and WhiskBonito next to what the app uses.
   it shows anything is loading the app's packages, seconds with Makie, in every visit.
   The build does that once: it runs the module in node up to there and publishes the
   state it is in ([a snapshot](#starting-from-a-snapshot)), and the page continues from
-  it. The example's page arrives after 4 s that way, where it took 9 to 10. The build
+  it. The example's page arrives after 3 s that way, where it took 9 to 10. The build
   needs node 26 on the `PATH` for it; `snapshot = false` does without.
 - **The page is there at once.** Next to the page the export writes a still copy of
   it, `preview.html`: Bonito's ordinary static export of the same app, figures
@@ -316,7 +316,9 @@ The snapshot is the module's memory after the program, its file system, and the 
 of the functions its host had made for it (what interpreted code needs to call C, and
 code that Julia compiled in the module). The module itself is published without its
 data, which the memory holds. That is a larger download than the module alone, by
-about a sixth: the memory also has what loading created.
+about a sixth: the memory also has what loading created. Its parts are compressed
+each on their own (`publish` with `apart`), so that the loader can decompress several
+at a time, in workers, straight into the module's memory.
 
 A snapshot can be taken where nothing is going on: no Julia task waits for anything,
 and no file is open. A program that continues from one finds everything as the
