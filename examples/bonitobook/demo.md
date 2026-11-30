@@ -319,7 +319,7 @@ Change `mysum` and run the cell again (Shift+Enter): the new version is compiled
 - installing packages: only what is in the module can be loaded
 - the network, threads and other processes
 - sparse factorizations
-- browsers other than those built on Chromium 137 or newer
+- Safari: the page runs in Chrome and Edge from version 137 and in Firefox from version 153
 
 ## Things to try
 

@@ -5,7 +5,7 @@
 #     build_notebook("site"; packages = ["Dates", "Statistics"])
 #
 # Then serve the directory with any static file server (`python3 -m http.server`) and
-# open it in a browser with JavaScript Promise Integration (Chromium 137 or newer).
+# open it in Chrome or Edge 137, Firefox 153, or newer.
 
 using Whisk
 

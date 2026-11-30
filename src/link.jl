@@ -57,18 +57,37 @@ function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
     exported = vcat(["_initialize", "ijl_init_with_image_handle"], exports)
     # A warning of the linker means a call whose type does not match its callee, which
     # traps when it runs; `bind_ccalls!` leaves none, so any is treated as an error.
-    cmd = `$(LLD_jll.lld()) -flavor wasm -mwasm64 --no-entry --fatal-warnings
-           -z stack-size=$stack_size
-           $(debuginfo ? String[] : ["--strip-debug"])
-           $(["--export=$name" for name in exported])
-           $(inputs.startfile) $objects $open_world
-           --whole-archive $(inputs.runtime) --no-whole-archive $(inputs.libraries)
-           -o $output`
+    arguments = `-flavor wasm -mwasm64 --no-entry --fatal-warnings
+                 -z stack-size=$stack_size
+                 $(debuginfo ? String[] : ["--strip-debug"])
+                 $(["--export=$name" for name in exported])
+                 $(inputs.startfile) $objects $open_world
+                 --whole-archive $(inputs.runtime) --no-whole-archive $(inputs.libraries)`.exec
+    # A module that would be linked from what it was linked from stays the file it is:
+    # what is made from it, a snapshot and the parts a site serves, then stays as well.
+    made_from = link_stamp(arguments, generated)
+    stamp = output * ".linked-from"
+    isfile(output) && isfile(stamp) && read(stamp, String) == made_from && return output
+    rm(stamp; force = true)
     # lld's diagnostics are the useful part of a failed link; `run`'s own error would
     # bury them under the command line and the environment
     diagnostics = IOBuffer()
-    process = run(pipeline(ignorestatus(cmd); stdout = diagnostics, stderr = diagnostics))
+    process = run(pipeline(ignorestatus(`$(LLD_jll.lld()) $arguments -o $output`); stdout = diagnostics, stderr = diagnostics))
     message = String(take!(diagnostics))
     success(process) || error("linking $output failed:\n$message")
+    write(stamp, made_from)
     return output
+end
+
+"""
+What a link is made from, as one string: the linker and its `arguments`, and of every
+file among them when it was written and how large it is. The files `link` writes itself
+are in `generated`, a directory that is new each time: they count as what they hold.
+"""
+function link_stamp(arguments::Vector{String}, generated::AbstractString)
+    described = map(arguments) do argument
+        startswith(argument, generated) && return (basename(argument), hash(read(argument)))
+        return isfile(argument) ? (argument, mtime(argument), filesize(argument)) : (argument,)
+    end
+    return string(hash((LLD_jll.lld_path, described)))
 end

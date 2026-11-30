@@ -69,17 +69,27 @@ With `apart` every part is a piece of the file that was compressed on its own
 decompressed side by side and in any order, which is what the loader does with the
 memory of a snapshot: for a file that is wanted as a whole and at once, it is several
 times faster than one stream. They compress a little less well.
+
+A file that is published again as it was, in the same way, is not compressed again:
+the list says what it was made from (`made_from`), and nothing is written while that
+still holds and the parts are there.
 """
 function publish(file::AbstractString, directory::AbstractString; part_size::Integer = 20 * 2^20,
                  level::Integer = 6, apart::Bool = false)
     part_size > 0 || throw(ArgumentError("part_size must be positive, got $part_size"))
     mkpath(directory)
     name = basename(file)
+    list = joinpath(directory, name * ".parts.json")
+    made_from = string(hash((mtime(file), filesize(file), Int(part_size), Int(level), apart)); base = 16)
+    if isfile(list) && occursin("\"made_from\": \"$made_from\"", read(list, String)) &&
+       all(((part, size),) -> filesize(joinpath(directory, part)) == size, listed_parts(list))
+        return list
+    end
     # the parts of an earlier, larger version would stay behind otherwise
     for existing in readdir(directory)
         (startswith(existing, name * ".gz.") || startswith(existing, name * ".zz.")) && rm(joinpath(directory, existing))
     end
-    apart && return publish_apart(file, directory; part_size, level)
+    apart && return publish_apart(file, directory, made_from; part_size, level)
     parts = Tuple{String,Int,String}[]
     mktemp(directory) do compressed, io
         close(io)
@@ -97,11 +107,11 @@ function publish(file::AbstractString, directory::AbstractString; part_size::Int
     end
     entries = join(("{\"name\": \"$(escape_string(part))\", \"size\": $size, \"hash\": \"$hash\"}"
                     for (part, size, hash) in parts), ",\n    ")
-    list = joinpath(directory, name * ".parts.json")
     write(list, """
         {
           "compression": "gzip",
           "size": $(filesize(file)),
+          "made_from": "$made_from",
           "parts": [
             $entries
           ]
@@ -110,9 +120,17 @@ function publish(file::AbstractString, directory::AbstractString; part_size::Int
     return list
 end
 
+"""
+    listed_parts(list) -> [name => size, ...]
+
+The parts that the list `list` of a published file names, with their sizes in bytes.
+"""
+listed_parts(list::AbstractString) =
+    [String(found[1]) => parse(Int, found[2]) for found in eachmatch(r"\"name\": \"([^\"]+)\", \"size\": (\d+)", read(list, String))]
+
 # Parts that are compressed on their own: pieces of the file, each as large as fits
 # into a part once it is compressed.
-function publish_apart(file::AbstractString, directory::AbstractString; part_size::Integer, level::Integer)
+function publish_apart(file::AbstractString, directory::AbstractString, made_from::AbstractString; part_size::Integer, level::Integer)
     name = basename(file)
     entries = String[]
     open(file) do input
@@ -140,6 +158,7 @@ function publish_apart(file::AbstractString, directory::AbstractString; part_siz
           "compression": "deflate",
           "apart": true,
           "size": $(filesize(file)),
+          "made_from": "$made_from",
           "parts": [
             $(join(entries, ",\n    "))
           ]

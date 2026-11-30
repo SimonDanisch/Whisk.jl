@@ -6,8 +6,8 @@
 #     build_book_page("site")
 #
 # Then serve the directory `site` with any static file server (GitHub Pages will do: no
-# file is larger than 20 MB) and open it in a browser with JavaScript Promise
-# Integration (Chromium 137 or newer). The workflow `.github/workflows/pages.yml` does
+# file is larger than 20 MB) and open it in Chrome or Edge 137, Firefox 153, or
+# newer. The workflow `.github/workflows/pages.yml` does
 # this for https://simondanisch.github.io/Whisk.jl/bonitobook/.
 #
 # Any other project works as well if it has Bonito, WGLMakie, BonitoBook and the

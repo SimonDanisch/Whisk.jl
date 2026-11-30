@@ -61,4 +61,5 @@ app = App(; title = "A Makie app without a server") do
             fig; class = "app")
 end
 
-Bonito.export_static(joinpath(@__DIR__, "site"), Routes("/" => app); connection = WhiskConnection())
+# (with Julia's compiler in the page: what the build did not see is compiled there)
+Bonito.export_static(joinpath(@__DIR__, "site"), Routes("/" => app); connection = WhiskConnection(compiler = true))

@@ -26,8 +26,9 @@
 <progress id="progress" max="1" value="0"></progress>
 <p id="status">Loading Julia…</p>
 <p><small>
-  The download is a little over 200 MB. Starting Julia and opening the notebook takes
-  about ten more seconds. Needs a desktop browser built on Chromium 137 or newer (Chrome, Edge).
+  The download is about 270 MB, which the browser keeps for the next visit.
+  Starting Julia and opening the notebook takes a few more seconds. Needs Chrome or Edge
+  137, Firefox 153, or newer.
 </small></p>
 <script type="module">
 // Hosts the module built by build.jl: starts BonitoBook in it, shows the page it
@@ -51,7 +52,7 @@ let julia;
 if (typeof WebAssembly.Suspending !== 'function') {
   // Julia's tasks need a WebAssembly stack each, which the engine has to switch
   status.textContent = 'This browser cannot run the page: it lacks JavaScript Promise Integration ' +
-    'for WebAssembly. Chrome and Edge have it from version 137.';
+    'for WebAssembly. Chrome and Edge have it from version 137, Firefox from version 153.';
   progress.remove();
 } else {
   // The module and its files are served compressed and in parts (Whisk.publish). With a

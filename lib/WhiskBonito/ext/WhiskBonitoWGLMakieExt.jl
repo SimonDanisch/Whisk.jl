@@ -10,53 +10,63 @@ using WhiskBonito: Frontend, PageConnection, inpage
 using Bonito: Observables
 using WGLMakie: Makie
 
-"""
-The canvas of a figure, as the page that shows it knows it. WGLMakie's JavaScript
-talks to Julia through observables: it reports the `size` of the canvas, Julia answers
-with the figure (`serialized`), the page builds it and says so (`initialized`), and
-from then on Julia sends every change of the figure and the page sends the `events`
-of the canvas, what mouse and keyboard do there.
+# WGLMakie's JavaScript talks to Julia through observables: it reports the size of a
+# figure's canvas, Julia answers with the figure, the page builds it and says so, and
+# from then on Julia sends every change of the figure and the page sends what mouse and
+# keyboard do on the canvas.
+#
+# A page that is not there does none of this, and then Julia never sends a change: all
+# that an animation, a slider or a drag of the mouse makes a figure do would be missing
+# from what the module has compiled.
+@static if isdefined(WGLMakie, :page_links)
+    # WGLMakie keeps them together itself, as the `PageLink` of each figure a session shows.
+    const Canvas = WGLMakie.PageLink
 
-A page that is not there does none of this, and then Julia never sends a change: all
-that an animation, a slider or a drag of the mouse makes a figure do would be missing
-from what the module has compiled.
-"""
-struct Canvas
-    scene::Makie.Scene
-    size::Observable{Any}
-    serialized::Observable{Union{Nothing,Dict{Symbol,Any}}}
-    initialized::Observable{Any}
-    events::Observable{Dict{String,Any}}
-end
-
-# WGLMakie hands these observables to its JavaScript and keeps them in the listeners it
-# sets on them (`three_display`, `connect_scene_events!` of WGLMakie 0.13): they are
-# found by the variables those listeners capture.
-"The listeners WGLMakie set on `observable` that capture a variable called `name`."
-function capturing(observable::Observable, name::Symbol)
-    return [listener for (_, listener) in Observables.listeners(observable)
-            if parentmodule(typeof(listener)) === WGLMakie && hasfield(typeof(listener), name)]
-end
-
-function WhiskBonito.figures(session::Session{PageConnection})
-    observables = [entry.object for entry in values(session.session_objects) if entry.object isa Observable]
-    found = Canvas[]
-    # the listener on a canvas's size captures the rest, except for the events
-    for size in observables, sized in capturing(size, :done_init)
-        events = only(filter(observables) do observable
-            any(listener -> listener.scene === sized.scene, capturing(observable, :e))
-        end)
-        push!(found, Canvas(sized.scene, size, sized.scene_serialized, sized.done_init, events))
+    WhiskBonito.figures(session::Session{PageConnection}) = WGLMakie.page_links(session)
+else
+    """
+    The canvas of a figure, as the page that shows it knows it: its `scene`, and the
+    observables for the size of the canvas, the serialized figure, the page's word that
+    it has built it, and the events of the canvas. (What a WGLMakie that has
+    `page_links` keeps as a `PageLink`; for the ones before it, up to 0.13.)
+    """
+    struct Canvas
+        scene::Makie.Scene
+        canvas_size::Observable{Any}
+        serialized::Observable{Union{Nothing,Dict{Symbol,Any}}}
+        initialized::Observable{Any}
+        events::Observable{Dict{String,Any}}
     end
-    # a figure is sent through one observable of this type, whatever its listeners are called
-    sent = count(observable -> observable isa Observable{Union{Nothing,Dict{Symbol,Any}}}, observables)
-    length(found) == sent ||
-        error("the session shows $sent figures, and the page's part was found for $(length(found)) of them: WGLMakie's `three_display` has changed")
-    return found
+
+    # WGLMakie hands these observables to its JavaScript and keeps them in the listeners
+    # it sets on them (`three_display`, `connect_scene_events!` of WGLMakie 0.13): they
+    # are found by the variables those listeners capture.
+    "The listeners WGLMakie set on `observable` that capture a variable called `name`."
+    function capturing(observable::Observable, name::Symbol)
+        return [listener for (_, listener) in Observables.listeners(observable)
+                if parentmodule(typeof(listener)) === WGLMakie && hasfield(typeof(listener), name)]
+    end
+
+    function WhiskBonito.figures(session::Session{PageConnection})
+        observables = [entry.object for entry in values(session.session_objects) if entry.object isa Observable]
+        found = Canvas[]
+        # the listener on a canvas's size captures the rest, except for the events
+        for size in observables, sized in capturing(size, :done_init)
+            events = only(filter(observables) do observable
+                any(listener -> listener.scene === sized.scene, capturing(observable, :e))
+            end)
+            push!(found, Canvas(sized.scene, size, sized.scene_serialized, sized.done_init, events))
+        end
+        # a figure is sent through one observable of this type, whatever its listeners are called
+        sent = count(observable -> observable isa Observable{Union{Nothing,Dict{Symbol,Any}}}, observables)
+        length(found) == sent ||
+            error("the session shows $sent figures, and the page's part was found for $(length(found)) of them: WGLMakie's `three_display` has changed")
+        return found
+    end
 end
 
 function WhiskBonito.display_figure(frontend::Frontend, canvas::Canvas)
-    frontend[canvas.size] = Any[size(canvas.scene)...]
+    frontend[canvas.canvas_size] = Any[size(canvas.scene)...]
     # Julia answers with the figure, or with what went wrong
     answered = timedwait(60.0; pollint = 0.01) do
         canvas.serialized[] !== nothing || canvas.initialized[] !== nothing

@@ -116,6 +116,19 @@ try
         @test fields[2] == bytes2hex(open(sha256, original))
         # the download reported every byte that travelled
         @test fields[3] == fields[4] == string(sum(name -> filesize(joinpath(site, name)), names))
+        # a file that is published again as it is, in the same way, is not compressed
+        # again; it is when one of its parts has gone, or when it is wanted in another way
+        written = mtime.(joinpath.(site, names))
+        @test publish(original, site; part_size = 100_000) == list
+        @test mtime.(joinpath.(site, names)) == written
+        @test Whisk.listed_parts(list) == [name => filesize(joinpath(site, name)) for name in names]
+        rm(joinpath(site, names[1]))
+        publish(original, site; part_size = 100_000)
+        @test isfile(joinpath(site, names[1]))
+        publish(original, site; part_size = 150_000)
+        @test length(filter(startswith("data.bin.gz."), readdir(site))) < length(names)
+        publish(original, site; part_size = 100_000)
+        @test filter(startswith("data.bin.gz."), readdir(site)) == names
         # the list names every part with its hash, which the loader holds a download to
         hashes = [found[1] for found in eachmatch(r"\"hash\": \"([0-9a-f]{64})\"", read(list, String))]
         @test hashes == [bytes2hex(open(sha256, joinpath(site, name))) for name in names]

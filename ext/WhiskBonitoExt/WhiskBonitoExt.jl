@@ -150,6 +150,29 @@ function program_environment(builddir::AbstractString, project::AbstractString, 
     return target
 end
 
+"Do `step()` and say how long `what` took: an export takes minutes, and whoever waits for it should see where they go."
+function timed(step, what::AbstractString)
+    started = time()
+    result = step()
+    @info "Whisk: $what ($(round(time() - started; digits = 1)) s)"
+    return result
+end
+
+"""
+    still_compiled(environment, package) -> Bool
+
+Whether `package` of the project `environment` still has its compiled form, the one an
+ordinary Julia process loads: nothing it is made of has changed since Julia last
+compiled it, neither its files nor what it includes nor any package it depends on.
+(Julia knows, and is asked in a process of that environment.)
+"""
+function still_compiled(environment::AbstractString, package::AbstractString)
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    sysimage = unsafe_string(Base.JLOptions().image_file)
+    code = "print(Base.isprecompiled(Base.identify_package($(repr(package)))))"
+    return readchomp(`$julia --startup-file=no --history-file=no --sysimage=$sysimage --project=$environment -e $code`) == "true"
+end
+
 """
     record_interactions(builddir, environment, compiled) -> recorded
 
@@ -157,18 +180,33 @@ Open the apps natively, each with a page that is not there, do what a reader can
 (`WhiskBonito.interact`), and write the methods Julia compiled on the way to
 `src/recorded.jl` of the package directory `compiled`, whose image they become part
 of. The process loads the apps' package but not that one: what its image already holds
-would not be compiled again, and so not be recorded. The file is only written when it
-changes: a new one makes Julia precompile the package again.
+would not be compiled again, and so not be recorded.
+
+What was recorded stays as it is while the apps are what they were, which is the case
+as long as their package still has the compiled form the last recording left
+(`still_compiled`). The run takes half a minute, and no two of them record quite the
+same: what Julia compiles depends on how far the apps' tasks got. A file that differs
+has the package compiled again, and with it the module linked and published again.
 """
 function record_interactions(builddir::AbstractString, environment::AbstractString, compiled::AbstractString)
     workload = write_changed(joinpath(builddir, "workload.jl"), "using WhiskApp, WhiskBonito\n")
     # a statement at top level: inside a function the compiler would make one piece of
     # code of it and of what it calls, which no other caller could use
-    statements = Whisk.observe_compilation(workload, joinpath(builddir, "workload"),
-                                           "for place in sort!(collect(keys(WhiskApp.APPS))); WhiskBonito.exercise(WhiskBonito.interact, WhiskApp.APPS[place]); end";
-                                           project = environment)
+    statement = "for place in sort!(collect(keys(WhiskApp.APPS))); WhiskBonito.exercise(WhiskBonito.interact, WhiskApp.APPS[place]); end"
+    recorded = joinpath(compiled, "src", "recorded.jl")
+    # what the recording was made with, next to the apps themselves
+    made_with = statement * "\n" * read(joinpath(pkgdir(Whisk), "src", "buildscript", "compiled.jl"), String)
+    stamp = joinpath(builddir, "workload", "recorded-with")
+    isfile(recorded) && isfile(stamp) && read(stamp, String) == made_with && still_compiled(environment, "WhiskApp") &&
+        return recorded
+    rm(stamp; force = true)
+    statements = timed("what the apps compile is recorded") do
+        Whisk.observe_compilation(workload, joinpath(builddir, "workload"), statement; project = environment)
+    end
     # the order in which Julia compiles is not always the same
-    return write_changed(joinpath(compiled, "src", "recorded.jl"), join(sort!(unique!(readlines(statements))), '\n') * '\n')
+    write_changed(recorded, join(sort!(unique!(readlines(statements))), '\n') * '\n')
+    write(stamp, made_with)
+    return recorded
 end
 
 "The texture atlases Makie keeps in its scratch space: glyphs it would otherwise render when the page starts."
@@ -187,22 +225,34 @@ function WhiskBonito.build_site(folder::AbstractString, script::AbstractString;
     environment = program_environment(builddir, project, packages)
     # first: operating the apps also makes Makie write its atlases, where it has none yet
     record_interactions(builddir, environment, last(last(packages)))
-    wasm = Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
-                       trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(), project = environment,
-                       compiler)
+    wasm = timed("the module is built") do
+        Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
+                    trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(), project = environment,
+                    compiler)
+    end
     site = mkpath(abspath(folder))
-    # (what an earlier export left of the module, which may have been in another form)
-    name = first(splitext(basename(wasm)))
-    foreach(file -> startswith(file, name * ".") && rm(joinpath(site, file)), readdir(site))
     cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)
     # Most of what a page does before it shows its app is loading the apps' packages:
     # with a snapshot that is done here, once, and the pages continue from there.
-    if snapshot
-        names = Whisk.publish(Whisk.snapshot(wasm, "using WhiskAppCompiled; GC.gc()"), site; part_size)
-        return WhiskBonito.ModuleFiles(names.wasm, names.files, (memory = names.memory, made = names.made))
+    files = if snapshot
+        started = timed(() -> Whisk.snapshot(wasm, "using WhiskAppCompiled; GC.gc()"), "the module is run up to its snapshot")
+        names = timed(() -> Whisk.publish(started, site; part_size), "the module is written to the site")
+        WhiskBonito.ModuleFiles(names.wasm, names.files, (memory = names.memory, made = names.made))
+    else
+        timed("the module is written to the site") do
+            WhiskBonito.ModuleFiles(basename(Whisk.publish(wasm, site; part_size)),
+                                    basename(Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)), nothing)
+        end
     end
-    return WhiskBonito.ModuleFiles(basename(Whisk.publish(wasm, site; part_size)),
-                                   basename(Whisk.publish(first(splitext(wasm)) * ".tar", site; part_size)), nothing)
+    # what an earlier export left of the module in another form (with a snapshot, or without)
+    lists = String[files.wasm, files.files]
+    files.snapshot === nothing || push!(lists, files.snapshot.memory)
+    kept = Set{String}(lists)
+    files.snapshot === nothing || push!(kept, files.snapshot.made)
+    foreach(list -> union!(kept, first.(Whisk.listed_parts(joinpath(site, list)))), lists)
+    name = first(splitext(basename(wasm)))
+    foreach(file -> startswith(file, name * ".") && !(file in kept) && rm(joinpath(site, file)), readdir(site))
+    return files
 end
 
 end # module WhiskBonitoExt

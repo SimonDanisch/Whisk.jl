@@ -33,7 +33,9 @@ Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl")
 Whisk needs Julia 1.12.7 or 1.13.4 on Linux x86-64 and nothing else: no C compiler, no
 Emscripten, no node. The wasm build of Julia's runtime is downloaded the first time a
 module is built (5 MB), and the linker is the `lld` that comes with Julia. A module runs
-in browsers built on Chromium 137 or newer and in node 26.
+in Chrome and Edge from version 137, in Firefox from version 153, and in node 26. (It
+needs 64-bit WebAssembly memory and JavaScript Promise Integration; Safari has neither
+yet.)
 
 The packages for the Julia side of a page are in the same repository:
 
@@ -181,7 +183,9 @@ WhiskBonito next to what the apps use.
   place when Julia has started.
 - **Builds are incremental.** The first export of a project compiles every package the
   app loads to WebAssembly (a quarter of an hour with Makie); after that an export
-  takes a minute or two. What is reused is kept in `Whisk.builddir()`, or where
+  takes a minute or two, and each step says how long it took. An export that changes
+  nothing records, links, snapshots and compresses nothing again: the example takes
+  20 s then, 12 of them Julia loading Makie for the script itself. What is reused is kept in `Whisk.builddir()`, or where
   `WhiskConnection(builddir = ...)` says.
 - **What the build did not see is interpreted**, a branch that only some input takes,
   for instance. `WhiskConnection(compiler = true)` puts Julia's compiler into the
@@ -337,8 +341,8 @@ the cells and Makie run in the module, and the plots are drawn with WebGL. Its n
 runs when the page opens: a Julia set that follows two sliders, an animated surface, a
 reaction-diffusion simulation, LAPACK, and timings taken in your browser. The page has
 the compiler in it (`compiler = true`): what a reader writes in a cell is compiled
-there. It is online at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (235 MB,
-Chromium 137 or newer), built and published by [pages.yml](.github/workflows/pages.yml)
+there. It is online at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (272 MB;
+Chrome or Edge 137, Firefox 153, or newer), built and published by [pages.yml](.github/workflows/pages.yml)
 on every push to `main` that changes what the page is made of.
 
 ```julia
@@ -471,6 +475,14 @@ electron --ozone-platform=x11 examples/bonitobook/check.cjs <directory or URL of
 `electron` is Electron 38, from its [release archive](https://github.com/electron/electron/releases)
 (its npm package does not install under node 26). The window is never shown; a machine
 without a display runs it under `xvfb-run`.
+
+The same pages are opened in Firefox, without a window and with a profile of its own:
+Julia has to start and answer there, and in the notebook it has to compile and run
+what is typed into a cell.
+
+```sh
+node test/firefox.mjs <directory or URL of a page>
+```
 
 ## The runtime
 

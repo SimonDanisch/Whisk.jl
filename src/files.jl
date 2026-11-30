@@ -238,7 +238,27 @@ function bundle_files(output::AbstractString; project::Union{Nothing,AbstractStr
             isfile(joinpath(package, "Project.toml")) && stage(root, joinpath(package, "Project.toml"), build_depot)
             stage_artifacts(root, package, endswith(image.id.name, "_jll"), build_depot)
         end
-        Tar.create(root, output)
+        # An archive that holds what it held stays the file it was (Tar writes the same
+        # bytes for the same files): what is made from it, a snapshot, then stays as well.
+        fresh = output * ".new"
+        Tar.create(root, fresh)
+        isfile(output) && same_content(output, fresh) ? rm(fresh) : mv(fresh, output; force = true)
     end
     return output
+end
+
+"Whether the files `a` and `b` hold the same bytes."
+function same_content(a::AbstractString, b::AbstractString)
+    filesize(a) == filesize(b) || return false
+    ours, theirs = Vector{UInt8}(undef, 2^20), Vector{UInt8}(undef, 2^20)
+    return open(a) do first
+        open(b) do second
+            while !eof(first)
+                count = readbytes!(first, ours)
+                readbytes!(second, theirs, count)
+                view(ours, 1:count) == view(theirs, 1:count) || return false
+            end
+            return true
+        end
+    end
 end
