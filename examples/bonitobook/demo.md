@@ -6,17 +6,73 @@ module by [Whisk](https://github.com/SimonDanisch/Whisk.jl), with
 [BonitoBook](https://github.com/SimonDanisch/BonitoBook.jl) as the notebook. No server
 takes part: you can switch off your network and carry on.
 
+```julia (editor=false, logging=false, output=false)
+# What the cells below share. (The editor of this cell is folded away, so that the page
+# starts with pictures; the cell's buttons bring it back.)
+using WGLMakie, Printf
+
+"How a slider's value is written: with as many digits as its steps need."
+function written(slider::Components.Slider)
+    values = slider.values[]
+    exact(digits) = all(value -> abs(round(value; digits) - value) < 1e-9, values)
+    digits = something(findfirst(exact, 0:4), 5) - 1
+    return value -> @sprintf("%.*f", digits, value)
+end
+
+# What stands at the end of a widget's row: for a slider its value. The place is as wide
+# as the longest value and the digits are of equal width, so nothing moves while the
+# slider is dragged.
+readout(widget) = DOM.span()
+function readout(slider::Components.Slider)
+    text = written(slider)
+    width = maximum(length ∘ text, slider.values[])
+    DOM.span(map(text, slider.value); style = "min-width: $(width)ch; text-align: right; " *
+             "font-variant-numeric: tabular-nums; color: var(--text-secondary);")
+end
+
+"""
+    controls("name" => widget, ...; width = 760)
+
+A panel of widgets: a row for each, with its name in front and, for a slider, its value
+behind. It is `width` pixels wide, like the figure it stands above, or as wide as the
+window if that is narrower.
+"""
+function controls(rows::Pair...; width = 760)
+    name(text) = DOM.span(text; style = "color: var(--text-secondary);")
+    # (a widget keeps its own width in its place; a slider fills it)
+    cells = [cell for (text, widget) in rows for cell in (name(text), DOM.div(widget), readout(widget))]
+    DOM.div(cells...; style = "display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; " *
+            "align-items: center; gap: 0.7em 0.9em; max-width: $(width)px; margin: 0.6em 0 0.9em; " *
+            "font-family: var(--text-font); font-size: var(--font-size-base);")
+end
+
+"""
+    onscreen(session, element) -> Observable{Bool}
+
+Whether `element` is in the window right now. The animations below look at it: they
+run while somebody can see them, and rest otherwise.
+"""
+function onscreen(session, element)
+    seen = Observable(false)
+    Bonito.onload(session, element, js"""element =>
+        new IntersectionObserver(entries => $(seen).notify(entries[0].isIntersecting)).observe(element)""")
+    return seen
+end
+nothing
+```
+
 ## A fractal that follows your hand
 
 Every move of a slider iterates `z = z² + c` sixty times for 144 000 complex numbers,
 in Julia, and Makie draws the Julia set with WebGL.
 
 ```julia (editor=true, logging=false, output=true)
-using WGLMakie
 App() do
-    cr, ci = Bonito.Slider(-1:0.005:1; value = -0.8), Bonito.Slider(-1:0.005:1; value = 0.155)
-    xs, ys = range(-1.7, 1.7; length = 480), range(-1.05, 1.05; length = 300)
-    escape = map(cr.value, ci.value) do a, b
+    c_re = Components.Slider(-1:0.005:1; value = -0.8)
+    c_im = Components.Slider(-1:0.005:1; value = 0.155)
+    xs = range(-1.7, 1.7; length = 480)
+    ys = range(-1.05, 1.05; length = 300)
+    escape = map(c_re.value, c_im.value) do a, b
         z = complex.(xs, ys')
         steps = zeros(Float32, size(z))
         for _ in 1:60
@@ -29,20 +85,25 @@ App() do
     ax = Axis(fig[1, 1]; aspect = DataAspect())
     hidedecorations!(ax)
     heatmap!(ax, xs, ys, escape; colormap = :inferno, interpolate = true)
-    DOM.div("c = ", cr.value, " + ", ci.value, "i ", cr, ci, fig)
+    DOM.div(controls("real part of c" => c_re, "imaginary part" => c_im), fig)
 end
 ```
 
 Every cell on this page is live. Change the code and press `Shift+Enter` in the cell,
-or use the ▶ among the cell's buttons (they appear when the mouse is over a cell, and
-on a phone when you tap it). ▶ in the toolbar runs all cells, and the `+` between two
-cells adds a new one.
+or use the run button among the cell's buttons (they appear when the mouse is over a
+cell, and on a phone when you tap it). The run button in the toolbar runs all cells,
+and the `+` between two cells adds a new one.
+
+The widgets are BonitoBook's: `Components.Slider`, `Components.Dropdown`,
+`Components.Button`. `controls`, which lays them out, is a few lines in a cell at the
+top of the page whose editor is folded away.
 
 ## A surface in motion
 
-A task advances the time thirty times a second; each frame is a new surface of 6400
-points. Drag to rotate it while it moves, scroll to zoom. On a phone, tap the plot
-first: until then a finger on it scrolls the page.
+A task advances the time thirty times a second, for as long as the plot is in the
+window; each frame is a new surface of 6400 points. Drag to rotate it while it moves,
+scroll to zoom. On a phone, tap the plot first: until then a finger on it scrolls the
+page.
 
 ```julia (editor=true, logging=false, output=true)
 App() do session
@@ -55,70 +116,73 @@ App() do session
                limits = (nothing, nothing, (-1, 1)), protrusions = 0)
     hidedecorations!(ax)
     surface!(ax, grid, grid, height; colormap = :deep, colorrange = (-0.6, 0.9))
-    play = Bonito.Button("▶ play again")
-    frames = Observable(0)
-    function animate()
-        frames[] > 0 && return
-        frames[] = 360
-        @async while frames[] > 0 && isopen(session)
-            clock[] += 0.12f0
-            frames[] -= 1
-            sleep(1 / 30)
-        end
+    speed = Components.Slider(0:0.01:0.3; value = 0.12)
+    page = DOM.div(controls("speed" => speed), fig)
+    seen = onscreen(session, page)
+    @async while isopen(session)
+        seen[] && (clock[] += Float32(speed.value[]))
+        sleep(1 / 30)
     end
-    on(_ -> animate(), play.value)
-    animate()
-    DOM.div(fig, play)
+    page
 end
 ```
 
 ## A simulation that never repeats
 
 Two chemicals that diffuse and react (the Gray-Scott model) grow from a few seeds into
-a coral. The loop below takes 40 steps of the simulation for every frame. `feed` and
-`kill` decide what kind of pattern lives, also while it runs: try `feed` 0.037 with
-`kill` 0.065 for spots that divide like cells, or 0.029 with 0.057 for a maze.
+a pattern. The loop below takes 40 steps of the simulation for every frame. How fast
+the one chemical is fed and the other removed decides what lives: choose a pattern and
+watch the old one turn into it, or move `feed` and `kill` yourself. Where nothing
+survives, new seeds are sown.
 
 ```julia (editor=true, logging=false, output=true)
 App() do session
     n = 160
-    feed = Bonito.Slider(0.01:0.001:0.08; value = 0.055)
-    kill = Bonito.Slider(0.045:0.001:0.07; value = 0.062)
     u, v = ones(Float32, n, n), zeros(Float32, n, n)
-    for _ in 1:24                                   # a few seeds
-        i, j = rand(10:n-10), rand(10:n-10)
-        v[i-3:i+3, j-3:j+3] .= 0.5f0
-        u[i-3:i+3, j-3:j+3] .= 0.25f0
+    # seeds of the second chemical
+    function sow!()
+        for (i, j) in zip(rand(10:n-10, 24), rand(10:n-10, 24))
+            u[i-3:i+3, j-3:j+3] .= 0.25f0
+            v[i-3:i+3, j-3:j+3] .= 0.5f0
+        end
     end
-    neighbours(a) = circshift(a, (1, 0)) .+ circshift(a, (-1, 0)) .+ circshift(a, (0, 1)) .+ circshift(a, (0, -1)) .- 4 .* a
+    spread(a) = circshift(a, (1, 0)) .+ circshift(a, (-1, 0)) .+
+                circshift(a, (0, 1)) .+ circshift(a, (0, -1)) .- 4 .* a
     function step!(f, k)
         reaction = u .* v .* v
-        u .+= 0.16f0 .* neighbours(u) .- reaction .+ f .* (1 .- u)
-        v .+= 0.08f0 .* neighbours(v) .+ reaction .- (f + k) .* v
+        u .+= 0.16f0 .* spread(u) .- reaction .+ f .* (1 .- u)
+        v .+= 0.08f0 .* spread(v) .+ reaction .- (f + k) .* v
     end
+    kinds = ["coral" => (0.055, 0.062), "cells that divide" => (0.037, 0.065),
+             "a maze" => (0.029, 0.057), "worms" => (0.078, 0.061),
+             "restless spots" => (0.014, 0.054), "turbulence" => (0.026, 0.051)]
+    kind = Components.Dropdown(first.(kinds))
+    feed = Components.Slider(0.01:0.001:0.08; value = 0.055)
+    kill = Components.Slider(0.045:0.001:0.07; value = 0.062)
+    on(index -> ((feed[], kill[]) = last(kinds[index])), kind.option_index)
+    seeds = Components.Button("new seeds")
+    on(_ -> sow!(), seeds.value)
+    sow!()
     picture = Observable(copy(v))
     fig = Figure(size = (560, 560), figure_padding = 4)
     ax = Axis(fig[1, 1]; aspect = DataAspect())
     hidedecorations!(ax)
-    heatmap!(ax, picture; colormap = :magma, colorrange = (0, 0.4), interpolate = true)
-    more = Bonito.Button("▶ run on")
-    frames = Observable(0)
-    function simulate()
-        frames[] > 0 && return
-        frames[] = 900
-        @async while frames[] > 0 && isopen(session)
+    heatmap!(ax, picture; colormap = :magma, colorrange = (0, 0.4),
+             interpolate = true)
+    page = DOM.div(controls("pattern" => kind, "feed" => feed, "kill" => kill,
+                            "" => seeds; width = 560), fig)
+    seen = onscreen(session, page)
+    @async while isopen(session)
+        if seen[]
+            # where nothing is left, it starts again
+            maximum(v) < 0.1f0 && sow!()
             f, k = Float32(feed.value[]), Float32(kill.value[])
-            for _ in 1:40
-                step!(f, k)
-            end
+            foreach(_ -> step!(f, k), 1:40)
             picture[] = v
-            frames[] -= 1
-            sleep(1 / 30)
         end
+        sleep(1 / 30)
     end
-    on(_ -> simulate(), more.value)
-    simulate()
-    DOM.div("feed ", feed, " kill ", kill, fig, more)
+    page
 end
 ```
 

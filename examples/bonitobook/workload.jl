@@ -12,6 +12,33 @@
 # would not be compiled again, and so not be recorded.
 
 using Bonito, BonitoBook, WGLMakie, WhiskBonito
+using BonitoBook: Components
+using WhiskBonito: Frontend, act
+
+# BonitoBook's own widgets, which the notebooks use, are operated as a reader does it:
+# what their page side sets is what Bonito's widgets of the same kind set. The page of
+# a slider also works out the value that belongs to its place, and reports it.
+function WhiskBonito.operate(frontend::Frontend, slider::Components.Slider; places::Int = 5)
+    count = length(slider.values[])
+    for index in unique(round.(Int, range(1, count; length = min(count, places))))
+        act(frontend, slider.index, index) || break
+        act(frontend, slider.value, slider.values[][index]) || break
+    end
+    return nothing
+end
+function WhiskBonito.operate(frontend::Frontend, dropdown::Components.Dropdown)
+    for index in eachindex(dropdown.options[])
+        act(frontend, dropdown.option_index, index) || break
+    end
+    return nothing
+end
+function WhiskBonito.operate(frontend::Frontend, checkbox::Components.Checkbox)
+    for value in (!checkbox.value[], checkbox.value[])
+        act(frontend, checkbox.value, value) || break
+    end
+    return nothing
+end
+WhiskBonito.operate(frontend::Frontend, button::Components.Button) = (act(frontend, button.value, true); nothing)
 
 """
     exercise_book(notebook; completions)

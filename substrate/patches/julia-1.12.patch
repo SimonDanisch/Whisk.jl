@@ -1001,6 +1001,24 @@ diff -ruN julia-src.orig/src/runtime_intrinsics.c julia-src/src/runtime_intrinsi
      #define BFLOAT16_TYPE __bf16
      #define BFLOAT16_TO_UINT16(x) (*(uint16_t*)&(x))
      #define BFLOAT16_FROM_UINT16(x) (*(__bf16*)&(x))
+diff -ruN julia-src.orig/src/staticdata.c julia-src/src/staticdata.c
+--- a/src/staticdata.c
++++ b/src/staticdata.c
+@@ -4468,7 +4468,14 @@
+             sysimg = &f->buf[f->bpos];
+         if (needs_permalloc)
+             success = ios_readall(f, sysimg, len) == len;
++#if defined(__wasm__)
++        // The images of a module are part of the module, which its host has checked: no
++        // need to go over hundreds of megabytes once more while the program starts.
++        // (Julia 1.13 no longer does it natively either.)
++        if (!success) {
++#else
+         if (!success || jl_crc32c(0, sysimg, len) != (uint32_t)checksum) {
++#endif
+             restored = jl_get_exceptionf(jl_errorexception_type, "Error reading package image file.");
+             JL_SIGATOMIC_END();
+         }
 diff -ruN julia-src.orig/src/threading.c julia-src/src/threading.c
 --- a/src/threading.c
 +++ b/src/threading.c
