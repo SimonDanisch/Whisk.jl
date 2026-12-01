@@ -54,7 +54,7 @@ function record_ray_workload(builddir::AbstractString, environment::AbstractStri
     # run takes minutes, and no two of them record quite the same, which would have
     # RayBook compiled and the module linked again for nothing.
     made_with = join((read(notebook, String), read(joinpath(@__DIR__, "workload.jl"), String),
-                      read(joinpath(source, "RayBook.jl"), String), read(joinpath(dirname(environment), "LocalPreferences.toml"), String)), "\n\n")
+                      read(joinpath(dirname(environment), "LocalPreferences.toml"), String)), "\n\n")
     stamp = joinpath(builddir, "workload", "ray-recorded-with")
     isfile(recorded) && isfile(kernels) && isfile(joinpath(source, "shaders.bin")) && isfile(stamp) &&
         read(stamp, String) == made_with && return recorded

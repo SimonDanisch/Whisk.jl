@@ -22,13 +22,18 @@ import Makie, Mantle, Serialization
 export serve_book
 
 """
-    serve_book(path)
+    serve_book(path; quiet = 60)
 
 Open the notebook at `path`, run its cells, and serve it to the page that hosts this
 module, until the page is closed. The cells run before the page is rendered: a reader
 finds the figures and not a list of code to run.
 """
-function serve_book(path::AbstractString)
+function serve_book(path::AbstractString; quiet::Real = 60)
+    # Julia's collector rests while the page starts, for `quiet` seconds: a collection
+    # goes through everything the module has loaded, and starting the figures brought on
+    # enough of them to take a third of the time (measured: 45 s with, 29 s without).
+    GC.enable(false)
+    Timer(_ -> GC.enable(true), quiet)
     book = BonitoBook.create_book(path)
     BonitoBook.run_all!(book)
     WhiskBonito.serve_page(App(() -> book; title = first(splitext(basename(path)))))
