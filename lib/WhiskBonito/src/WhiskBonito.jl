@@ -149,11 +149,53 @@ function open_page(app::App)
     return session
 end
 
-"Pass the frontend's `messages` to `session` until the channel is closed."
+"""
+Whether `data`, a message of the page, only says what a value in the page is: it
+updates an observable that nothing of the app listens to. The answer to a question of
+Julia's is such a message (`Bonito.evaljs_value`).
+"""
+function is_answer(session::Session, data::AbstractDict)
+    get(data, "msg_type", nothing) == Bonito.UpdateObservable || return false
+    root = Bonito.root_session(session)
+    entry = lock(() -> get(root.session_objects, data["id"], nothing), root.deletion_lock)
+    observable = entry isa Bonito.CachedEntry ? entry.object : entry
+    observable isa Observable || return false
+    # (Bonito's own listener, which tells the page of a change made in Julia, is on every observable the page has)
+    return all(((_, listener),) -> listener isa Bonito.JSUpdateObservable, Bonito.Observables.listeners(observable))
+end
+
+"""
+    relay(session, messages)
+
+Pass the frontend's `messages` to `session` until the channel is closed.
+
+The messages of a page are handled one after the other, in the order they arrive, with
+one exception: what only answers a question of Julia's ([`is_answer`](@ref)) is taken
+at once. A handler of the app may be waiting for something that is itself waiting for
+such an answer: a frame of RayMakie holds the plots while it asks the page's GPU for
+something, and a slider's handler wants to change one of them. Behind that handler
+the answer would never be read.
+"""
 function relay(session::Session, messages::Channel{Vector{UInt8}})
-    for message in messages
-        put!(Bonito.inbox(session), message)
+    ordered = Channel{Any}(Inf)
+    handling = @async for data in ordered
+        try
+            Bonito.process_message(session, data)
+        catch failure
+            # (as Bonito does for a session it reads itself: the page's next message is still handled)
+            @warn "error while processing a message of the page" exception = (failure, catch_backtrace())
+        end
     end
+    for message in messages
+        if isempty(message)
+            @warn "empty message received from the page"
+            continue
+        end
+        data = Bonito.deserialize_binary(message, session.compression_enabled)
+        is_answer(session, data) ? Bonito.process_message(session, data) : put!(ordered, data)
+    end
+    close(ordered)
+    wait(handling)
     return nothing
 end
 
