@@ -27,7 +27,7 @@ import MsgPack
 import WhiskHost
 using PrecompileTools: @compile_workload
 
-export serve_page, exercise, interact, WhiskConnection
+export serve_page, exercise, interact, WhiskConnection, PageHost, page_url
 
 """
     PageConnection()
@@ -177,14 +177,19 @@ function serve_page(loaded, app::App)
 end
 serve_page(app::App) = serve_page(Returns(nothing), app)
 
+include("pagehost.jl")
+
 """
-The frontend of a session that [`exercise`](@ref) serves: a page that is not there.
+The frontend of a session that [`exercise`](@ref) serves: a page that is not there, or
+the page of a [`PageHost`](@ref).
 `frontend[observable] = value` does what the page does when a widget changes, for
 example `frontend[slider.index] = 4` (a slider's page side sets its `index`).
 """
-mutable struct Frontend
+mutable struct Frontend{P}
     const session::Session{PageConnection}
     const messages::Channel{Vector{UInt8}}
+    "The host of the page the session is served to (a `PageHost`), or `nothing` when there is no page: then whoever exercises the app plays the page's part."
+    const page::P
     "How many of the connection's widgets [`interact`](@ref) has got to."
     reached::Int
     "The most widgets it operates."
@@ -192,8 +197,8 @@ mutable struct Frontend
     "The figures it has shown."
     const shown::Vector{Any}
 end
-Frontend(session::Session{PageConnection}, messages::Channel{Vector{UInt8}}; most::Int = 200) =
-    Frontend(session, messages, 0, most, Any[])
+Frontend(session::Session{PageConnection}, messages::Channel{Vector{UInt8}}; most::Int = 200, page = nothing) =
+    Frontend(session, messages, page, 0, most, Any[])
 
 "Send `message`, as Bonito's JavaScript would, to the session of `frontend`."
 send(frontend::Frontend, message::Dict{String,Any}) = put!(frontend.messages, MsgPack.pack(message))
@@ -245,6 +250,35 @@ function exercise(f, app::App; most::Int = 200)
     return nothing
 end
 exercise(app::App; options...) = exercise(Returns(nothing), app; options...)
+
+"""
+    exercise(f, app::App, host::PageHost; most = 200)
+
+Serve `app` to the page of `host`, which is there: a browser has it open, loads what
+the app sends, and answers what the app asks it. Otherwise as above: `f(frontend)` is
+called when the page has loaded the app, and what `f` sets through `frontend` reaches
+the app as if the page's reader had done it.
+
+This is for an app that cannot do without its page's answers, like one that draws on
+a WebGPU device of the page.
+"""
+function exercise(f, app::App, host::PageHost; most::Int = 200)
+    messages = fresh_page(host)
+    session = open_page(app)
+    frontend = Frontend(session, messages; most, page = host)
+    relaying = @async relay(session, messages)
+    try
+        # the page says itself when it has loaded
+        Bonito.wait_for_ready(session) === :success || error("the page of the host did not load the app")
+        f(frontend)
+    finally
+        close(messages)
+        wait(relaying)
+        close(session)
+    end
+    return nothing
+end
+exercise(app::App, host::PageHost; options...) = exercise(Returns(nothing), app, host; options...)
 
 """
     operate(frontend, widget)
@@ -343,19 +377,28 @@ function operate_widgets(frontend::Frontend)
 end
 
 """
+The functions that tell the figures of a session, `session -> figures`: one for each
+plotting package whose figures an app can be operated with. The extension for the
+package adds its function when it is loaded.
+"""
+const FIGURE_SOURCES = Function[]
+
+"""
     figures(session) -> figures
 
 The figures that `session` has sent to its page. Without a plotting package there are
-none; with WGLMakie loaded, each is a canvas that [`display_figure`](@ref) and
-[`operate`](@ref) play the page's part for.
+none; with WGLMakie loaded, each of its figures is a canvas that
+[`display_figure`](@ref) and [`operate`](@ref) play the page's part for, and with
+RayMakie each is a figure that the page itself draws ([`FIGURE_SOURCES`](@ref)).
 """
-figures(::Session) = ()
+figures(session::Session) = Any[figure for source in FIGURE_SOURCES for figure in source(session)]
 
 """
     display_figure(frontend, figure)
 
 Do what the page does when it shows `figure`. Until then Julia sends the page none of
-the figure's changes, and nothing of what changing it takes would be compiled.
+the figure's changes, and nothing of what changing it takes would be compiled. With a
+page that is there (`frontend.page`), the page does it, and this waits until it has.
 """
 function display_figure end
 
@@ -392,6 +435,39 @@ function interact(frontend::Frontend)
     return nothing
 end
 
+# --- what an app needs of its machine while its module is built -------------------------
+"""
+    browser(url; options...) -> browser
+
+Open `url` in a browser that this process starts and closes (`close(browser)`), and
+that never shows on a desktop: the page of a [`PageHost`](@ref), for an app that is
+operated while its module is built. With ElectronCall loaded it is a window of
+Electron, with the GPU of the machine for WebGPU.
+"""
+function browser end
+
+"""
+    record_kernels(f, file)
+
+Call `f()`, and write to `file` the GPU kernels that were looked up or compiled on the
+way, in the tasks it started as well: what [`compile_kernels`](@ref) compiles again
+while a package is precompiled. With Lava loaded.
+
+A kernel is compiled for the device it runs on, when it is first launched, and a
+module would compile it then, in the page, every time. A kernel that was compiled
+while a package was precompiled is found with the package's image instead.
+"""
+function record_kernels end
+
+"""
+    compile_kernels(file) -> count
+
+Compile the GPU kernels that [`record_kernels`](@ref) wrote to `file`, in the package
+that is being precompiled: its image then has them compiled. Without the file nothing
+is compiled, which changes how soon a page shows its first frame and nothing else.
+"""
+function compile_kernels end
+
 # --- apps as a site of their own ------------------------------------------------------
 """
 The files of a site's module, as [`build_site`](@ref) wrote them to the folder of the
@@ -405,7 +481,8 @@ struct ModuleFiles
 end
 
 """
-    WhiskConnection(; compiler = false, snapshot = true, jobs = 3, part_size = 20 * 2^20, builddir = nothing)
+    WhiskConnection(; compiler = false, snapshot = true, browser = false, jobs = 3, part_size = 20 * 2^20,
+                    builddir = nothing)
 
 The connection of an export whose pages take Julia along:
 
@@ -442,6 +519,13 @@ a page continues from that state, which saves it the seconds that loading them t
 `compiler = true` puts Julia's compiler into the module: code that the build did not
 see is then compiled in the page, where it is interpreted otherwise.
 
+`browser = true` operates the apps in a page that is there, in a browser that the build
+starts and that is never shown (`WhiskBonito.browser`; ElectronCall has to be a package
+of the project). An app that needs its page's answers cannot be operated without one:
+a figure of RayMakie is drawn on a WebGPU device of its page. With Lava loaded, the GPU
+kernels the apps needed there are compiled into the module as well
+([`record_kernels`](@ref)).
+
 `builddir` keeps what later builds reuse (by default a directory of the first depot,
 one per project): the first build of a project compiles every package the apps load to
 WebAssembly, which takes minutes; later ones only what changed. `jobs` is how many
@@ -453,15 +537,16 @@ Bonito makes for an export of `Routes`.
 mutable struct WhiskConnection <: Bonito.FrontendConnection
     const compiler::Bool
     const snapshot::Bool
+    const browser::Bool
     const jobs::Int
     const part_size::Int
     const builddir::Union{Nothing,String}
     "The module of the site once it is built, or what building it failed with."
     built::Union{Nothing,ModuleFiles,Exception}
 end
-WhiskConnection(; compiler::Bool = false, snapshot::Bool = true, jobs::Integer = 3, part_size::Integer = 20 * 2^20,
-                builddir::Union{Nothing,AbstractString} = nothing) =
-    WhiskConnection(compiler, snapshot, jobs, part_size, builddir, nothing)
+WhiskConnection(; compiler::Bool = false, snapshot::Bool = true, browser::Bool = false, jobs::Integer = 3,
+                part_size::Integer = 20 * 2^20, builddir::Union{Nothing,AbstractString} = nothing) =
+    WhiskConnection(compiler, snapshot, browser, jobs, part_size, builddir, nothing)
 
 # Nobody is at the other end while a site is written: its pages get their Julia, and
 # with it a `PageConnection`, when they are opened.
@@ -554,7 +639,7 @@ function compile_recorded(loaded::Module, file::AbstractString)
 end
 
 """
-    build_site(folder, script; loaded, builddir, jobs, part_size, compiler, snapshot) -> ModuleFiles
+    build_site(folder, script; loaded, builddir, jobs, part_size, compiler, snapshot, browser) -> ModuleFiles
 
 Build the module of the site that `script` exports and write it to `folder`, with the
 loader. `loaded` are the packages the script had loaded when it exported. The build is
@@ -579,7 +664,7 @@ function module_files!(connection::WhiskConnection, folder::AbstractString)
         error("a site can only be exported from a Julia file (a script, or a file that is `include`d): the file becomes the program of its pages")
     # what the script has loaded up to here is what its program may load
     loaded = collect(keys(Base.loaded_modules))
-    options = (; connection.compiler, connection.snapshot, connection.jobs, connection.part_size)
+    options = (; connection.compiler, connection.snapshot, connection.browser, connection.jobs, connection.part_size)
     connection.builddir === nothing || (options = (; options..., builddir = connection.builddir))
     # the build is Whisk's, which a module must not load: it comes in here
     Base.require(WHISK)

@@ -6,7 +6,7 @@ figures do when they change and when a reader takes the mouse to them.
 module WhiskBonitoWGLMakieExt
 
 using WhiskBonito, Bonito, WGLMakie
-using WhiskBonito: Frontend, PageConnection, inpage
+using WhiskBonito: Frontend, PageConnection, PageHost, inpage
 using Bonito: Observables
 using WGLMakie: Makie
 
@@ -22,7 +22,7 @@ using WGLMakie: Makie
     # WGLMakie keeps them together itself, as the `PageLink` of each figure a session shows.
     const Canvas = WGLMakie.PageLink
 
-    WhiskBonito.figures(session::Session{PageConnection}) = WGLMakie.page_links(session)
+    canvases(session::Session{PageConnection}) = WGLMakie.page_links(session)
 else
     """
     The canvas of a figure, as the page that shows it knows it: its `scene`, and the
@@ -47,7 +47,7 @@ else
                 if parentmodule(typeof(listener)) === WGLMakie && hasfield(typeof(listener), name)]
     end
 
-    function WhiskBonito.figures(session::Session{PageConnection})
+    function canvases(session::Session{PageConnection})
         observables = [entry.object for entry in values(session.session_objects) if entry.object isa Observable]
         found = Canvas[]
         # the listener on a canvas's size captures the rest, except for the events
@@ -65,7 +65,19 @@ else
     end
 end
 
-function WhiskBonito.display_figure(frontend::Frontend, canvas::Canvas)
+canvases(::Session) = Canvas[]
+
+__init__() = push!(WhiskBonito.FIGURE_SOURCES, canvases)
+
+# A page that is there reports the size of the canvas and builds the figure itself.
+function WhiskBonito.display_figure(::Frontend{PageHost}, canvas::Canvas)
+    built = timedwait(() -> canvas.initialized[] !== nothing, 60.0; pollint = 0.01)
+    built === :ok || error("the page did not build a figure of WGLMakie within a minute")
+    canvas.initialized[] isa Exception && throw(canvas.initialized[])
+    return nothing
+end
+
+function WhiskBonito.display_figure(frontend::Frontend{Nothing}, canvas::Canvas)
     frontend[canvas.canvas_size] = Any[size(canvas.scene)...]
     # Julia answers with the figure, or with what went wrong
     answered = timedwait(60.0; pollint = 0.01) do

@@ -107,13 +107,14 @@ return the URL under which the page that hosts the module can load them: as a sc
 a style sheet, an image, or with `fetch`. It is an object URL of the browser, valid
 for as long as the module lives.
 
-In ordinary Julia nothing is published: the URL is a made-up one, and `published()`
-has the bytes.
+In ordinary Julia `published()` has the bytes, and the URL is the path
+`/whisk-object/<number in published()>`: whoever plays the host and has a real page
+serves them there (`WhiskBonito.PageHost`); without one nothing loads them.
 """
 function object_url(bytes::Vector{UInt8}, mime::String)
     if !in_module()
         push!(PUBLISHED, (bytes, mime))
-        return "whisk-object:$(length(PUBLISHED))"
+        return "/whisk-object/$(length(PUBLISHED))"
     end
     url = Vector{UInt8}(undef, 2048)
     written = GC.@preserve bytes mime url ccall(:whisk_object_url, Csize_t,
