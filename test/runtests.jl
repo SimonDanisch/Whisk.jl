@@ -97,6 +97,20 @@ try
         staged = TOML.parsefile(joinpath(directory, "Manifest.toml"))["deps"]
         @test only(staged["Outside"])["path"] == outside
         @test only(staged["Inside"])["path"] == "/.julia/dev/Inside"
+        # no preferences in the project: none in the module
+        @test !isfile(joinpath(directory, "LocalPreferences.toml"))
+
+        # The preferences a project gives its packages go into the module: an image is
+        # only loaded where its package has the preferences it was compiled with. Those
+        # of the file next to the project are over those of the project itself, and
+        # what is said about a package that is not in the module stays out.
+        write(joinpath(project, "Project.toml"), sprint(io -> TOML.print(io, Dict(
+            "deps" => ids, "preferences" => Dict("Outside" => Dict("workload" => true, "level" => 1))))))
+        write(joinpath(project, "LocalPreferences.toml"), sprint(io -> TOML.print(io, Dict(
+            "Outside" => Dict("workload" => false), "Elsewhere" => Dict("flag" => true)))))
+        Whisk.stage_environment(directory, joinpath(project, "Project.toml"), images, depot)
+        @test TOML.parsefile(joinpath(directory, "LocalPreferences.toml")) ==
+              Dict("Outside" => Dict("workload" => false, "level" => 1))
     end
 
     # A file for a static host: compressed, in parts, and put together by the loader.

@@ -98,6 +98,23 @@ function stage(root::AbstractString, path::AbstractString, build_depot::Abstract
 end
 
 """
+    project_preferences(project) -> Dict
+
+The preferences that the project file `project` gives its packages, as Julia reads
+them: those of its `[preferences]` table, and over them those of the
+`JuliaLocalPreferences.toml` or `LocalPreferences.toml` next to it.
+"""
+function project_preferences(project::AbstractString)
+    preferences = Dict{String,Any}(get(TOML.parsefile(project), "preferences", Dict{String,Any}()))
+    for name in ("JuliaLocalPreferences.toml", "LocalPreferences.toml")
+        file = joinpath(dirname(project), name)
+        isfile(file) || continue
+        return Base.recursive_prefs_merge(preferences, TOML.parsefile(file))
+    end
+    return preferences
+end
+
+"""
     stage_environment(directory, project, images, build_depot)
 
 Write the module's environment into `directory`: the project and the manifest of
@@ -111,6 +128,12 @@ A package under development gets the path its sources have in the module (see
 it is for the packages of `~/.julia/dev`. Weak dependencies are written with their
 UUIDs: a manifest may list them by name only while it has an entry for each, and the
 reduced one does not.
+
+The preferences the project gives these packages go with them
+([`project_preferences`](@ref)). A package image is compiled for the preferences of
+its package and is only loaded where they are the same: a module without them takes
+the image for one of another setup and loads the package from its source, with
+everything that depends on it.
 """
 function stage_environment(directory::AbstractString, project::AbstractString, images::Vector{PackageImage},
                            build_depot::AbstractString)
@@ -140,6 +163,9 @@ function stage_environment(directory::AbstractString, project::AbstractString, i
     kept_uuids = Set(entry["uuid"] for entries in values(packages) for entry in entries)
     dependencies = filter(((name, uuid),) -> uuid in kept_uuids, get(TOML.parsefile(project), "deps", Dict{String,Any}()))
     open(io -> TOML.print(io, Dict("deps" => dependencies); sorted = true), joinpath(directory, "Project.toml"), "w")
+    preferences = filter(((name, _),) -> haskey(dependencies, name), project_preferences(project))
+    isempty(preferences) ||
+        open(io -> TOML.print(io, preferences; sorted = true), joinpath(directory, "LocalPreferences.toml"), "w")
     reduced = Dict{String,Any}("manifest_format" => manifest["manifest_format"], "deps" => packages)
     haskey(manifest, "julia_version") && (reduced["julia_version"] = manifest["julia_version"])
     open(io -> TOML.print(io, reduced; sorted = true), joinpath(directory, "Manifest.toml"), "w")
