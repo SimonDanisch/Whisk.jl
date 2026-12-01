@@ -1,8 +1,11 @@
 // snapshot.mjs — start a Whisk module, run a program in it, and write what another
 // module needs to continue where that one stopped (`Whisk.snapshot` runs this in node):
 //
-//   node snapshot.mjs <module.wasm> <files.tar> <function> <program> <prefix>
+//   node snapshot.mjs <module.wasm> <files.tar> <function> <program> <prefix> [data]
 //
+// `data` is the module's data when the module comes without it (`Whisk.separate_data`):
+// an engine takes a module of up to a gigabyte, which a module with many packages
+// exceeds with its data and not without.
 // `function` is the module's export that evaluates text (`whisk_eval` of
 // `Whisk.kernel()`), `program` the text: typically the `using` of the packages of a
 // page, which is most of what a page does before it shows anything. Written are
@@ -13,10 +16,10 @@
 //   <prefix>.made.json    the functions the host had made for it (see whisk.mjs)
 //
 // What the program printed goes to this process's output.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { instantiate, FileSystem } from './whisk.mjs';
 
-const [wasmPath, tarPath, entry, program, prefix] = process.argv.slice(2);
+const [wasmPath, tarPath, entry, program, prefix, dataPath] = process.argv.slice(2);
 
 // An unsigned LEB128 number at `at` of `bytes`: [value, the offset behind it].
 function unsigned(bytes, at) {
@@ -66,7 +69,15 @@ function withoutData(bytes, pages) {
 const wasm = readFileSync(wasmPath);
 const files = new FileSystem();
 files.unpack(new Uint8Array(readFileSync(tarPath)));
-const julia = await instantiate(await WebAssembly.compile(wasm), { files });
+// (read straight into the module's memory, a gigabyte at a time: the file can be larger
+// than what node reads in one piece)
+const data = dataPath && ((memory) => {
+  const file = openSync(dataPath, 'r');
+  const size = fstatSync(file).size;
+  for (let at = 0; at < size;) at += readSync(file, memory, at, Math.min(2 ** 30, size - at), at);
+  closeSync(file);
+});
+const julia = await instantiate(await WebAssembly.compile(wasm), { files, data });
 if (!julia.async) {
   console.error('This node cannot run the module: it lacks JavaScript Promise Integration for WebAssembly (node 26 has it).');
   process.exit(1);

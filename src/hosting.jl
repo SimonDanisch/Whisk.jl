@@ -167,6 +167,83 @@ function publish_apart(file::AbstractString, directory::AbstractString, made_fro
     return list
 end
 
+"A signed LEB128 number, as the constant of an `i64.const`."
+function read_signed_leb(io::IO)
+    result = Int64(0)
+    shift = 0
+    while true
+        byte = read(io, UInt8)
+        result |= Int64(byte & 0x7f) << shift
+        shift += 7
+        byte & 0x80 == 0 && return shift < 64 && byte & 0x40 != 0 ? result | (Int64(-1) << shift) : result
+    end
+end
+
+"""
+The data segments in the body `section` of a module's data section, as `address =>
+range of the section's bytes`. They are active segments of the one memory, each at a
+constant address: what a linked module has.
+"""
+function data_segments(section::AbstractVector{UInt8})
+    io = IOBuffer(section)
+    segments = Pair{Int,UnitRange{Int}}[]
+    for _ in 1:read_leb(io)
+        flags = read_leb(io)
+        flags == 0 || flags == 2 || error("the module has a data segment that is not put into its memory when it starts")
+        flags == 2 && read_leb(io)          # the memory's index
+        constant = read(io, UInt8)
+        constant == 0x42 || constant == 0x41 || error("the module has a data segment at an address that is no constant")
+        address = read_signed_leb(io)
+        read(io, UInt8) == 0x0b || error("the module has a data segment at an address that is no constant")
+        size = Int(read_leb(io))
+        push!(segments, Int(address) => position(io)+1:position(io)+size)
+        skip(io, size)
+    end
+    return segments
+end
+
+"""
+    separate_data(wasm, code, data) -> (code, data)
+
+Write the module `wasm` as two files: `code`, the module without its data segments, and
+`data`, what the segments hold, as the bytes of the module's memory from address 0 to
+the end of the last segment.
+
+A module with many packages is mostly data: the package images. Engines take a module
+of up to a gigabyte (V8), which such a module exceeds with its data and not without.
+The host puts the data into the memory before it starts the module (`data` of
+`instantiate` in js/whisk.mjs), as the engine does with the segments.
+"""
+function separate_data(wasm::AbstractString, code::AbstractString, data::AbstractString)
+    bytes = read(wasm)
+    is_wasm_object(bytes) || throw(ArgumentError("$wasm is not a WebAssembly module"))
+    io = IOBuffer(bytes)
+    skip(io, 8)                             # magic, version
+    segments = Pair{Int,SubArray{UInt8,1,Vector{UInt8},Tuple{UnitRange{Int}},true}}[]
+    open(code, "w") do out
+        write(out, @view bytes[1:8])
+        while !eof(io)
+            start = position(io)
+            id = read(io, UInt8)
+            size = Int(read_leb(io))
+            body = position(io)+1:position(io)+size
+            skip(io, size)
+            if id == 0x0b || id == 0x0c     # the data, and the number of its segments: none
+                id == 0x0b && append!(segments, (address => @view(bytes[first(body)-1 .+ range]) for (address, range) in data_segments(@view bytes[body])))
+                write(out, id, 0x01, 0x00)
+            else
+                write(out, @view bytes[start+1:last(body)])
+            end
+        end
+    end
+    memory = zeros(UInt8, maximum(((address, held),) -> address + length(held), segments; init = 0))
+    for (address, held) in segments
+        copyto!(memory, address + 1, held, 1, length(held))
+    end
+    write(data, memory)
+    return (code, data)
+end
+
 """
     Snapshot(wasm, memory, files, made)
 
@@ -199,7 +276,8 @@ time of copying the memory.
 `entry` is the module's function that evaluates text (the one of [`kernel`](@ref)).
 The module is run by node, version 26 or newer, which has to be on the `PATH`; the
 files of the module's file system are expected next to it (`<name>.tar`, as `build`
-writes them). The snapshot is written next to the module as `<name>.snapshot.*`, and
+writes them). Node is given the module's data apart from it ([`separate_data`](@ref)),
+so the module may be one that is too large for an engine as a whole. The snapshot is written next to the module as `<name>.snapshot.*`, and
 only when the module, its files or the program have changed.
 
 `program` should end where nothing is going on: a snapshot cannot be taken while a
@@ -220,8 +298,12 @@ function snapshot(wasm::AbstractString, program::AbstractString; entry::Abstract
     outputs = (started.wasm, started.memory, started.files, started.made)
     isfile(stamp) && read(stamp, String) == inputs && all(isfile, outputs) && return started
     rm(stamp; force = true)
-    success(run(ignorestatus(`$node $(first(scripts)) $wasm $files $entry $program $prefix`))) ||
-        error("the snapshot of $wasm could not be made (the messages of the module are above)")
+    # node gets the module without its data, which may be more than it takes in a module
+    code, data = separate_data(wasm, prefix * ".code.wasm", prefix * ".data")
+    made = success(run(ignorestatus(`$node $(first(scripts)) $code $files $entry $program $prefix $data`)))
+    rm(code)
+    rm(data)
+    made || error("the snapshot of $wasm could not be made (the messages of the module are above)")
     write(stamp, inputs)
     return started
 end

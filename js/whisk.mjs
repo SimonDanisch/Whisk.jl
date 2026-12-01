@@ -995,6 +995,9 @@ function consoleOutput() {
  *        the Julia program declared)
  * @param {boolean} [options.init=true]  start the Julia runtime now; with `false` it
  *        starts on the first call of an exported Julia function
+ * @param {Uint8Array|Function} [options.data]  the module's data, for a module that
+ *        comes without its data segments (`Whisk.separate_data`): the first bytes of its
+ *        memory, or a function that writes them into the memory it is given
  * @param {{memory: Uint8Array|AsyncIterable<Uint8Array>|Function, size: number, made: Array}} [options.snapshot]
  *        the state of a module of the same code that had already started (what its
  *        `snapshot()` returned, or what `Whisk.snapshot` wrote of it): this one
@@ -1052,6 +1055,7 @@ export async function instantiate(wasm, options = {}) {
   if (options.snapshot) {
     await restore(options.snapshot, memory, host);
   } else {
+    if (options.data) await place(options.data, memory);
     exports._initialize();
     if (init) exports.ijl_init_with_image_handle(0n);
   }
@@ -1080,6 +1084,14 @@ export async function instantiate(wasm, options = {}) {
            snapshot };
 }
 
+// Put `bytes` at the start of `memory`: the bytes themselves, or a function that
+// writes them into the array it is given (a download that was begun before there was a
+// memory to put it in, a file that is read into it).
+async function place(bytes, memory) {
+  if (bytes instanceof Uint8Array) new Uint8Array(memory.buffer).set(bytes);
+  else await bytes(new Uint8Array(memory.buffer));
+}
+
 // Put a module that was just instantiated into the state of `snapshot`: its memory as
 // it was, and the functions the host had made for it, at the same places in the table.
 async function restore(snapshot, memory, host) {
@@ -1088,11 +1100,8 @@ async function restore(snapshot, memory, host) {
     const pages = Math.ceil(missing / 65536);
     memory.grow(growArgument(memory, pages));
   }
-  if (snapshot.memory instanceof Uint8Array) {
-    new Uint8Array(memory.buffer).set(snapshot.memory);
-  } else if (typeof snapshot.memory === 'function') {
-    // (a download that was begun before there was a memory to put it in)
-    await snapshot.memory(new Uint8Array(memory.buffer));
+  if (snapshot.memory instanceof Uint8Array || typeof snapshot.memory === 'function') {
+    await place(snapshot.memory, memory);
   } else {
     let offset = 0;
     for await (const piece of snapshot.memory) {
