@@ -38,12 +38,18 @@ optimization level 2 and above) as two pipelines: what runs before `LowerPTLS` a
 runs after it. The passes are those of the running Julia, and so is their order: up to
 Julia 1.12 a pass lowers the exception handlers, which the code generator does itself
 from 1.13 on.
+
+One pass differs: where Julia takes the pointers of its own address spaces back to the
+plain one (`RemoveJuliaAddrspaces`), every address space is taken back
+(`RemoveAddrspaces`). Code for GPUs keeps pointers in address spaces of its own
+(`Core.LLVMPtr{T,1}`), which are all the same memory to a CPU; a wasm module has the
+one address space, and its backend cannot select a cast between two.
 """
 const INTRINSIC_LOWERING = VERSION < v"1.13-" ?
     ("function(LowerExcHandlers),RemoveNI,function(LateLowerGCFrame,FinalLowerGC,dse,gvn,sccp,dce)",
-     "RemoveJuliaAddrspaces,function(instcombine<no-verify-fixpoint>,simplifycfg)") :
+     "RemoveAddrspaces,function(instcombine<no-verify-fixpoint>,simplifycfg)") :
     ("RemoveNI,function(LateLowerGCFrame,FinalLowerGC,ExpandAtomicModify)",
-     "RemoveJuliaAddrspaces,function(dse,gvn,sccp,dce,instcombine<no-verify-fixpoint>,simplifycfg)")
+     "RemoveAddrspaces,function(dse,gvn,sccp,dce,instcombine<no-verify-fixpoint>,simplifycfg)")
 
 """
 Whether `Float16` computations are rewritten before the backend sees them (float16.jl):

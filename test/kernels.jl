@@ -138,6 +138,24 @@ function k13_float16()
     return s + Float64(sum(Float16.(1:50) ./ Float16(7))) + Float64(maximum(sort(filter(isfinite, values))))
 end
 
+# 14. Pointers in an address space of their own, as packages for GPUs keep them
+#     (`Core.LLVMPtr{T,1}`): a wasm module has one address space, and the cast between
+#     two is nothing its backend can select.
+@noinline spaced(pointer::Ptr{Float64}) = reinterpret(Core.LLVMPtr{Float64,1}, pointer)
+@noinline plain(pointer::Core.LLVMPtr{Float64,1}) = reinterpret(Ptr{Float64}, pointer)
+function k14_addrspace()
+    values = collect(1.0:8.0)
+    s = 0.0
+    GC.@preserve values begin
+        pointer = spaced(Base.unsafe_convert(Ptr{Float64}, values))
+        for index in eachindex(values)
+            unsafe_store!(plain(pointer), unsafe_load(plain(pointer), index) * index, index)
+            s += unsafe_load(plain(pointer), index)
+        end
+    end
+    return s + sum(values)
+end
+
 # name => function, in suite order
 const KERNELS = [
     "test_k01" => k01_arith,
@@ -153,6 +171,7 @@ const KERNELS = [
     "test_k11" => k11_nan,
     "test_k12" => k12_rational,
     "test_k13" => k13_float16,
+    "test_k14" => k14_addrspace,
 ]
 
 end # module
