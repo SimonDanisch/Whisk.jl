@@ -16,7 +16,7 @@
 //   <prefix>.made.json    the functions the host had made for it (see whisk.mjs)
 //
 // What the program printed goes to this process's output.
-import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from 'node:fs';
 import { instantiate, FileSystem } from './whisk.mjs';
 
 const [wasmPath, tarPath, entry, program, prefix, dataPath] = process.argv.slice(2);
@@ -95,9 +95,19 @@ if (answer.startsWith('ERROR')) {
   process.exit(1);
 }
 
+// Write `bytes` to the file `path` in pieces: node writes at most 2 GiB at a time, and
+// the memory of a module that has loaded many packages is larger.
+function writeInPieces(path, bytes, piece = 2 ** 30) {
+  const file = openSync(path, 'w');
+  for (let written = 0; written < bytes.length;) {
+    written += writeSync(file, bytes, written, Math.min(piece, bytes.length - written));
+  }
+  closeSync(file);
+}
+
 const snapshot = julia.snapshot();
 writeFileSync(`${prefix}.wasm`, withoutData(wasm, snapshot.size / 65536));
-writeFileSync(`${prefix}.memory`, snapshot.memory);
+writeInPieces(`${prefix}.memory`, snapshot.memory);
 writeFileSync(`${prefix}.tar`, snapshot.files);
 // (compiled code is bytes: written as base64)
 const made = snapshot.made.map((step) => step.map((part) => (part instanceof Uint8Array ? { base64: Buffer.from(part).toString('base64') } : part)));
