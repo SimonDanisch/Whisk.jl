@@ -68,7 +68,7 @@ function build(userfile::AbstractString, outdir::AbstractString;
     end
     wasm = joinpath(outdir, first(splitext(basename(userfile))) * ".wasm")
     trim === :no && bundle_files(first(splitext(wasm)) * ".tar"; project, images, files,
-                                 build_depot = joinpath(outdir, "depot"))
+                                 build_depot = build_depot(outdir))
     # what loads the module, next to it
     write(joinpath(outdir, "whisk.mjs"), read(loader()))
     # an untrimmed image keeps the source of its methods, so what is not compiled can be interpreted

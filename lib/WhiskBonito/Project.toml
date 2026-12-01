@@ -7,12 +7,19 @@ authors = ["Simon Danisch"]
 Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
 MsgPack = "99f44e22-a591-53d1-9472-aa23ef4bd671"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 WhiskHost = "552f67b8-82bb-458d-9da7-509f644d7092"
 
 [weakdeps]
+ElectronCall = "8ddd578f-0c94-4c64-8c65-f083f291b266"
+Lava = "3a680b1f-cb25-4bee-9cf7-bc880b76dc8c"
+RayMakie = "70852e3a-d594-4041-8350-783a02753e02"
 WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
 
 [extensions]
+WhiskBonitoElectronCallExt = "ElectronCall"
+WhiskBonitoLavaExt = "Lava"
+WhiskBonitoRayMakieExt = "RayMakie"
 WhiskBonitoWGLMakieExt = "WGLMakie"
 
 [sources]
@@ -22,5 +29,6 @@ WhiskHost = {path = "../WhiskHost"}
 Bonito = "5"
 MsgPack = "1"
 PrecompileTools = "1"
+Serialization = "1"
 WGLMakie = "0.13, 0.14"
 julia = "1.12"

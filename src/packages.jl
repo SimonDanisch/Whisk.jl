@@ -75,6 +75,9 @@ function build_depots(depot::AbstractString)
     return String[depot; bundled; setdiff(DEPOT_PATH, bundled)]
 end
 
+"The depot that the packages of a build in `outdir` are precompiled into: their cache files, and what they write while they are precompiled."
+build_depot(outdir::AbstractString) = joinpath(outdir, "depot")
+
 """
     precompile_packages(packages, sysimage, outdir; project = Base.active_project(), jobs = 4) -> images
 
@@ -95,7 +98,7 @@ bitcode of each is kept under the name of its cache file ([`bitcode_archive`](@r
 function precompile_packages(packages::AbstractVector{<:AbstractString}, sysimage::AbstractString,
                              outdir::AbstractString; project::Union{Nothing,AbstractString} = Base.active_project(),
                              jobs::Integer = 4)
-    depot = mkpath(joinpath(outdir, "depot"))
+    depot = mkpath(build_depot(outdir))
     bitcode = mkpath(joinpath(outdir, "bitcode"))
     drop_images_without_bitcode(depot, bitcode)
     listing = joinpath(outdir, "package-images.tsv")

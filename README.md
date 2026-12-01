@@ -192,9 +192,45 @@ WhiskBonito next to what the apps use.
   for instance. `WhiskConnection(compiler = true)` puts Julia's compiler into the
   pages for that, see [Compiling in the module](#compiling-in-the-module).
 
+- **An app that needs its page while it is built gets one.** Some apps ask their page
+  for answers: one that draws on a WebGPU device of the page cannot do anything
+  without them. `WhiskConnection(browser = true)` has the build operate the apps in a
+  page that is there: it serves them natively to a browser it starts and never shows
+  (ElectronCall has to be a package of the project), with the session and connection
+  they have in a module (`WhiskBonito.PageHost`). With Lava loaded, the GPU kernels
+  the apps needed there are compiled into the module as well, so that a page finds
+  them where it would compile each one itself.
+
 An app of a package can be served without the export: its module is built like the
 one of the notebook below, and its interactions are compiled by a precompile workload,
 `WhiskBonito.exercise(WhiskBonito.interact, app)`.
+
+### Figures of RayMakie
+
+This is work in progress, on development branches of the packages involved
+(RayMakie on Makie's `sd/raymakie-wgpu`, with Mantle, Lava and Hikari), and it has run
+in one setup only: Electron with WebGPU on one desktop GPU.
+
+```julia
+using Bonito, WhiskBonito, Makie, RayMakie
+
+app = App() do
+    fig = Figure()
+    lines!(Axis(fig[1, 1]), 0 .. 2pi, sin)                    # rasterized
+    mesh!(LScene(fig[1, 2]), Sphere(Point3f(0), 1f0))         # ray traced
+    DOM.div(RayMakie.WithConfig(fig))
+end
+
+Bonito.export_static("site", Routes("/" => app); connection = WhiskConnection(compiler = true, browser = true))
+```
+
+The figure is drawn by Julia in the page, on the GPU of whoever opens it: RayMakie
+renders on a WebGPU device of the page (Mantle), its kernels are Julia functions that
+Lava compiles to WGSL. What the build saw the figure need is in the module. A kernel
+it did not see is compiled in the page, by the module's own compiler and LLVM, which
+is why such a module is built with `compiler = true`. The module of this example is
+540 MB to download, and its first picture is there 25 s after the page was opened
+(on localhost).
 
 ## Running code the module was not built with
 

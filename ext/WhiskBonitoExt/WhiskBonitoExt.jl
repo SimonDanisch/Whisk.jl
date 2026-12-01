@@ -52,6 +52,8 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
     haskey(available, "WhiskBonito") || error("WhiskBonito is not a package of the project $project, which the page's program is built in")
     # Whisk builds modules and is no part of one
     uuids = Set(string(id.uuid) for id in loaded if id.uuid !== nothing && id.name != "Whisk")
+    # (Lava compiles kernels for GPUs: the ones the apps need are compiled with their package)
+    kernels = any(id -> id.name == "Lava", loaded)
     dependencies = filter(((name, uuid),) -> uuid in uuids, available)
     app = joinpath(builddir, "WhiskApp")
     write_changed(joinpath(app, "Project.toml"), sprint(io -> TOML.print(io, Dict{String,Any}(
@@ -84,6 +86,7 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
         module Loaded end
 
         WhiskBonito.compile_recorded(Loaded, joinpath(@__DIR__, "recorded.jl"))
+        $(kernels ? "# the GPU kernels the apps needed when they were operated in a page\n        WhiskBonito.compile_kernels(joinpath(@__DIR__, \"kernels.bin\"))" : "")
 
         "Serve the app at `place` of the site to the page that hosts this module, until the page is closed."
         serve(place::String) = WhiskBonito.serve_page(WhiskApp.APPS[place])
@@ -174,7 +177,7 @@ function still_compiled(environment::AbstractString, package::AbstractString)
 end
 
 """
-    record_interactions(builddir, environment, compiled) -> recorded
+    record_interactions(builddir, environment, compiled; browser = false, kernels = false) -> recorded
 
 Open the apps natively, each with a page that is not there, do what a reader can do
 (`WhiskBonito.interact`), and write the methods Julia compiled on the way to
@@ -182,22 +185,38 @@ Open the apps natively, each with a page that is not there, do what a reader can
 of. The process loads the apps' package but not that one: what its image already holds
 would not be compiled again, and so not be recorded.
 
+With `browser` the page is there: the process starts a browser that is not shown
+(`WhiskBonito.browser`, which takes ElectronCall in the environment) on the page of a
+`WhiskBonito.PageHost`, and the apps are operated in it. With `kernels` the GPU kernels
+that the apps looked up on the way are written to `src/kernels.bin` next to the methods
+(`WhiskBonito.record_kernels`).
+
 What was recorded stays as it is while the apps are what they were, which is the case
 as long as their package still has the compiled form the last recording left
 (`still_compiled`). The run takes half a minute, and no two of them record quite the
 same: what Julia compiles depends on how far the apps' tasks got. A file that differs
 has the package compiled again, and with it the module linked and published again.
 """
-function record_interactions(builddir::AbstractString, environment::AbstractString, compiled::AbstractString)
-    workload = write_changed(joinpath(builddir, "workload.jl"), "using WhiskApp, WhiskBonito\n")
+function record_interactions(builddir::AbstractString, environment::AbstractString, compiled::AbstractString;
+                             browser::Bool = false, kernels::Bool = false)
+    workload = write_changed(joinpath(builddir, "workload.jl"), browser ? """
+        using WhiskApp, WhiskBonito, ElectronCall
+        const WHISK_HOST = WhiskBonito.PageHost()
+        const WHISK_BROWSER = WhiskBonito.browser(WhiskBonito.page_url(WHISK_HOST))
+        """ : "using WhiskApp, WhiskBonito\n")
     # a statement at top level: inside a function the compiler would make one piece of
     # code of it and of what it calls, which no other caller could use
-    statement = "for place in sort!(collect(keys(WhiskApp.APPS))); WhiskBonito.exercise(WhiskBonito.interact, WhiskApp.APPS[place]); end"
+    statement = "for place in sort!(collect(keys(WhiskApp.APPS))); WhiskBonito.exercise(WhiskBonito.interact, WhiskApp.APPS[place]$(browser ? ", WHISK_HOST" : "")); end"
+    # (evaluated at top level all the same, within what notes the kernels)
+    kernels && (statement = "WhiskBonito.record_kernels(() -> Core.eval(Main, Meta.parse($(repr(statement)))), $(repr(joinpath(compiled, "src", "kernels.bin"))))")
+    browser && (statement *= "; close(WHISK_BROWSER); close(WHISK_HOST)")
     recorded = joinpath(compiled, "src", "recorded.jl")
     # what the recording was made with, next to the apps themselves
     made_with = statement * "\n" * read(joinpath(pkgdir(Whisk), "src", "buildscript", "compiled.jl"), String)
     stamp = joinpath(builddir, "workload", "recorded-with")
-    isfile(recorded) && isfile(stamp) && read(stamp, String) == made_with && still_compiled(environment, "WhiskApp") &&
+    # (with the kernels, if they are recorded as well)
+    written = isfile(recorded) && (!kernels || isfile(joinpath(compiled, "src", "kernels.bin")))
+    written && isfile(stamp) && read(stamp, String) == made_with && still_compiled(environment, "WhiskApp") &&
         return recorded
     rm(stamp; force = true)
     statements = timed("what the apps compile is recorded") do
@@ -209,25 +228,36 @@ function record_interactions(builddir::AbstractString, environment::AbstractStri
     return recorded
 end
 
-"The texture atlases Makie keeps in its scratch space: glyphs it would otherwise render when the page starts."
-function makie_atlases()
-    scratch = joinpath(first(DEPOT_PATH), "scratchspaces", "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a", "makie")
-    isdir(scratch) || return String[]
-    return [joinpath(scratch, name) for name in readdir(scratch) if endswith(name, ".bin")]
+"""
+The texture atlases Makie keeps in its scratch space, as files of the module: glyphs
+it would otherwise render when the page starts. They go where a module looks for
+them: in the scratch space of its own depot, and in that of the depot the packages
+were precompiled in (`build_depot`), because a Makie whose precompile workload asked
+for its cache directory has that path in its image and looks there.
+"""
+function makie_atlases(build_depot::AbstractString)
+    space = joinpath("scratchspaces", "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a", "makie")
+    scratch = joinpath(first(DEPOT_PATH), space)
+    isdir(scratch) || return Any[]
+    atlases = [joinpath(scratch, name) for name in readdir(scratch) if endswith(name, ".bin")]
+    return Any[atlases; [atlas => joinpath(build_depot, space, basename(atlas)) for atlas in atlases]]
 end
 
 function WhiskBonito.build_site(folder::AbstractString, script::AbstractString;
                                 loaded::Vector{Base.PkgId}, project::AbstractString = Base.active_project(),
                                 builddir::AbstractString = Whisk.builddir(project), jobs::Integer = 3,
-                                part_size::Integer = 20 * 2^20, compiler::Bool = false, snapshot::Bool = true)
+                                part_size::Integer = 20 * 2^20, compiler::Bool = false, snapshot::Bool = true,
+                                browser::Bool = false)
     builddir = mkpath(abspath(builddir))
     packages = program_packages(builddir, abspath(script), project, loaded)
     environment = program_environment(builddir, project, packages)
     # first: operating the apps also makes Makie write its atlases, where it has none yet
-    record_interactions(builddir, environment, last(last(packages)))
+    record_interactions(builddir, environment, last(last(packages));
+                        browser, kernels = browser && any(id -> id.name == "Lava", loaded))
     wasm = timed("the module is built") do
         Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
-                    trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(), project = environment,
+                    trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(Whisk.build_depot(builddir)),
+                    project = environment,
                     compiler)
     end
     site = mkpath(abspath(folder))
