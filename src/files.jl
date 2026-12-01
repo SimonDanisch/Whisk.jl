@@ -156,7 +156,10 @@ A package finds its artifact when it is used and fails if the directory is missi
 For a data artifact (fonts, images) the files are copied. The artifact of a JLL
 package (`jll`) holds native libraries for the host, which are of no use to a module
 (the library is linked in, or absent), so only its libraries are there, as
-placeholders ([`stage_libraries`](@ref)).
+placeholders ([`stage_libraries`](@ref)). Other artifacts can hold such libraries
+too, next to their data (a package that ships a compiled library without a JLL):
+their files are copied except for the host's machine code ([`is_native_code`](@ref)),
+and their libraries are placeholders as well.
 """
 function stage_artifacts(root::AbstractString, package::AbstractString, jll::Bool, build_depot::AbstractString)
     toml = joinpath(package, "Artifacts.toml")
@@ -170,12 +173,26 @@ function stage_artifacts(root::AbstractString, package::AbstractString, jll::Boo
                 directory = joinpath(depot, "artifacts", hash)
                 isdir(directory) || continue
                 target = joinpath(root, virtual_path(directory, build_depot))
-                jll ? stage_libraries(directory, target) : copy_tree(Returns(false), directory, target)
+                jll || copy_tree(is_native_code, directory, target)
+                stage_libraries(directory, target)
                 break
             end
         end
     end
     return nothing
+end
+
+"""
+Whether the file at `path` is machine code of a host: a library or a program in the
+format of Linux (ELF), macOS (Mach-O) or Windows (PE), which a module can neither load
+nor run.
+"""
+function is_native_code(path::AbstractString)
+    isfile(path) || return false
+    magic = open(io -> read(io, 4), path)
+    length(magic) == 4 || return false
+    return magic == b"\x7fELF" || magic[1:2] == b"MZ" ||
+           reinterpret(UInt32, magic)[1] in (0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca)
 end
 
 "What stands for a native library in the module's file system."
