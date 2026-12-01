@@ -22,6 +22,9 @@ DIST="${DIST:-$SUBSTRATE/dist/$RELEASE}"
 mkdir -p "$WORK"
 # what Julia's minor versions differ in: their LLVM, the libraries they pin, the patch
 source "$SUBSTRATE/releases/${RELEASE%.*}.env"
+# LLVM.jl in a module calls its own additions to LLVM's C interface (LLVMExtra), which
+# are built into the compiler from the sources of this version (build-llvm.sh).
+LLVMJL_VERSION=10.8.1
 WHISK_SYSROOT="$WORK/sysroot"
 WHISK_SUBOBJ="$WORK/objs"
 # The WebAssembly features every C and C++ file of the runtime and its libraries is

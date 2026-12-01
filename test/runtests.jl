@@ -188,7 +188,7 @@ try
 
     @testset "kernels" begin
             file = joinpath(@__DIR__, "kernel_userfile.jl")
-            names = ["test_k" * lpad(index, 2, '0') for index in 1:13]
+            names = ["test_k" * lpad(index, 2, '0') for index in 1:14]
             wasm = Whisk.build(file, mktempdir(scratch); exports = names, warmup = join(names .* "()", "; "))
             native = native_module(file)
             results = run_exports(wasm, names)
@@ -400,6 +400,28 @@ try
                 @test contains(read(compiled.made, String), "\"load\"")
                 still_fast = "seconds = @elapsed(result = fib(25)); (result, seconds < 1)"
                 @test only(percent_decode.(readlines(`$node $cell_runner --encoded $(compiled.wasm) $still_fast`))) == "(75025, true)"
+                # LLVM.jl in such a module: LLVM is part of it, and LLVM.jl finds LLVM's C
+                # interface there by name, as it does natively in LLVM's library. It builds
+                # IR, runs passes over it and compiles it, for WebAssembly.
+                with_llvm = build(; compiler = true, packages = ["Dates", "LLVM"])
+                llvm_cells = [
+                    "using LLVM, LLVM.IR, LLVM.Build, LLVM.Passes; LLVM.version() == Base.libllvm_version",
+                    "ir = LLVM.Context() do ctx; mod = LLVM.Module(\"cell\"); int = LLVM.Int32Type(); " *
+                        "f = LLVM.Function(mod, \"sum\", LLVM.FunctionType(int, [int, int])); " *
+                        "@dispose builder = IRBuilder() begin; position!(builder, LLVM.at_end(BasicBlock(f, \"entry\"))); " *
+                        "ret!(builder, add!(builder, add!(builder, f.parameters[1], f.parameters[2]), ConstantInt(Int32(0)))); end; " *
+                        "verify(mod); run!(\"instcombine\", mod); string(mod); end",
+                    "LLVM.InitializeWebAssemblyTarget(); LLVM.InitializeWebAssemblyTargetInfo(); LLVM.InitializeWebAssemblyTargetMC(); " *
+                        "LLVM.InitializeWebAssemblyAsmPrinter(); LLVM.Context() do ctx; triple = \"wasm32-unknown-unknown\"; " *
+                        "machine = LLVM.TargetMachine(LLVM.Target(; triple), triple); " *
+                        "object = convert(Vector{UInt8}, LLVM.emit(machine, parse(LLVM.Module, ir), LLVM.API.LLVMObjectFile)); " *
+                        "(length(object), String(object[2:4])); end",
+                ]
+                llvm_results = percent_decode.(readlines(`$node $cell_runner --encoded $with_llvm $llvm_cells`))
+                llvm_expected = [unsafe_string(native_call(native, "whisk_eval", Base.pointer(cell), Int64(sizeof(cell)))) for cell in llvm_cells]
+                @testset "LLVM.jl in the module: $(first(cell, 60))" for (cell, result, wanted) in zip(llvm_cells, llvm_results, llvm_expected)
+                    @test result == wanted
+                end
             else
                 @info "no compiler for the runtime of Julia $VERSION: the cells are not run in a module that compiles"
             end

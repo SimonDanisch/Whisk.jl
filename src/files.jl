@@ -155,7 +155,8 @@ Put the artifacts of the package in the directory `package` below `root`: those 
 A package finds its artifact when it is used and fails if the directory is missing.
 For a data artifact (fonts, images) the files are copied. The artifact of a JLL
 package (`jll`) holds native libraries for the host, which are of no use to a module
-(the library is linked in, or absent), so only the directory is made.
+(the library is linked in, or absent), so only its libraries are there, as
+placeholders ([`stage_libraries`](@ref)).
 """
 function stage_artifacts(root::AbstractString, package::AbstractString, jll::Bool, build_depot::AbstractString)
     toml = joinpath(package, "Artifacts.toml")
@@ -169,13 +170,44 @@ function stage_artifacts(root::AbstractString, package::AbstractString, jll::Boo
                 directory = joinpath(depot, "artifacts", hash)
                 isdir(directory) || continue
                 target = joinpath(root, virtual_path(directory, build_depot))
-                jll ? mkpath(target) : copy_tree(Returns(false), directory, target)
+                jll ? stage_libraries(directory, target) : copy_tree(Returns(false), directory, target)
                 break
             end
         end
     end
     return nothing
 end
+
+"What stands for a native library in the module's file system."
+const NATIVE_LIBRARY_PLACEHOLDER = "What the WebAssembly module has of this library is linked into it.\n"
+
+"Whether `name` is the file name of a shared library of the host, with or without a version."
+is_library_name(name::AbstractString) = occursin(Regex("\\.$(Libc.Libdl.dlext)(\\..*)?\$"), name)
+
+"""
+    stage_libraries(source, target)
+
+Make the directory `target` with a placeholder for every shared library of the
+directory `source`, at the same place. Opening any library in a module gives the
+module itself (the runtime's `dlopen`), but a package may first ask whether the file
+is there, or for its real path, as LLVM.jl does for its library.
+"""
+function stage_libraries(source::AbstractString, target::AbstractString)
+    mkpath(target)
+    for (directory, _, names) in walkdir(source), name in names
+        is_library_name(name) || continue
+        placeholder = joinpath(target, relpath(directory, source), name)
+        mkpath(dirname(placeholder))
+        write(placeholder, NATIVE_LIBRARY_PLACEHOLDER)
+    end
+    return target
+end
+
+"""
+The path at which a module with a compiler says its LLVM is (`Base.libllvm_path()`,
+Julia's patch for `jl_get_libllvm`): a placeholder like those of [`stage_libraries`](@ref).
+"""
+const LLVM_LIBRARY = joinpath(VIRTUAL_JULIA, "lib", "julia", "libLLVM.so")
 
 """
     bundle_files(output; project = Base.active_project(), images = PackageImage[], files = String[],
@@ -186,6 +218,7 @@ system, at the paths it looks for them:
 
 * the sources of Julia's standard libraries (without their tests and documentation),
   so that `using` finds the ones that are part of the image and can load the others;
+* a placeholder for LLVM's library ([`LLVM_LIBRARY`](@ref));
 * the project and manifest of `project` as the module's default environment, reduced
   to the packages that are in the module ([`stage_environment`](@ref)), so that
   `using` finds the packages the module was built with;
@@ -214,6 +247,8 @@ function bundle_files(output::AbstractString; project::Union{Nothing,AbstractStr
             # tests and documentation of the individual libraries
             isdir(path) && basename(path) in ("test", "docs") && dirname(dirname(path)) == Sys.STDLIB
         end
+        mkpath(dirname(joinpath(root, LLVM_LIBRARY)))
+        write(joinpath(root, LLVM_LIBRARY), NATIVE_LIBRARY_PLACEHOLDER)
         if project !== nothing && isfile(project)
             # the home directory of the module is `/`, its first depot `/.julia`
             stage_environment(mkpath(joinpath(root, ".julia", "environments", version)), project, images, build_depot)

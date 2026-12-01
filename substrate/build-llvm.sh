@@ -17,7 +17,10 @@
 #            needs libc++'s headers, build-deps.sh cxx)
 #   llvm     the libraries of LLVM
 #   codegen  Julia's code generator, built against them, with Whisk's linker of the
-#            code it compiles (compiler/), and all of it as one object
+#            code it compiles (compiler/), and all of it as one object. That object also
+#            has LLVM's C interface and LLVM.jl's additions to it (LLVMExtra): what
+#            LLVM.jl in a module calls, and through it the packages that compile for
+#            other targets than the module (GPUCompiler)
 # Output: dist/<release>/compiler/compiler.o. On the way: work/<release>/llvm-wasm (the
 # libraries in lib/, the headers in include/ and in the source), and libc++ in
 # work/<release>/llvm-cxx/install.
@@ -31,6 +34,7 @@ CXX="$WORK/llvm-cxx"
 ASSERTS="${ASSERTS:-0}"
 OUT="$WORK/llvm-wasm"; [ "$ASSERTS" = "1" ] && OUT="$WORK/llvm-wasm-assert"
 TOOLS="$WORK/llvm-tools"
+EXTRA="$WORK/llvmjl-src/deps/LLVMExtra"
 JOBS="$(nproc)"
 TARGET=wasm64-wasip1
 LIB="$WHISK_SYSROOT/lib/$TARGET"
@@ -50,6 +54,17 @@ fetch_source() {
   # (the WASI patch also changes clang, which is not checked out)
   git -C "$SRC" apply --exclude='clang/*' "$HERE/patches/llvm-${LLVM_VERSION%%.*}-wasi.patch"
   git -C "$SRC" apply "$HERE/patches/llvm-wasm-jit.patch"
+}
+
+# LLVM.jl's additions to LLVM's C interface, of the LLVM.jl version that is named in
+# env.sh: its Julia half looks functions up by name and expects those of its own version.
+fetch_llvmextra() {
+  [ -f "$EXTRA/include/LLVMExtra.h" ] && return 0
+  rm -rf "$WORK/llvmjl-src"
+  git clone --quiet --depth 1 --branch "v$LLVMJL_VERSION" --no-checkout \
+    https://github.com/JuliaLLVM/LLVM.jl.git "$WORK/llvmjl-src"
+  git -C "$WORK/llvmjl-src" sparse-checkout set --no-cone '/deps/LLVMExtra/'
+  git -C "$WORK/llvmjl-src" checkout --quiet
 }
 
 build_native() {
@@ -182,6 +197,7 @@ compile_codegen() {
 }
 build_codegen() {
   make_tools
+  fetch_llvmextra
   local objects="$WORK/codegen" gen="$WORK/gen" julia="$WORK/julia-src/src"
   mkdir -p "$objects" "$DIST/compiler"
   "$HERE/jlgen/gen.sh" > /dev/null
@@ -197,7 +213,7 @@ build_codegen() {
     "-DJL_STACK_SIZE=2097152" \
     "-D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS" \
     "-I$OUT/include -I$SRC/llvm/include" \
-    "-I$HERE/compiler -I$HERE/src -I$HERE/jlgen -I$gen -I$julia -I$julia/support -I$julia/flisp" \
+    "-I$HERE/compiler -I$HERE/src -I$HERE/jlgen -I$gen -I$julia -I$julia/support -I$julia/flisp -I$EXTRA/include" \
     "-Wno-macro-redefined -Wno-nullability-completeness -Wno-address-of-packed-member" \
     "-Wno-return-type-c-linkage -Wno-#pragma-messages" \
     "-ferror-limit=8" > "$objects/cxxflags.rsp"
@@ -206,15 +222,30 @@ build_codegen() {
   local jobs="$objects/jobs.txt"; : > "$jobs"
   for f in $CODEGEN_SOURCES; do echo "$julia/$f.cpp $objects/$f.o" >> "$jobs"; done
   for src in "$HERE"/compiler/*.cpp; do echo "$src $objects/$(basename "${src%.cpp}").o" >> "$jobs"; done
+  for src in "$EXTRA"/lib/*.cpp; do echo "$src $objects/llvmextra-$(basename "${src%.cpp}").o" >> "$jobs"; done
   export -f compile_codegen; export TOOLS OBJECTS="$objects"
   # (a failed file is listed below; the others are still compiled)
   xargs -P "$JOBS" -L1 bash -c 'compile_codegen "$0" "$1"' < "$jobs" | sort > "$objects/failed.txt" || true
   echo "code generator: $(ls "$objects"/*.o 2>/dev/null | wc -l) of $(wc -l < "$jobs") objects in $objects"
   if [ -s "$objects/failed.txt" ]; then cat "$objects/failed.txt"; exit 1; fi
+  # LLVM's C interface is what nothing here calls, so the linker would leave most of it
+  # in the libraries: the members that define it are linked as objects of their own.
+  # Not the execution engines of before ORC and the reader of optimization remarks,
+  # which a module has no use for.
+  local interface="$objects/interface" archive members
+  rm -rf "$interface"
+  for archive in $(ls "$OUT"/lib/libLLVM*.a | grep -vE 'lib/libLLVM(ExecutionEngine|Interpreter|MCJIT|Remarks)\.a$'); do
+    members="$("$TOOLS/nm" -A --defined-only --extern-only "$archive" 2>/dev/null \
+      | awk -F'[: ]+' '$4 ~ /^[TW]$/ && $5 ~ /^LLVM[A-Z]/ { print $2 }' | sort -u)"
+    [ -z "$members" ] && continue
+    mkdir -p "$interface/$(basename "$archive" .a)"
+    (cd "$interface/$(basename "$archive" .a)" && "$TOOLS/ar" x "$archive" $members)
+  done
+  echo "C interface of LLVM: $(find "$interface" -type f | wc -l) objects"
   # One object of the code generator and of what it uses of LLVM and of libc++: this is
   # what a module with a compiler is linked with, in addition to the runtime, which is
   # left undefined in it together with the C library.
-  "$TOOLS/wasm-ld" -mwasm64 -r -o "$DIST/compiler/compiler.o" "$objects"/*.o \
+  "$TOOLS/wasm-ld" -mwasm64 -r -o "$DIST/compiler/compiler.o" "$objects"/*.o "$interface"/*/* \
     "$OUT"/lib/libLLVM*.a "$CXX/install/lib/libc++.a" "$CXX/install/lib/libc++abi.a" \
     "$LIB/libwasi-emulated-pthread.a"
   ls -l "$DIST/compiler/compiler.o"

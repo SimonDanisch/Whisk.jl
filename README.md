@@ -269,6 +269,12 @@ is compiled, which takes a few milliseconds for a small one and seconds for a pl
 a kind nobody compiled ahead of time. What a `warmup` or a package's precompilation
 compiled into the module is not compiled again.
 
+The LLVM of such a module is there for Julia programs too. [LLVM.jl](https://github.com/JuliaLLVM/LLVM.jl)
+looks the functions of LLVM's C interface up by name, natively in LLVM's library and
+here in the module, which has them and LLVM.jl's own additions: with `packages =
+["LLVM"]`, `using LLVM` builds IR in the module, runs LLVM's passes over it and compiles
+it. WebAssembly is the one target that LLVM has.
+
 ### Packages
 
 ```julia
@@ -326,6 +332,11 @@ data, which the memory holds. That is a larger download than the module alone, b
 about a sixth: the memory also has what loading created. Its parts are compressed
 each on their own (`publish` with `apart`), so that the loader can decompress several
 at a time, in workers, straight into the module's memory.
+
+Engines take a module of up to a gigabyte (V8), and a module with many packages is
+larger than that with its data, the package images. `snapshot` therefore gives node
+the module and its data apart (`Whisk.separate_data`): what is published is code and
+a memory either way, so such a module runs like any other.
 
 A snapshot can be taken where nothing is going on: no Julia task waits for anything,
 and no file is open. A program that continues from one finds everything as the

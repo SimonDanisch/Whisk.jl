@@ -65,8 +65,10 @@ function package_compiler(output::AbstractString; build::Integer, version::Versi
     release = VersionNumber(version.major, version.minor, version.patch)
     object = joinpath(@__DIR__, "dist", string(release), "compiler", "compiler.o")
     isfile(object) || error("there is no compiler for Julia $release in $(dirname(object)): build-llvm.sh writes it")
+    # with the index of what the compiler offers by name (LLVM's C interface)
+    index = Whisk.index_compiler(object)
     tree = create_artifact() do directory
-        for file in (object, joinpath(@__DIR__, "THIRD_PARTY.md"))
+        for file in (object, index, joinpath(@__DIR__, "THIRD_PARTY.md"))
             target = joinpath(directory, basename(file))
             cp(file, target)
             chmod(target, 0o644)

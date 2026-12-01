@@ -40,7 +40,7 @@ function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
     generated = mktempdir()
     if interpreter
         symbols = joinpath(generated, "symbols.o")
-        write(symbols, symbol_table(runtime))
+        write(symbols, symbol_table(runtime; compiler))
         open_world = [inputs.interpreter, symbols, "--export-table", "--growable-table"]
     end
     if compiler

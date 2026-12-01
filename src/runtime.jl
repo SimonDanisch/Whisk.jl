@@ -86,6 +86,62 @@ function compiler_object(runtime::Runtime)
     return joinpath(@artifact_str(compiler_artifact_name(runtime.version)), "compiler.o")
 end
 
+"""
+The functions of a compiler that code in a module finds by name: LLVM's C interface with
+LLVM.jl's additions to it (`LLVM...`), that of Julia's own JIT (`JLJIT...`), and the
+C++ function LLVM.jl reads the version of Julia's LLVM from
+(substrate/compiler/whisk_llvmjl.cpp).
+"""
+is_compiler_interface(name::AbstractString) =
+    occursin(r"^(LLVM|JLJIT)[A-Z]", name) || name == "_ZN4llvm16LTOCodeGenerator16getVersionStringEv"
+
+"The functions of the compiler `object` that are found by name, with their signatures."
+function compiler_interface(object::AbstractString)
+    functions = Dict{String,WasmSignature}()
+    for (name, signature) in object_symbols(read(object)).defined
+        signature === nothing || !is_compiler_interface(name) || (functions[name] = signature)
+    end
+    return functions
+end
+
+"""
+    index_compiler(object) -> path
+
+Write the index of the compiler `object` next to it: one line `name signature` for
+every function of [`compiler_interface`](@ref).
+"""
+function index_compiler(object::AbstractString)
+    functions = compiler_interface(object)
+    index = symbol_index(dirname(object))
+    open(index, "w") do io
+        for name in sort!(collect(keys(functions)))
+            println(io, name, ' ', functions[name])
+        end
+    end
+    return index
+end
+
+"""
+    compiler_symbols(runtime) -> Dict{String,WasmSignature}
+
+What a module with the compiler of `runtime` has to offer by name in addition to the
+runtime ([`compiler_interface`](@ref)): LLVM.jl in such a module looks its functions up
+like that, as it does natively in the library of LLVM. The compiler's index says what
+there is; a compiler that was packaged before it had one is read itself.
+"""
+function compiler_symbols(runtime::Runtime)
+    object = compiler_object(runtime)
+    index = symbol_index(dirname(object))
+    is_built_here(runtime) && !(isfile(index) && mtime(index) >= mtime(object)) && index_compiler(object)
+    isfile(index) || return compiler_interface(object)
+    functions = Dict{String,WasmSignature}()
+    for line in eachline(index)
+        name, signature = split(line, ' ')
+        functions[name] = parse(WasmSignature, signature)
+    end
+    return functions
+end
+
 "Whether `runtime` is one built in this checkout (`substrate/dist/<release>`), not a downloaded one."
 is_built_here(runtime::Runtime) = runtime.dir == joinpath(pkgdir(Whisk), "substrate", "dist", string(runtime.version))
 

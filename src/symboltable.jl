@@ -36,16 +36,21 @@ function signature_string(signature::WasmSignature, fixed_parameters::Union{Noth
 end
 
 """
-    symbol_table(runtime, target = WasmTarget()) -> Vector{UInt8}
+    symbol_table(runtime, target = WasmTarget(); compiler = false) -> Vector{UInt8}
 
 A wasm object defining `whisk_symbols`, an array of `{name, address, signature}` for
 every symbol `runtime` provides, sorted by name as `strcmp` orders them, and
 `whisk_symbol_count`. The signature ([`signature_string`](@ref)) is null for data.
+With `compiler`, for a module that is linked with the compiler, the table also has
+what that offers by name ([`compiler_symbols`](@ref)).
 
 Each function is declared with its actual wasm type (the runtime's symbol index records
 it): the linker rejects a reference whose type differs from the definition's.
 """
-function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget())
+function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget(); compiler::Bool = false)
+    # where both define a name, the runtime's is the one the linker takes
+    symbols = compiler ? merge(Dict{String,Union{Nothing,WasmSignature}}(compiler_symbols(runtime)), runtime.symbols) :
+              runtime.symbols
     @dispose ctx = Context() begin
         tm = machine(target)
         mod = LLVM.Module("whisk_symbols")
@@ -65,8 +70,8 @@ function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget())
         signatures = Dict{String,LLVM.GlobalVariable}()
         entries = LLVM.Constant[]
         # `sort!` orders strings by their bytes, like strcmp
-        for name in sort!(collect(keys(runtime.symbols)))
-            signature = runtime.symbols[name]
+        for name in sort!(collect(keys(symbols)))
+            signature = symbols[name]
             entry = if signature === nothing
                 LLVM.Constant[literal(name), GlobalVariable(mod, LLVM.Int8Type(), name), LLVM.null(pointer)]
             else

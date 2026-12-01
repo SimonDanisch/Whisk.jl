@@ -227,6 +227,17 @@ diff -ruN julia-src.orig/src/codegen.cpp julia-src/src/codegen.cpp
  
      // Set preferred non-default options
      cl::Option *clopt;
+@@ -10659,6 +10707,10 @@
+     if (!WideCharToMultiByte(CP_UTF8, 0, path16, n16, path8, MAX_PATH * 3, NULL, NULL))
+         return jl_nothing;
+     return (jl_value_t*) jl_symbol(path8);
++#elif defined(__wasm__)
++    // LLVM is part of the module: the name its file has there (Whisk's bundle_files),
++    // which opens as the module itself like any library
++    return (jl_value_t*) jl_symbol("/julia/lib/julia/libLLVM.so");
+ #else
+     Dl_info dli;
+     if (!dladdr((void*)LLVMContextCreate, &dli))
 diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
 --- a/src/codegen-stubs.c
 +++ b/src/codegen-stubs.c
@@ -271,6 +282,16 @@ diff -ruN julia-src.orig/src/codegen-stubs.c julia-src/src/codegen-stubs.c
  JL_DLLEXPORT void *jl_emit_native_fallback(jl_array_t *codeinfos, LLVMOrcThreadSafeModuleRef llvmmod, const jl_cgparams_t *cgparams, int _external_linkage) UNAVAILABLE
  
  JL_DLLEXPORT void jl_dump_compiles_fallback(void *s)
+@@ -142,7 +149,8 @@
+ 
+ JL_DLLEXPORT void* JLJITAddLLVMIRModule_fallback(void* JIT, void* JD, void* TSM) UNAVAILABLE
+ 
+-JL_DLLEXPORT void* JLJITLookup_fallback(void* JIT, void* Result, const char *Name) UNAVAILABLE
++// (with the parameter the code generator's function has: a wasm call has to agree with its callee)
++JL_DLLEXPORT void* JLJITLookup_fallback(void* JIT, void* Result, const char *Name, int ExternalJDOnly) UNAVAILABLE
+ 
+ JL_DLLEXPORT void* JLJITMangleAndIntern_fallback(void* JIT, const char *Name) UNAVAILABLE
+ 
 diff -ruN julia-src.orig/src/debuginfo.cpp julia-src/src/debuginfo.cpp
 --- a/src/debuginfo.cpp
 +++ b/src/debuginfo.cpp
