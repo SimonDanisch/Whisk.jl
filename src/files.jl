@@ -109,9 +109,27 @@ function project_preferences(project::AbstractString)
     for name in ("JuliaLocalPreferences.toml", "LocalPreferences.toml")
         file = joinpath(dirname(project), name)
         isfile(file) || continue
-        return Base.recursive_prefs_merge(preferences, TOML.parsefile(file))
+        return merge_preferences(preferences, TOML.parsefile(file))
     end
     return preferences
+end
+
+"""
+    merge_preferences(base, over) -> Dict
+
+The preferences `over` laid over `base` the way Julia does it: a value of `over` wins,
+tables are merged key by key, and the keys a table of `over` lists under `__clear__`
+are taken out of what is below it.
+"""
+function merge_preferences(base::AbstractDict, over::AbstractDict)
+    merged = Dict{String,Any}(base)
+    foreach(key -> delete!(merged, key), get(over, "__clear__", String[]))
+    for (key, value) in over
+        key == "__clear__" && continue
+        below = get(merged, key, nothing)
+        merged[key] = value isa AbstractDict && below isa AbstractDict ? merge_preferences(below, value) : value
+    end
+    return merged
 end
 
 """
