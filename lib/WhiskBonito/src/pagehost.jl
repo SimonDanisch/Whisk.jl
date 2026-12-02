@@ -7,8 +7,8 @@
 # a WebGPU device for instance, needs a page that gives them: this is the host with
 # one, a local server whose page any browser can open.
 
-"The messages the host sends its page begin with what they are: the page to show, a message of Bonito, or the request to load the host's page anew."
-const TO_PAGE = (page = UInt8('P'), bonito = UInt8('B'), reload = UInt8('R'))
+"The messages the host sends its page begin with what they are: the page to show, a message of Bonito, the number of pieces of a message of Bonito that come next, or the request to load the host's page anew."
+const TO_PAGE = (page = UInt8('P'), bonito = UInt8('B'), pieces = UInt8('S'), reload = UInt8('R'))
 
 # The page of the host before the app's page replaces it: it connects, and from then on
 # is to the program what the page of a site is to its module (`boot.js`).
@@ -27,9 +27,16 @@ window.whisk = {
   early: [],
   receive(bytes) { this.early.push(bytes); },
 };
+// a message of Bonito that comes in pieces: how many are still to come, and those that came
+let pieces = { left: 0, parts: [] };
 socket.onmessage = (event) => {
   const message = new Uint8Array(event.data);
-  if (message[0] === $(Int(TO_PAGE.page))) {
+  if (pieces.left > 0) {
+    pieces.parts.push(message);
+    if (--pieces.left === 0) window.whisk.receive(joined(pieces.parts.splice(0)));
+  } else if (message[0] === $(Int(TO_PAGE.pieces))) {
+    pieces.left = new DataView(message.buffer, message.byteOffset + 1, 4).getUint32(0, true);
+  } else if (message[0] === $(Int(TO_PAGE.page))) {
     // the page the app rendered replaces this document; `window.whisk` stays
     document.open();
     document.write(new TextDecoder().decode(message.subarray(1)));
@@ -40,6 +47,11 @@ socket.onmessage = (event) => {
     window.whisk.receive(message.subarray(1));
   }
 };
+function joined(parts) {
+  const whole = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+  parts.reduce((at, part) => (whole.set(part, at), at + part.length), 0);
+  return whole;
+}
 </script>
 </head>
 <body>Waiting for the app.</body>

@@ -87,17 +87,21 @@ end
 """
     post(message)
 
-Send `message` (a byte vector or a string) to the host: it arrives as a `Uint8Array`
-at the `onmessage` function given to the loader.
+Send the bytes of `message` (an array of plain numbers, or a string) to the host: they
+arrive as a `Uint8Array` at the `onmessage` function given to the loader. The host
+copies them before `post` returns.
 """
-function post(message::Union{Vector{UInt8},String})
+function post(message::Union{Array,String})
     if in_module()
-        GC.@preserve message ccall(:whisk_message_post, Cvoid, (Ptr{UInt8}, Csize_t), pointer(message), sizeof(message))
+        GC.@preserve message ccall(:whisk_message_post, Cvoid, (Ptr{UInt8}, Csize_t), Ptr{UInt8}(pointer(message)), sizeof(message))
     else
-        put!(OUTBOX, Vector{UInt8}(message))
+        put!(OUTBOX, bytes(message))
     end
     return nothing
 end
+
+bytes(message::String) = Vector{UInt8}(message)
+bytes(message::Array) = Vector{UInt8}(reinterpret(UInt8, vec(message)))
 
 """
     object_url(bytes, mime) -> String

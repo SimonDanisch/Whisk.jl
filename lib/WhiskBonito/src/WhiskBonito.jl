@@ -51,13 +51,30 @@ PageConnection() = PageConnection(true, Any[], Base.IdSet{Observable}())
 Base.isopen(connection::PageConnection) = connection.open
 Base.close(connection::PageConnection) = (connection.open = false; nothing)
 
-# The program posts two kinds of messages, told apart by their first byte: the page
-# to show (`P`), once, and then Bonito's own binary messages (`B`).
+# The program posts messages of three kinds, told apart by their first byte (`TO_PAGE`):
+# the page to show (`P`), once, and then Bonito's own binary messages (`B`). A large one
+# goes in pieces (`S` with their number, then each piece as it is), which the page puts
+# together: what the message holds is not copied in Julia, the host copies each piece
+# out of the module once.
 function Base.write(::PageConnection, bytes::Vector{UInt8})
-    WhiskHost.post(UInt8[UInt8('B'); bytes])
+    WhiskHost.post(UInt8[TO_PAGE.bonito; bytes])
     return nothing
 end
 Base.write(connection::PageConnection, bytes::AbstractVector{UInt8}) = write(connection, Vector{UInt8}(bytes))
+
+function Base.write(::PageConnection, message::Bonito.PackedMessage)
+    if sizeof(message) < Bonito.PIECE_SIZE
+        WhiskHost.post(Vector{UInt8}(Bonito.PackedMessage(vcat(Array[UInt8[TO_PAGE.bonito]], message.pieces))))
+    else
+        WhiskHost.post(UInt8[TO_PAGE.pieces; reinterpret(UInt8, UInt32[length(message.pieces)])])
+        foreach(WhiskHost.post, message.pieces)
+    end
+    return nothing
+end
+
+function Bonito.serialize_binary(::PageConnection, message::Bonito.SerializedMessage)
+    return message.compression ? Bonito.serialize_binary(message) : Bonito.PackedMessage(message)
+end
 
 # The JavaScript half: `window.whisk` is provided by the hosting page.
 function Bonito.setup_connection(session::Session{PageConnection})
