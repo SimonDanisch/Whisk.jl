@@ -259,6 +259,15 @@ struct Snapshot
 end
 
 """
+    node() -> Cmd
+
+The Node that runs modules outside a page: Electron's (`Electron_jll`), run as Node. Its
+V8 has what a module needs (memory64, exceptions, SIMD and JavaScript Promise
+Integration), and it comes with Whisk, whatever is installed on the machine.
+"""
+node() = addenv(`$(Electron_jll.electron_path)`, "ELECTRON_RUN_AS_NODE" => "1")
+
+"""
     snapshot(wasm, program; entry = "whisk_eval") -> Snapshot
 
 Start the module `wasm`, run the Julia code `program` in it, and write the state it is
@@ -274,11 +283,13 @@ For a page with Makie that takes seconds, in every visit; from a snapshot it tak
 time of copying the memory.
 
 `entry` is the module's function that evaluates text (the one of [`kernel`](@ref)).
-The module is run by node, version 26 or newer, which has to be on the `PATH`; the
+The module is run by the Node of Electron (`Electron_jll`, run as Node), whose V8 has
+JavaScript Promise Integration, which the module needs; nothing has to be installed. The
 files of the module's file system are expected next to it (`<name>.tar`, as `build`
-writes them). Node is given the module's data apart from it ([`separate_data`](@ref)),
-so the module may be one that is too large for an engine as a whole. The snapshot is written next to the module as `<name>.snapshot.*`, and
-only when the module, its files or the program have changed.
+writes them). The engine is given the module's data apart from it ([`separate_data`](@ref)),
+so the module may be one that is too large for an engine as a whole. The snapshot is
+written next to the module as `<name>.snapshot.*`, and only when the module, its files or
+the program have changed.
 
 `program` should end where nothing is going on: a snapshot cannot be taken while a
 Julia task waits for something or a file is open. And it should not make what must be
@@ -286,9 +297,7 @@ new for every visitor: a program that continues from a snapshot draws the same r
 numbers as any other one that does, until it calls `Random.seed!()`.
 """
 function snapshot(wasm::AbstractString, program::AbstractString; entry::AbstractString = "whisk_eval")
-    node = Sys.which("node")
-    node === nothing &&
-        error("a snapshot is made by running the module, which takes node (26 or newer) on the PATH")
+    node = Whisk.node()
     files = first(splitext(wasm)) * ".tar"
     prefix = first(splitext(wasm)) * ".snapshot"
     started = Snapshot(prefix * ".wasm", prefix * ".memory", prefix * ".tar", prefix * ".made.json")

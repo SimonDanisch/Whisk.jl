@@ -27,11 +27,6 @@ jobs:
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.julia }}
-      # the tests run the modules they build: memory64, exception handling and
-      # JavaScript Promise Integration
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
       # as a user runs them: the tests compare a module's results with native Julia's,

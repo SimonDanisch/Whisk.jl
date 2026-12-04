@@ -1,4 +1,5 @@
-# Every test compiles a Julia program to WebAssembly, runs it under node and compares
+# Every test compiles a Julia program to WebAssembly, runs it under node (Electron's,
+# `Whisk.node()`) and compares
 # what it computes with the same code run natively.
 
 using Test, Whisk
@@ -15,8 +16,7 @@ address. With `lazy` the first call starts the Julia runtime. With `async` the c
 are made through `julia.async`, which lets them switch Julia tasks and wait for events.
 """
 function run_exports(wasm::AbstractString, calls::Vector{String}; lazy::Bool = false, async::Bool = false)
-    node = Sys.which("node")
-    node === nothing && error("the tests run compiled modules under node, which is not on the PATH")
+    node = Whisk.node()
     mode = lazy ? ["--lazy"] : async ? ["--async"] : String[]
     lines = readlines(`$node $(joinpath(@__DIR__, "run.mjs")) $mode $wasm $calls`)
     return String[split(line, '\t')[2] for line in lines]
@@ -124,7 +124,7 @@ try
         names = filter(startswith("data.bin.gz."), readdir(site))
         @test length(names) > 3
         @test all(name -> filesize(joinpath(site, name)) <= 100_000, names)
-        node = Sys.which("node")
+        node = Whisk.node()
         fields = split(readchomp(`$node $(joinpath(@__DIR__, "parts.mjs")) $site $(basename(list))`), '\t')
         @test parse(Int, fields[1]) == filesize(original)
         @test fields[2] == bytes2hex(open(sha256, original))
@@ -275,7 +275,7 @@ try
                 messages_serve()
                 """
             wasm = Whisk.build(file, mktempdir(scratch); exports = ["messages_serve"], warmup)
-            node = Sys.which("node")
+            node = Whisk.node()
             sent = ["first", "second message", "third", "publish:for the page to load"]
             served, replies... = split(readchomp(`$node $(joinpath(@__DIR__, "messages.mjs")) $wasm $sent`), '\t')
             @test served == "4"
@@ -374,7 +374,7 @@ try
                 "function nested(n); s = 0; for i in 1:n; try; try; i % 3 == 0 && error(\"three\"); s += 1; finally; s += 10; end; catch; s -= 1; end; end; s; end; (nested(10), nested(100_000))",
                 "function locked(lock_, n); s = 0; for i in 1:n; lock(lock_); try; s += i; finally; unlock(lock_); end; end; s; end; locked(ReentrantLock(), 300_000)",
             ]
-            node = Sys.which("node")
+            node = Whisk.node()
             evaluate(wasm) = percent_decode.(readlines(`$node $(joinpath(@__DIR__, "cell.mjs")) --encoded $wasm $cells`))
             native = native_module(file)
             expected = [unsafe_string(native_call(native, "whisk_eval", Base.pointer(cell), Int64(sizeof(cell)))) for cell in cells]

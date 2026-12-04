@@ -5,6 +5,7 @@ authors = ["Simon Danisch"]
 
 [deps]
 Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
+Electron_jll = "a46fd3cf-b2b0-5367-b5a0-4facf7960654"
 JuliaC = "acedd4c2-ced6-4a15-accc-2607eb759ba2"
 LLD_jll = "d55e3150-da41-5e91-b323-ecfd1eec6109"
 LLVM = "929cbde3-209d-540e-8aea-75f648917ca0"
@@ -22,6 +23,7 @@ WhiskBonitoExt = "Bonito"
 
 [compat]
 Artifacts = "1"
+Electron_jll = "38"
 Bonito = "5"
 JuliaC = "0.3.12"
 LLVM = "10.4"

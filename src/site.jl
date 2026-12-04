@@ -43,10 +43,10 @@ Until Julia has started, a page is what Bonito exports without a connection: it 
 the app and does not answer. It is shown paled, with the progress of the download below it,
 and the app replaces it when Julia has rendered it.
 
-The pages start from a snapshot: the build runs the module once (in node, version 26 or
-newer, which has to be on the `PATH`) up to where the apps' packages are loaded, and a page
-continues from that state, which saves it the seconds that loading them takes.
-`snapshot = false` builds pages that load them themselves, and needs no node.
+The pages start from a snapshot: the build runs the module once (in Electron's Node, which
+`Electron_jll` brings) up to where the apps' packages are loaded, and a page continues from
+that state, which saves it the seconds that loading them takes. `snapshot = false` builds
+pages that load them themselves.
 
 `compiler = true` puts Julia's compiler into the module: code that the build did not see is
 then compiled in the page, where it is interpreted otherwise.
