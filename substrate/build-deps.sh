@@ -10,7 +10,9 @@
 #   gmp, mpfr    integers and floating-point numbers of any size (BigInt, BigFloat)
 #   cxx          what C++ libraries need: the headers of libc++ and a little of its runtime
 #   earcut       triangulation of polygons (EarCut_jll; Makie's legends, filled contours)
-#   zstd         decompression of a compressed system image (from Julia 1.13 on)
+#   zlib, libpng compression and PNG images (Zlib_jll, libpng_jll; PNGFiles, Makie's icons)
+#   zstd         compression (Zstd_jll; CodecZstd), and decompression of a compressed
+#                system image (from Julia 1.13 on)
 # Output: <sysroot>/lib/wasm64-wasip1/lib<name>.a, the headers other builds need, and
 # lib<name>.variadic for a library with variadic functions.
 # Modules only contain what they call: the linker drops the rest.
@@ -352,14 +354,53 @@ build_earcut() {
   archive "$LIB/libearcut.a" "$O"
 }
 
-# zstd: the decoder only. From Julia 1.13 on a system image may be stored compressed.
+# zlib: compression (Zlib_jll), and what libpng reads and writes its images with.
+build_zlib() {
+  Z="$SRC/zlib-$ZLIB_VERSION"
+  if [ ! -d "$Z" ]; then
+    curl -fsSL "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" | tar -xz -C "$SRC"
+  fi
+  O="$SRC/zlib-obj"; rm -rf "$O"; mkdir -p "$O"
+  for f in adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil; do
+    cc -DHAVE_UNISTD_H -c "$Z/$f.c" -o "$O/$f.o" &
+  done
+  wait
+  archive "$LIB/libz.a" "$O"
+  cp "$Z/zlib.h" "$Z/zconf.h" "$INC/"
+  library_variadic "$LIB/libz.a" "$INC/zlib.h"
+}
+
+# libpng: PNG images (libpng_jll), which PNGFiles reads and writes. Makie loads its icons
+# with it while it is precompiled. Its errors are longjmps; no SIMD of any processor.
+build_libpng() {
+  P="$SRC/libpng-$LIBPNG_VERSION"
+  if [ ! -d "$P" ]; then
+    curl -fsSL "https://download.sourceforge.net/libpng/libpng-$LIBPNG_VERSION.tar.gz" | tar -xz -C "$SRC"
+  fi
+  cp "$P/scripts/pnglibconf.h.prebuilt" "$P/pnglibconf.h"
+  O="$SRC/libpng-obj"; rm -rf "$O"; mkdir -p "$O"
+  for f in "$P"/png*.c; do
+    [ "$(basename "$f")" = "pngtest.c" ] && continue
+    cc -mllvm -wasm-enable-sjlj -DPNG_ARM_NEON_OPT=0 -DPNG_INTEL_SSE_OPT=0 -DPNG_POWERPC_VSX_OPT=0 \
+       -DPNG_MIPS_MSA_OPT=0 -DPNG_LOONGARCH_LSX_OPT=0 -DPNG_RISCV_RVV_OPT=0 \
+       -I"$P" -I"$INC" -c "$f" -o "$O/$(basename "${f%.c}").o" &
+  done
+  wait
+  archive "$LIB/libpng16.a" "$O"
+  cp "$P/png.h" "$P/pngconf.h" "$P/pnglibconf.h" "$INC/"
+  # (png.h includes setjmp.h, which wants the lowering of setjmp named)
+  library_variadic "$LIB/libpng16.a" -mllvm -wasm-enable-sjlj -I"$INC" "$INC/png.h"
+}
+
+# zstd: compression (Zstd_jll, which CodecZstd calls while it is loaded) and
+# decompression (from Julia 1.13 on a system image may be stored compressed).
 build_zstd() {
   Z="$SRC/zstd-$ZSTD_VERSION"
   if [ ! -d "$Z" ]; then
     curl -fsSL "https://github.com/facebook/zstd/releases/download/v$ZSTD_VERSION/zstd-$ZSTD_VERSION.tar.gz" | tar -xz -C "$SRC"
   fi
   O="$SRC/zstd-obj"; rm -rf "$O"; mkdir -p "$O"
-  for f in "$Z"/lib/common/*.c "$Z"/lib/decompress/*.c; do
+  for f in "$Z"/lib/common/*.c "$Z"/lib/compress/*.c "$Z"/lib/decompress/*.c; do
     # (its assembly is for x86-64)
     cc -DZSTD_DISABLE_ASM -c "$f" -o "$O/$(basename "${f%.c}").o" &
   done
