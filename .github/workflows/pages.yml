@@ -11,6 +11,11 @@ name: Demo site
 # with its loader and its packages, and the runtime it links (Artifacts.toml).
 on:
   workflow_dispatch:
+    inputs:
+      reuse_site_run:
+        description: 'Successful Pages run to reuse when rebuilding only Makie Lab'
+        type: string
+        required: false
   push:
     branches: [main]
     paths:
@@ -43,6 +48,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: pages-${{ github.ref }}
@@ -70,9 +76,27 @@ jobs:
           node-version: 26
       - name: Install the example's packages
         run: julia --project=examples/bonitobook -e 'using Pkg; Pkg.instantiate()'
+      - name: Download the previous Pages artifact
+        if: inputs.reuse_site_run
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.reuse_site_run }}
+          name: github-pages
+          path: ${{ runner.temp }}/existing-site
+      - name: Restore the previous site
+        if: inputs.reuse_site_run
+        run: |
+          mkdir site
+          tar -xf "$RUNNER_TEMP/existing-site/artifact.tar" -C site
+          test -s site/index.html
+          test -s site/bonitobook/index.html
+          test -s site/app/index.html
+          rm -rf site/makie-lab
       # In the directory the export below builds in: the two pages have the same base
       # image, so they share the package images of everything but their own programs.
       - name: Build the notebook's page
+        if: ${{ !inputs.reuse_site_run }}
         run: |
           free -g | sed -n 1,2p; nproc; df -h . | tail -1
           julia --project=examples/bonitobook --threads=auto -e '
@@ -90,10 +114,13 @@ jobs:
           curl --retry 3 -fsSL "$WEIGHTS_BASE/browser-assets.tar.gz" -o "$model_assets/browser-assets.tar.gz"
           echo "769b5b233d0ef95b20da571385f07e399f9b3c3bd718de1cf4caeda578f84667  $model_assets/browser-assets.tar.gz" | sha256sum -c
           tar -xzf "$model_assets/browser-assets.tar.gz" -C "$model_assets"
+          # The 32-lane graph reuses the weights and documentation state from this revision.
+          tar -xzf examples/makie-lab/qwen-sg32-overlay.tar.gz -C "$model_assets"
           curl --retry 3 -fsSL "$EXECUTOR_URL" -o "$model_assets/mantle-executor.js"
           julia --project=examples/bonitobook examples/makie-lab/page.jl \
             site mantle-toolbox/DemoApp/web "$model_assets" "$model_assets/mantle-executor.js" "$WEIGHTS_BASE"
       - name: Export the app
+        if: ${{ !inputs.reuse_site_run }}
         run: |
           time julia --project=examples/bonitobook --threads=auto -e '
             using Whisk
@@ -106,6 +133,7 @@ jobs:
           df -h . | tail -1
       # the address of the site itself leads to the page
       - name: Redirect the site's root to the page
+        if: ${{ !inputs.reuse_site_run }}
         run: |
           printf '%s\n' '<!doctype html>' '<meta charset="utf-8">' '<title>Whisk</title>' \
             '<meta http-equiv="refresh" content="0; url=bonitobook/">' \

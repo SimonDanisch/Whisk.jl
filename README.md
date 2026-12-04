@@ -400,9 +400,12 @@ Chrome or Edge 137 or newer), built and published by [pages.yml](.github/workflo
 on every push to `main` that changes what the page is made of.
 
 [Makie Lab](https://simondanisch.github.io/Whisk.jl/makie-lab/) uses the same
-BonitoBook runtime. Ask a question about the Makie documentation, then load Julia
-code into the notebook and run it with WGLMakie. The Qwen model runs on your WebGPU
-device and loads its weights from Hugging Face.
+BonitoBook runtime. Ask about the Makie documentation to get a notebook with
+rendered Markdown and Julia cells you can edit and run. The Qwen model and Julia
+start when the page loads. The first visit downloads model weights from Hugging
+Face and the Julia runtime. The browser reuses the saved files on reload.
+The model has 32- and 64-lane WebGPU graphs that share the same weights and
+cached documentation. The page measures the GPU's subgroup width at startup.
 
 ```julia
 # julia --project=examples/bonitobook, after `Pkg.instantiate()`

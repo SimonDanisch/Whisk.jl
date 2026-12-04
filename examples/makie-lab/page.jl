@@ -14,55 +14,66 @@ function question_panel(examples)
         D.button(starter.label; type="button", Symbol("aria-pressed") => string(index == 1))
     end
     chips = D.div(buttons...; class="examples", Symbol("aria-label") => "Example questions")
-    generate = D.button("Ask Makie"; type="button", class="primary", hidden=true, disabled=true,
+    generate = D.button("Ask Makie"; type="button", class="primary", disabled=true,
         Symbol("data-generate") => "")
-    toggle = D.button("Ask Makie"; type="button", class="primary",
+    toggle = D.button("Load model"; type="button",
         Symbol("data-toggle") => "", Symbol("data-running") => "false",
-        Symbol("data-start-label") => "Ask Makie")
+        Symbol("data-start-label") => "Load model")
     form = D.form(D.label("Question"; Symbol("for") => "question"), question, chips,
-        D.div(generate, toggle, D.span("3.13 GB on first use"; class="download"),
+        D.div(generate, toggle,
             D.a("Model license"; href="./model/qwen-license.txt", class="download"); class="buttons"))
     output = D.div(; class="response", hidden=true, Symbol("data-text-output") => "")
     reference = D.a(example.reference; href=example.source, class="reference")
+    weights = D.progress(; max=1, value=0, hidden=true, Symbol("aria-label") => "Model weights")
+    weight_status = D.p(; class="asset-progress", hidden=true)
     panel = D.section(
         D.h2("Documentation Q&A"; id="ask-title"), form,
         D.div(
-            D.span(; class="spinner", hidden=true, Symbol("aria-hidden") => "true"),
-            D.p("Runs on your device with WebGPU."; role="status");
+            D.span(; class="spinner", Symbol("aria-hidden") => "true"),
+            D.p("Starting the model loader…"; role="status");
             class="status"),
+        weights, weight_status,
         output, reference;
         class="pane assistant", id="qwen", Symbol("data-manifest") => "qwen.json",
+        Symbol("data-makie-lab") => "true",
+        Symbol("data-prompt-instructions") =>
+            "Write a concise answer in Markdown for a browser notebook. WGLMakie is the plotting backend available in this notebook. " *
+            "Use `using WGLMakie` as your only plotting import. Put self-contained examples in fenced julia blocks and define every variable. " *
+            "For a new 2D plot, follow this cell structure and adapt the plotting call and data to the question:\n" *
+            "```julia\nusing WGLMakie\nfig = Figure()\nax = Axis(fig[1, 1])\nlines!(ax, [1, 2, 3], [2, 4, 3])\nfig\n```\n" *
+            "BonitoBook displays the last value of a cell. Close every code fence.",
         Symbol("aria-labelledby") => "ask-title")
-    return (; panel, form, question, chips, generate, toggle, output, reference)
+    return (; panel, form, question, chips, generate, toggle, output, reference, weights, weight_status)
 end
 
-function notebook_panel(example)
-    open = D.button("Open notebook"; type="button", class="primary", disabled=true)
-    starter = D.button("Load starter"; type="button", hidden=true)
-    close = D.button("Close notebook"; type="button", hidden=true)
-    status = D.p("Open the notebook to edit and run Julia code in your browser.";
-        class="lab-status", id="notebook-status", role="status")
-    code = D.code(example.code)
-    preview = D.pre(code; class="starter-code")
-    mount = D.div(; class="notebook-mount", hidden=true)
+function notebook_panel()
+    starter = D.button("Load starter"; type="button", disabled=true)
+    retry = D.button("Retry notebook"; type="button", hidden=true)
+    status = D.p("Loading Julia…"; class="lab-status", id="notebook-status", role="status")
+    spinner = D.span(; class="spinner", Symbol("aria-hidden") => "true")
+    progress = D.progress(; max=1, value=0, hidden=true, Symbol("aria-label") => "Julia runtime")
+    mount = D.div(; class="notebook-mount")
     panel = D.section(
-        D.h2("WGLMakie notebook"; id="lab-title"),
-        D.div(open, starter, close; class="buttons"), status, preview, mount;
+        D.h2("BonitoBook"; id="lab-title"),
+        D.div(starter, retry; class="buttons"),
+        D.div(spinner, status; class="status"), progress, mount;
         class="pane lab", Symbol("aria-labelledby") => "lab-title")
-    return (; panel, open, starter, close, status, code, preview, mount)
+    return (; panel, starter, retry, status, spinner, progress, mount)
 end
 
-function lab_app(examples, web_sources, executor_file, features)
-    player = Bonito.ES6Module(joinpath(web_sources, "player.js"))
+function lab_app(examples, player_file, web_sources, executor_file, features)
+    player = Bonito.ES6Module(player_file)
     return Bonito.App(; title="Makie Lab") do session
         asset(path) = Bonito.url(session, Bonito.Asset(path))
         qa = question_panel(examples)
-        notebook = notebook_panel(first(examples))
+        notebook = notebook_panel()
         page = D.main(
             D.link(; rel="stylesheet", href=asset(joinpath(@__DIR__, "lab.css"))),
             D.header(D.h1("Makie Lab"),
                 D.a("Makie documentation"; href="https://docs.makie.org/stable/");
                 class="page-header"),
+            D.p("First visit downloads about 3.13 GB of model weights plus Julia. Your browser saves the files for reloads when storage is available.";
+                class="download-notice"),
             D.div(qa.panel, notebook.panel; class="workspace");
             Symbol("data-executor") => asset(executor_file),
             Symbol("data-asset-root") => "./model/",
@@ -72,13 +83,19 @@ function lab_app(examples, web_sources, executor_file, features)
         Bonito.onload(session, page, js"""
             () => Promise.all([$(LAB_JS), $(player)]).then(([lab]) =>
                 new lab.MakieLab(JSON.parse($(serialized_examples)), {
+                    card: $(qa.panel),
                     form: $(qa.form), question: $(qa.question), chips: $(qa.chips),
                     generate: $(qa.generate), toggle: $(qa.toggle), output: $(qa.output),
-                    reference: $(qa.reference), open: $(notebook.open),
-                    starter: $(notebook.starter), close: $(notebook.close),
-                    status: $(notebook.status), code: $(notebook.code),
-                    preview: $(notebook.preview), mount: $(notebook.mount)
-                }))
+                    reference: $(qa.reference), weights: $(qa.weights), weightStatus: $(qa.weight_status),
+                    starter: $(notebook.starter), retry: $(notebook.retry), status: $(notebook.status),
+                    spinner: $(notebook.spinner), progress: $(notebook.progress), mount: $(notebook.mount)
+                })).catch(error => {
+                    console.error("Could not start Makie Lab", error);
+                    $(qa.panel).querySelector("[role=status]").textContent = "Could not load Makie Lab. Reload to try again.";
+                    $(qa.panel).querySelector(".spinner").hidden = true;
+                    $(notebook.status).textContent = "Notebook startup is unavailable.";
+                    $(notebook.spinner).hidden = true;
+                })
             """)
         return page
     end
@@ -93,16 +110,16 @@ function notebook_app(boot, settings, example)
         "include_string(Main, String(hex2bytes(\"$(bytes2hex(read(joinpath(@__DIR__, "notebook.jl"))))\")), \"makie-lab.jl\")"
     return Bonito.App(; title="WGLMakie notebook") do session
         page = D.main(D.p("Loading Julia and WGLMakie…"); id="whisk-boot",
-            Symbol("data-program") => program, settings...)
+            Symbol("data-program") => program, Symbol("data-report-progress") => "true", settings...)
         Bonito.onload(session, page, js"() => import(new URL($(boot), document.baseURI).href)")
         return page
     end
 end
 
 function export_notebook(target, whisk_site, example)
-    # Use the loader shipped with the notebook snapshot so that the host ABI matches.
+    # Keep the loader shipped with the snapshot so that the host ABI matches.
     exported = read(joinpath(whisk_site, "index.html"), String)
-    boot = match(r"<script\b(?=[^>]*\bid=\"whisk-boot\")([^>]*)>(.*?)</script>"s, exported)
+    boot = match(r"<script\b(?=[^>]*\bid=\"whisk-boot\")([^>]*)>", exported)
     boot === nothing && error("Expected a Whisk BonitoBook static export at $whisk_site")
     mkpath(target)
     settings = map(("loader", "wasm", "files", "memory", "made")) do name
@@ -112,7 +129,8 @@ function export_notebook(target, whisk_site, example)
         isfile(filename) || error("Missing Whisk asset $filename")
         Symbol("data-" * name) => join(splitpath(relpath(filename, target)), '/')
     end
-    write(joinpath(target, "whisk-boot.mjs"), boot[2])
+    cp(joinpath(@__DIR__, "..", "..", "ext", "WhiskBonitoExt", "boot.js"),
+        joinpath(target, "whisk-boot.mjs"); force=true)
     cp(joinpath(@__DIR__, "notebook-bridge.js"), joinpath(target, "notebook-bridge.js"); force=true)
     Bonito.export_static(joinpath(target, "index.html"), notebook_app("./whisk-boot.mjs", settings, example);
         asset_server=Bonito.AssetFolder(target, target))
@@ -132,23 +150,51 @@ relocate_weights!(values::AbstractVector, weights_base) =
     foreach(child -> relocate_weights!(child, weights_base), values)
 relocate_weights!(value, weights_base) = nothing
 
+function read_model_capture(model_dir, filename)
+    basename(filename) == filename || error("Invalid model manifest path $filename")
+    capture = JSON.parse(read(joinpath(model_dir, filename), String); dicttype=Dict)
+    text = only(step["args"] for step in capture["steps"] if step["name"] == "text")
+    get(text, "prefix_tokens", 0) > 0 || error("$filename needs a cached Makie documentation prefix")
+    return capture, text
+end
+
 """Export Makie Lab beside the Whisk BonitoBook demo, reusing its runtime files."""
 function export_lab(site, web_sources, model_dir, executor_file; weights_base)
     root = abspath(site)
-    manifest = JSON.parse(read(joinpath(model_dir, "qwen.json"), String); dicttype=Dict)
-    text = only(step["args"] for step in manifest["steps"] if step["name"] == "text")
-    get(text, "prefix_tokens", 0) > 0 || error("Makie Lab requires an export with a cached documentation prefix")
+    manifest, text = read_model_capture(model_dir, "qwen.json")
     examples = JSON.parse(read(joinpath(@__DIR__, "examples.json"), String))
     target = mkpath(joinpath(root, "makie-lab"))
     model = mkpath(joinpath(target, "model"))
+    variants = get!(manifest, "adapter_variants") do
+        file = joinpath(model_dir, "adapter-variants.json")
+        isfile(file) ? JSON.parse(read(file, String); dicttype=Dict) : []
+    end
+    for spec in variants
+        filename = spec["file"]
+        variant, variant_text = read_model_capture(model_dir, filename)
+        variant["requirements"]["subgroup"] == spec["subgroup"] ||
+            error("$filename must target $(spec["subgroup"])-lane subgroups")
+        all(variant_text[key] == text[key] for key in ("context", "prefix_tokens", "tokenizer", "eos")) ||
+            error("$filename must use the same tokenizer and documentation context as qwen.json")
+        relocate_weights!(variant, weights_base)
+        write(joinpath(model, filename), JSON.json(variant))
+    end
     relocate_weights!(manifest, weights_base)
     write(joinpath(model, "qwen.json"), JSON.json(manifest))
     cp(joinpath(model_dir, "store"), joinpath(model, "store"); force=true)
     cp(joinpath(model_dir, "qwen-license.txt"), joinpath(model, "qwen-license.txt"); force=true)
     export_notebook(joinpath(target, "whisk"), joinpath(root, "bonitobook"), first(examples))
-    Bonito.export_static(joinpath(target, "index.html"),
-        lab_app(examples, abspath(web_sources), abspath(executor_file), manifest["features"]);
-        asset_server=Bonito.AssetFolder(root, target))
+    mktempdir() do directory
+        player = joinpath(directory, "player.js")
+        executor = joinpath(directory, "executor.js")
+        cp(joinpath(web_sources, "player.js"), player)
+        cp(executor_file, executor)
+        patches = joinpath.(@__DIR__, ("player.patch", "executor.patch"))
+        run(Cmd(`git apply --no-index --whitespace=nowarn $patches`; dir=directory))
+        Bonito.export_static(joinpath(target, "index.html"),
+            lab_app(examples, player, abspath(web_sources), executor, manifest["features"]);
+            asset_server=Bonito.AssetFolder(root, target))
+    end
     return target
 end
 

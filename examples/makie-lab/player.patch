@@ -1,0 +1,198 @@
+--- a/player.js
++++ b/player.js
+@@ -10,6 +10,32 @@
+ let executorPromise;
+ let cachePromise;
+ const archivesByRun = new WeakMap();
++const weightProgress = new WeakMap();
++
++function trackWeights(card, steps, signal) {
++    const sizes = new Map();
++    function visit(value) {
++        if (!value || typeof value !== "object") return;
++        if (value.file && value.range) sizes.set(value.file, value.range.size);
++        else Object.values(value).forEach(visit);
++    }
++    visit(steps);
++    const total = [...sizes.values()].reduce((sum, size) => sum + size, 0);
++    const delivered = new Set();
++    let loaded = 0, cached = 0, saved = true;
++    const report = () => card.dispatchEvent(new CustomEvent("makie-lab-weights", {
++        detail: { loaded, total, cached, saved },
++    }));
++    weightProgress.set(signal, (file, hit, kept) => {
++        if (!sizes.has(file) || delivered.has(file)) return;
++        delivered.add(file);
++        loaded += sizes.get(file);
++        if (hit) cached += sizes.get(file);
++        saved &&= kept;
++        report();
++    });
++    report();
++}
+ const pipelineMethods = new Set(["createPipeline", "createComputePipelines", "createRenderPipeline"]);
+ const retryableStatuses = new Set([429, 500, 502, 503, 504]);
+
+@@ -132,14 +158,18 @@
+     cachePromise ??= globalThis.caches?.open(new URL("store/", root).href).catch(() => null);
+     const cache = range?.archive ? null : await cachePromise;
+     const cached = await cache?.match(url).catch(() => null);
+-    if (cached) return cached;
++    if (cached) {
++        if (range) weightProgress.get(signal)?.(file, true, true);
++        return cached;
++    }
+     if (range) {
+         const bytes = await weightBytes(range, signal);
+         const digest = await crypto.subtle.digest("SHA-256", bytes);
+         const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+         if (bytes.byteLength !== range.size || file !== `store/${hex}.bin`) throw new Error("Model weight checksum mismatch");
+         const asset = new Response(bytes);
+-        if (cache) await cache.put(url, asset.clone()).catch(() => {});
++        const kept = cache ? await cache.put(url, asset.clone()).then(() => true, () => false) : !!range.archive;
++        weightProgress.get(signal)?.(file, false, kept);
+         return asset;
+     }
+     const response = await fetchDemoFile(url, { signal, cache: "force-cache" });
+@@ -765,16 +795,34 @@
+         token = await stepToken(ids[i], i === ids.length - 1);
+         await yieldToPage();
+     }
+-    const limit = Math.min(prefixTokens ? 256 : 128, config.context - prefixTokens - ids.length);
+-    showStatus(card, "Generating…", true);
+-    for (let count = 0; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
+-        output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
+-        if (count + 1 < limit) token = await stepToken(token, true);
+-        await yieldToPage();
+-    }
+-    renderTextAnswer(output, output.textContent + decoder.decode());
++    const lab = card.hasAttribute("data-makie-lab");
++    const remaining = config.context - prefixTokens - ids.length;
++    const limit = lab ? remaining : Math.min(prefixTokens ? 256 : 128, remaining);
++    let count = 0;
++    let reason = "stop";
++    let markdown;
++    showStatus(card, "Generating an answer…", true);
++    try {
++        for (; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
++            signal.throwIfAborted();
++            output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
++            if (count + 1 < limit) token = await stepToken(token, true);
++            await yieldToPage();
++        }
++        if (count === limit) reason = "limit";
++    } catch (error) {
++        reason = "interrupted";
++        throw error;
++    } finally {
++        markdown = output.textContent + decoder.decode();
++        if (lab && markdown.trim()) {
++            card.dispatchEvent(new CustomEvent("makie-lab-answer", { detail: { markdown, reason } }));
++        }
++    }
++    if (!lab) renderTextAnswer(output, markdown);
+     showDocumentationSources(card, prompt.sources ?? []);
+-    showStatus(card, "Complete");
++    showStatus(card, reason === "limit" ? "Answer reached the token limit"
++        : markdown.trim() ? "Answer complete" : "The model returned an empty answer. Try rephrasing the question.");
+ }
+
+ function waitForPrompt(card, signal, readPrompt) {
+@@ -831,7 +879,7 @@
+     return new Error(message);
+ }
+
+-async function loadCapture(manifest, signal, adapter) {
++async function loadCapture(manifest, signal, adapter, labCard) {
+     async function read(name) {
+         const response = await fetchDemoFile(new URL(name, root), { signal, cache: "no-cache" });
+         if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
+@@ -843,12 +891,33 @@
+     const result = await read(manifest);
+     const { capture } = result;
+     if (!capture.adapter_variants?.length) return result;
+-    if (adapter === undefined) adapter = await waitForGPU(navigator.gpu.requestAdapter(), signal);
+-    if (!adapter) return result;
++    let subgroupSize, availableLimits;
++    if (labCard) {
++        showStatus(labCard, "Checking WebGPU capabilities…", true);
++        const webgpu = await executor();
++        signal.throwIfAborted();
++        const opening = webgpu.open(undefined, features, 1, capture.portable_compute ?? true,
++            { features: capture.features, probeSubgroupSize: true }).then(info => {
++            webgpu.close(info.id, !signal.aborted);
++            return info;
++        });
++        const info = await waitForGPU(opening, signal);
++        subgroupSize = info.subgroupSize;
++        availableLimits = info.limits;
++    } else {
++        if (adapter === undefined) adapter = await waitForGPU(navigator.gpu.requestAdapter(), signal);
++        if (!adapter) return result;
++        subgroupSize = adapter.info?.subgroupMaxSize;
++        availableLimits = adapter.limits;
++    }
+     const alternate = capture.adapter_variants.find(({ subgroup, limits = {} }) =>
+-        (subgroup === undefined || adapter.info?.subgroupMaxSize === subgroup) &&
+-        Object.entries(limits).every(([name, value]) => adapter.limits[name] >= value));
+-    return alternate ? read(alternate.file) : result;
++        (subgroup === undefined || subgroupSize === subgroup) &&
++        Object.entries(limits).every(([name, value]) => availableLimits[name] >= value));
++    if (alternate) return read(alternate.file);
++    if (labCard && capture.requirements?.subgroup && capture.requirements.subgroup !== subgroupSize) {
++        throw new Error(`The model bundle has no WebGPU graph for this device’s ${subgroupSize}-lane subgroups.`);
++    }
++    return result;
+ }
+
+ function collectGateKinds(value, kinds) {
+@@ -941,15 +1010,19 @@
+     let interruptedWork;
+     const awaitGPU = operation => waitForGPU(operation, signal, () => { interruptedWork = operation; });
+     try {
+-        showStatus(card, notice, true);
++        const lab = card.hasAttribute("data-makie-lab");
++        showStatus(card, lab && notice === "Downloading demo…" ? "Loading model configuration…" : notice, true);
+         const hikari = card.id === "hikari" ? (hikariRuntime ??= await loadHikariRuntime(card, signal)) : null;
+-        const scene = hikari ? hikari.scenes.get(manifest) : await loadCapture(manifest, signal);
++        const scene = hikari ? hikari.scenes.get(manifest) :
++            await loadCapture(manifest, signal, undefined, lab ? card : undefined);
+         if (!scene) throw new Error("Missing scene in the prepared Hikari runtime: " + manifest);
+         const { capture, compilerCheck } = scene;
+         const textConfig = capture.steps.find(step => step.name === "text")?.args;
++        if (lab && textConfig) trackWeights(card, capture.steps, signal);
+         const fluxConfig = capture.steps.find(step => step.name === "fluxConfig")?.args;
+         let textPrompt, readTextPrompt;
+         if (textConfig) {
++            if (lab) showStatus(card, "Loading tokenizer…", true);
+             const { tokenizer: moduleURL, docsSearch, docsIndex } = document.querySelector("[data-executor]").dataset;
+             const [{ qwenTokenizer }, json] = await Promise.all([
+                 import(new URL(moduleURL, document.baseURI).href),
+@@ -978,13 +1051,14 @@
+                     }
+                     return { tokenizer, ids, sources };
+                 }
+-                const ids = tokenizer.prompt(question);
++                const instructions = card.dataset.promptInstructions;
++                const ids = tokenizer.prompt(instructions ? question + "\n\n" + instructions : question);
+                 if (ids.length + (textConfig.prefix_tokens ?? 0) >= textConfig.context) {
+                     throw new Error("Shorten the prompt to fit the model’s context.");
+                 }
+                 return { tokenizer, ids };
+             };
+-            textPrompt = readTextPrompt();
++            if (!lab) textPrompt = readTextPrompt();
+         }
+         if (file) bitmap = await createImageBitmap(file);
+         webgpu = await executor();
+@@ -1156,6 +1230,10 @@
+                     const command = capture.steps[i];
+                     return [command, await materialize(command.args, signal, null, null, () => {})];
+                 }));
++                if (lab) {
++                    showStatus(card, "Model ready");
++                    textPrompt = await waitForPrompt(card, signal, readTextPrompt);
++                }
+                 for (;;) {
+                     await runText(card, textConfig, textPrompt, capture.steps, loadStep, execute, signal);
+                     if (!textConfig.reset) return;

@@ -4,11 +4,13 @@ export class MakieLab {
         this.elements = elements;
         this.chips = [...elements.chips.children];
         this.selected = 0;
+        this.documentId = 0;
+        this.generation = 0;
+        this.pending = null;
         this.frame = null;
         this.notebookReady = false;
-        this.pendingSource = null;
 
-        const { form, question, open, starter, close, output } = elements;
+        const { card, form, question, generate, toggle, starter, retry } = elements;
         this.chips.forEach((chip, index) => chip.addEventListener("click", () => this.select(index)));
         form.addEventListener("submit", event => {
             event.preventDefault();
@@ -21,22 +23,36 @@ export class MakieLab {
             }
         });
         question.addEventListener("input", () => this.updateExampleSelection());
-        open.addEventListener("click", () => this.openNotebook(this.examples[this.selected].code));
-        open.disabled = false;
-        starter.addEventListener("click", () => this.loadSource(this.examples[this.selected].code));
-        close.addEventListener("click", () => this.closeNotebook());
-        this.answerObserver = new MutationObserver(() => this.addCodeActions());
-        this.answerObserver.observe(output, { childList: true });
+        generate.addEventListener("click", () => { this.generation++; });
+        starter.addEventListener("click", () => {
+            const example = this.examples[this.selected];
+            this.openDocument(example.instruction + "\n\n```julia\n" + example.code + "\n```\n",
+                "Starter ready. Run a Julia cell with Shift+Enter.");
+        });
+        retry.addEventListener("click", () => this.startNotebook());
+        window.addEventListener("message", event => this.notebookMessage(event));
+        card.addEventListener("makie-lab-weights", ({ detail }) => this.showWeights(detail));
+        card.addEventListener("makie-lab-answer", ({ detail: { markdown, reason } }) => {
+            const status = reason === "limit"
+                ? "The answer reached the model’s token limit. This notebook contains the response so far."
+                : reason === "interrupted"
+                    ? "Generation stopped. This notebook contains the response so far."
+                    : "Answer ready. Run a Julia cell with Shift+Enter.";
+            this.openDocument(markdown, status, this.generation);
+        });
+
+        navigator.storage?.persist?.().catch(() => {});
+        this.startNotebook();
+        if (!toggle.disabled) toggle.click();
     }
 
     select(index) {
         this.selected = index;
         const example = this.examples[index];
-        const { question, reference, code } = this.elements;
+        const { question, reference } = this.elements;
         question.value = example.question;
         reference.href = example.source;
         reference.textContent = example.reference;
-        code.textContent = example.code;
         this.updateExampleSelection();
     }
 
@@ -48,96 +64,103 @@ export class MakieLab {
     }
 
     submitQuestion() {
-        const { generate, toggle } = this.elements;
+        const { generate } = this.elements;
         if (!generate.hidden && !generate.disabled) generate.click();
-        else if (!toggle.disabled && toggle.dataset.running !== "true") toggle.click();
     }
 
-    loadSource(code) {
-        this.frame.contentWindow.postMessage({ type: "makie-lab-source", code }, location.origin);
-        this.elements.status.textContent = "To run the cell, click inside it and press Shift+Enter.";
+    showWeights({ loaded, total, cached, saved }) {
+        const { weights, weightStatus } = this.elements;
+        if (!total) return;
+        const gigabytes = bytes => (bytes / 1e9).toFixed(2);
+        weights.max = total;
+        weights.value = loaded;
+        weights.hidden = weightStatus.hidden = false;
+        const source = cached ? " · " + gigabytes(cached) + " GB from cache" : "";
+        const cacheStatus = saved ? "" : " · Some weights could not be saved for reloads";
+        weightStatus.textContent = gigabytes(loaded) + " / " + gigabytes(total) + " GB of model weights" +
+            source + cacheStatus;
     }
 
-    openNotebook(code) {
-        this.pendingSource = code;
-        if (this.notebookReady) {
-            this.loadSource(code);
-            return;
+    setNotebookStatus(text, busy, received = null, total = null) {
+        const { status, spinner, progress } = this.elements;
+        status.textContent = text;
+        spinner.hidden = !busy;
+        progress.hidden = !total;
+        if (total) {
+            progress.max = total;
+            progress.value = received;
         }
-        if (this.frame) return;
-        const { status, mount, preview, open, starter, close } = this.elements;
+    }
+
+    notebookError(text) {
+        clearTimeout(this.startupTimer);
+        this.notebookReady = false;
+        this.elements.starter.disabled = true;
+        this.elements.retry.hidden = false;
+        this.setNotebookStatus(text, false);
+    }
+
+    watchNotebook() {
+        clearTimeout(this.startupTimer);
+        this.startupTimer = setTimeout(() => {
+            this.notebookError("The notebook stopped responding. Retry to reuse the downloaded files.");
+        }, 180000);
+    }
+
+    startNotebook() {
+        const { mount, starter, retry } = this.elements;
+        clearTimeout(this.startupTimer);
+        this.notebookReady = false;
+        starter.disabled = true;
+        retry.hidden = true;
         if (typeof WebAssembly.Suspending !== "function") {
-            status.textContent = "This browser lacks the WebAssembly support Whisk needs. Try Chromium.";
+            this.setNotebookStatus("This browser cannot run the Julia notebook. Open Makie Lab in Chromium.", false);
             return;
         }
         const frame = mount.ownerDocument.createElement("iframe");
-        frame.title = "Editable Julia notebook";
+        frame.title = "Editable BonitoBook notebook";
         frame.src = "./whisk/";
         this.frame = frame;
-        this.notebookLifetime = new AbortController();
-        window.addEventListener("message", event => {
-            if (event.source !== frame.contentWindow || event.origin !== location.origin ||
-                event.data?.type !== "makie-lab-ready") return;
-            clearTimeout(this.startupTimer);
-            this.notebookLifetime.abort();
-            this.notebookReady = true;
-            starter.hidden = false;
-            if (this.pendingSource !== this.examples[0].code) this.loadSource(this.pendingSource);
-            else status.textContent = "Edit the code, then press Shift+Enter to run the cell.";
-        }, { signal: this.notebookLifetime.signal });
-        this.startupTimer = setTimeout(() => {
-            status.textContent = "The notebook did not start. Close it and try again.";
-        }, 180000);
+        this.setNotebookStatus("Loading Julia…", true);
+        this.watchNotebook();
         mount.replaceChildren(frame);
-        mount.hidden = false;
-        preview.hidden = true;
-        open.hidden = true;
-        close.hidden = false;
-        status.textContent = "Loading Julia and WGLMakie…";
     }
 
-    closeNotebook() {
-        const { mount, preview, close, starter, open, status } = this.elements;
-        this.notebookLifetime.abort();
-        clearTimeout(this.startupTimer);
-        mount.replaceChildren();
-        this.frame = this.pendingSource = null;
-        this.notebookReady = false;
-        mount.hidden = true;
-        preview.hidden = false;
-        close.hidden = starter.hidden = true;
-        open.hidden = false;
-        status.textContent = "Open the notebook to edit and run Julia code in your browser.";
+    openDocument(markdown, status, generation = null) {
+        this.pending = { id: ++this.documentId, markdown, status, generation };
+        if (this.notebookReady) this.sendDocument();
     }
 
-    addCodeActions() {
-        const { output } = this.elements;
-        const document = output.ownerDocument;
-        for (const block of output.querySelectorAll("pre")) {
-            if (block.nextElementSibling?.classList.contains("code-actions")) continue;
-            const code = block.textContent;
-            const actions = document.createElement("div");
-            actions.className = "code-actions";
-            const copy = document.createElement("button");
-            copy.type = "button";
-            copy.textContent = "Copy code";
-            copy.addEventListener("click", async () => {
-                try {
-                    await navigator.clipboard.writeText(code);
-                    copy.textContent = "Copied";
-                } catch {
-                    copy.textContent = "Select the code to copy";
-                }
-            });
-            actions.append(copy);
-            if (block.dataset.language === "julia") {
-                const load = document.createElement("button");
-                load.type = "button";
-                load.textContent = "Load in notebook";
-                load.addEventListener("click", () => this.openNotebook(code));
-                actions.append(load);
+    sendDocument() {
+        const { id, markdown } = this.pending;
+        this.setNotebookStatus("Opening the Markdown in BonitoBook…", true);
+        this.watchNotebook();
+        this.frame.contentWindow.postMessage({ type: "makie-lab-source", id, markdown }, location.origin);
+    }
+
+    notebookMessage(event) {
+        if (event.source !== this.frame?.contentWindow || event.origin !== location.origin) return;
+        const { type, text, busy, received, total, id, error } = event.data ?? {};
+        if (type === "whisk-startup") {
+            if (busy) {
+                this.watchNotebook();
+                this.setNotebookStatus(text, true, received, total);
+            } else {
+                this.notebookError(text);
             }
-            block.after(actions);
+        } else if (type === "makie-lab-ready") {
+            clearTimeout(this.startupTimer);
+            this.notebookReady = true;
+            this.elements.starter.disabled = false;
+            this.elements.retry.hidden = true;
+            if (this.pending) this.sendDocument();
+            else this.setNotebookStatus("Notebook ready. Run a Julia cell with Shift+Enter.", false);
+        } else if (type === "makie-lab-document" && this.pending?.id === id) {
+            clearTimeout(this.startupTimer);
+            const { status, generation } = this.pending;
+            this.pending = null;
+            this.setNotebookStatus(error ?? status, false);
+            if (!error && generation === this.generation) this.elements.output.hidden = true;
         }
     }
 }

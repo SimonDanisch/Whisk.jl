@@ -51,6 +51,8 @@ look.textContent = `
 document.head.append(look);
 const panel = document.createElement('div');
 panel.id = 'whisk-loading';
+const reportToParent = settings.reportProgress === 'true' && window.parent !== window;
+panel.hidden = reportToParent;
 panel.innerHTML = `
   <progress id="whisk-progress" max="1" value="0"></progress>
   <p id="whisk-status">Loading Julia…</p>
@@ -68,6 +70,13 @@ document.body.append(panel);
 const status = document.getElementById('whisk-status');
 const progress = document.getElementById('whisk-progress');
 
+function startupStatus(text, { busy = true, received = null, total = null } = {}) {
+  status.textContent = text;
+  if (reportToParent) {
+    window.parent.postMessage({ type: 'whisk-startup', text, busy, received, total }, location.origin);
+  }
+}
+
 const started = performance.now();
 const seconds = () => `${((performance.now() - started) / 1000).toFixed(1)} s`;
 const megabytes = (bytes) => Math.round(bytes / 2 ** 20);
@@ -76,6 +85,7 @@ const megabytes = (bytes) => Math.round(bytes / 2 ** 20);
 // document by then, so the message goes on top of whatever is shown.
 const failed = (what, reason) => {
   console.error(`${what}\n${reason}`);
+  startupStatus(what, { busy: false });
   const notice = document.createElement('pre');
   notice.textContent = `${what}\n\n${reason}`;
   notice.style.cssText = 'position: fixed; left: 0; right: 0; bottom: 0; max-height: 40vh; overflow: auto; margin: 0; ' +
@@ -122,8 +132,8 @@ function keepScrolled(scrolled, milliseconds = 3000) {
 async function start() {
   if (typeof WebAssembly.Suspending !== 'function') {
     // Julia's tasks need a WebAssembly stack each, which the engine has to switch
-    status.textContent = 'This browser cannot run the page: it lacks JavaScript Promise Integration ' +
-      'for WebAssembly. Chrome and Edge have it from version 137.';
+    startupStatus('This browser cannot run the page: it lacks JavaScript Promise Integration ' +
+      'for WebAssembly. Chrome and Edge have it from version 137.', { busy: false });
     progress.remove();
     return;
   }
@@ -136,9 +146,9 @@ async function start() {
     snapshot: settings.memory && { memory: parts(address(settings.memory)), made: address(settings.made) },
     progress(received, total) {
       progress.value = received / total;
-      status.textContent = received < total
+      startupStatus(received < total
         ? `Loading Julia: ${megabytes(received)} of ${megabytes(total)} MB`
-        : 'Starting Julia…';
+        : 'Starting Julia…', received < total ? { received, total } : {});
     },
     onmessage(message) {
       if (pieces.left > 0) {
@@ -166,10 +176,10 @@ async function start() {
   });
   if (!loaded) return;
   progress.removeAttribute('value');      // from here on: busy, without a known end
-  status.textContent = `Julia started after ${seconds()}. Preparing the page…`;
+  startupStatus(`Julia started after ${seconds()}. Preparing the page…`);
   // The program runs for as long as the page is open, so its end is a failure: a Julia
   // error (the text it returns) or a trap of the module.
   const stopped = (reason) => failed('Julia stopped, and the page no longer answers. Reload the page to start again.', reason);
   await julia.call('whisk_eval', [settings.program], 'string').then(stopped, stopped);
 }
-start();
+start().catch(error => failed('Julia could not be loaded. Reload the page to try again.', error));

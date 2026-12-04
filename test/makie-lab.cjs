@@ -1,22 +1,39 @@
 const { run, check } = require("./browser.cjs");
+const { app, session } = require("electron");
+
+// This check needs the notebook and response bridge, not the 3 GB inference weights.
+app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest(
+    { urls: ["https://huggingface.co/*qwen-weights-*.bin*"] },
+    (_details, respond) => respond({ cancel: true }),
+));
 
 run(async (page) => {
-    const config = await page.evaluate(`fetch("./model/qwen.json").then(response => response.json())
-        .then(manifest => manifest.steps.find(step => step.name === "text").args)`);
-    check(config.prefix_tokens > 0, "the model manifest has the Makie documentation prefix");
+    const captures = await page.evaluate(`(async () => {
+        const load = name => fetch(new URL("./model/" + name, location.href)).then(response => response.json());
+        const base = await load("qwen.json");
+        const variant = base.adapter_variants.find(candidate => candidate.subgroup === 32);
+        const mac = variant && await load(variant.file);
+        return [base, mac].filter(Boolean).map(capture => ({
+            subgroup: capture.requirements.subgroup,
+            text: capture.steps.find(step => step.name === "text").args,
+        }));
+    })()`);
+    const [base, mac] = captures;
+    check(base.text.prefix_tokens > 0, "the model manifest has the Makie documentation prefix");
+    check(base.subgroup === 64 && mac?.subgroup === 32 && mac.text.prefix_tokens === base.text.prefix_tokens &&
+        mac.text.tokenizer.file === base.text.tokenizer.file,
+        "both subgroup widths use the same Makie documentation prefix and tokenizer");
 
-    const open = `Array.from(document.querySelectorAll("button"))
-        .find(button => button.textContent === "Open notebook")`;
-    if (!check(await page.waitFor(`(${open})?.disabled === false`, 30), "the notebook button is ready")) return;
-    await page.evaluate(`(${open}).click()`);
+    check(await page.evaluate(`document.querySelector(".download-notice")?.textContent.includes("3.13 GB")`),
+        "the first-download notice is visible");
     const drawn = await page.waitFor(`(() => {
         const doc = document.querySelector("iframe")?.contentDocument;
         const canvas = doc?.querySelector(".cell-output-julia canvas");
         const starter = Array.from(document.querySelectorAll("button"))
             .find(button => button.textContent === "Load starter");
-        return canvas?.width > 0 && !doc.querySelector(".cell-output-julia .wglmakie-spinner") && !starter.hidden;
+        return canvas?.width > 0 && !doc.querySelector(".cell-output-julia .wglmakie-spinner") && !starter.disabled;
     })()`, 120);
-    if (!check(drawn, "Whisk renders the linked-axes plot with the shared BonitoBook runtime")) return;
+    if (!check(drawn, "the BonitoBook notebook starts automatically and draws its starter plot")) return;
 
     await page.evaluate(`(() => {
         const buttons = Array.from(document.querySelectorAll("button"));
@@ -25,5 +42,40 @@ run(async (page) => {
     })()`);
     check(await page.waitFor(`document.querySelector("iframe").contentDocument
         .querySelector(".monaco-editor-div.language-julia .view-lines")?.textContent.includes("axislegend")`, 30),
-        "the Bonito observable updates the notebook cell");
+        "the Bonito observable can replace the starter notebook");
+
+    const markdown = [
+        "## Model response", "", "Here is an **editable** example.", "",
+        "```julia", "sum(1:9)", "```", "", "And a second cell:", "",
+        "```julia", "sum(1:5)", "```",
+    ].join("\n");
+    await page.evaluate(`document.getElementById("qwen").dispatchEvent(new CustomEvent("makie-lab-answer", {
+        detail: { markdown: ${JSON.stringify(markdown)}, reason: "stop" }
+    }))`);
+    if (!check(await page.waitFor(`(() => {
+        const doc = document.querySelector("iframe").contentDocument;
+        const cells = doc.querySelectorAll(".monaco-editor-div.language-julia .view-lines");
+        return doc.querySelector(".markdown-body h2")?.textContent === "Model response" &&
+            doc.querySelector(".markdown-body strong")?.textContent === "editable" &&
+            cells.length === 2 && cells[0].textContent.includes("sum(1:9)") &&
+            cells[1].textContent.includes("sum(1:5)");
+    })()`, 45), "the answer renders its Markdown and both editable Julia cells in BonitoBook")) return;
+
+    check(await page.evaluate(`![...document.querySelector("iframe").contentDocument.querySelectorAll(".cell-output-julia")]
+        .some(cell => cell.textContent.includes("45"))`), "the generated cells have not run automatically");
+    await page.evaluate(`document.querySelector("iframe").contentDocument
+        .querySelector(".monaco-editor-div.language-julia").closest(".bb-cell").querySelector(".run-cell").click()`);
+    check(await page.waitFor(`[...document.querySelector("iframe").contentDocument.querySelectorAll(".cell-output-julia")]
+        .some(cell => cell.textContent.trim() === "45")`, 30), "the reader can run a generated Julia cell");
+
+    const partial = ["## Partial response", "", "```julia", "lines!("].join("\n");
+    await page.evaluate(`document.getElementById("qwen").dispatchEvent(new CustomEvent("makie-lab-answer", {
+        detail: { markdown: ${JSON.stringify(partial)}, reason: "limit" }
+    }))`);
+    check(await page.waitFor(`(() => {
+        const doc = document.querySelector("iframe").contentDocument;
+        return doc.querySelector(".markdown-body h2")?.textContent === "Partial response" &&
+            !doc.querySelector(".cell-output-julia") &&
+            document.getElementById("notebook-status").textContent.includes("token limit");
+    })()`, 30), "the token limit is visible and an unfinished Julia block stays read-only");
 }, { route: "/makie-lab/" });

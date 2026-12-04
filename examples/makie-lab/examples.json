@@ -1,7 +1,7 @@
 [
   {
     "label": "Link two axes",
-    "question": "Which Makie function links only the horizontal limits of two axes? Reply with the Julia function call for ax1 and ax2 in one code block.",
+    "question": "How do I link only the horizontal limits of two Makie axes?",
     "instruction": "Scroll over either plot to zoom. The other plot follows along the x-axis.",
     "reference": "Axis reference",
     "source": "https://docs.makie.org/stable/reference/blocks/axis#linking-axes",
@@ -9,7 +9,7 @@
   },
   {
     "label": "Add a second series",
-    "question": "Which Makie function adds a line to an existing axis ax? Reply with the function call that uses ax, x, and y.",
+    "question": "How do I add a second line to an existing Makie axis and show a legend?",
     "instruction": "Change a label or color in the cell and run it again.",
     "reference": "Plot method signatures",
     "source": "https://docs.makie.org/stable/explanations/plot_method_signatures",
@@ -17,7 +17,7 @@
   },
   {
     "label": "Read a slider value",
-    "question": "In Makie, which property of a Slider is an Observable that changes when the slider moves? Answer in one sentence.",
+    "question": "How do I use a Makie slider to change the frequency of a plotted sine wave?",
     "instruction": "Move the slider in the plot to change the frequency.",
     "reference": "Observables documentation",
     "source": "https://docs.makie.org/stable/explanations/observables",
