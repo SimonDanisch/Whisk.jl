@@ -12,7 +12,7 @@ describe the machine that built the image and would otherwise be handed to the w
 backend. The same for what a Windows host adds: the personality function it gives every
 function (`__julia_personality`, for the system's unwinder), and the calling convention of
 Win32 functions (`stdcall`). Julia's exceptions are setjmp and longjmp, so no function has a
-landing pad, and on wasm every call is a C call.
+landing pad, and on wasm a call of a Win32 function is a C call.
 """
 function strip_host_attributes!(mod::LLVM.Module)
     for f in mod.functions
@@ -28,9 +28,14 @@ function strip_host_attributes!(mod::LLVM.Module)
     return mod
 end
 
-# Whether the calling convention `cc` is one of a host's own, which the wasm backend does
-# not take: everything but C, fast and cold (the ones Julia's code generator uses there).
-hostconvention(cc::Integer) = !(cc in UInt32.((LLVM.API.LLVMCCallConv, LLVM.API.LLVMFastCallConv, LLVM.API.LLVMColdCallConv)))
+# Whether the calling convention `cc` is one of a host's own (Windows' stdcall, say),
+# which the wasm backend does not take. It takes those it lists as supported
+# (WebAssemblyISelLowering.cpp, callingConvSupported), swiftcc among them: Julia passes
+# the task as `swiftself`, and the backend gives a swiftcc function a parameter of its
+# own, so that convention is part of the function's wasm type.
+hostconvention(cc::Integer) = !(cc in UInt32.((LLVM.API.LLVMCCallConv, LLVM.API.LLVMFastCallConv, LLVM.API.LLVMColdCallConv,
+                                               LLVM.API.LLVMPreserveMostCallConv, LLVM.API.LLVMPreserveAllCallConv,
+                                               LLVM.API.LLVMCXXFASTTLSCallConv, LLVM.API.LLVMSwiftCallConv)))
 
 """
     untail_struct_calls!(mod) -> count
