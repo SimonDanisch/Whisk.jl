@@ -1,4 +1,4 @@
-// Starts Julia in a page that Bonito exported with a `WhiskConnection` (WhiskBonito).
+// Starts Julia in a page of a site that `Whisk.export_site` wrote.
 //
 // The page is the app as Bonito exports it without a connection: it looks like the app
 // and does not answer. This script loads the site's module, shows how far that is, runs
@@ -10,6 +10,16 @@
 const settings = document.getElementById('whisk-boot').dataset;
 const address = (path) => new URL(path, window.location.href).href;
 const PAGE = 'P'.charCodeAt(0);
+// A large message of Bonito comes in pieces: first `S` with their number, then each
+// piece as a message of its own. `pieces` has how many are still to come, and those
+// that came.
+const PIECES = 'S'.charCodeAt(0);
+const pieces = { left: 0, parts: [] };
+const joined = (parts) => {
+  const whole = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+  parts.reduce((at, part) => (whole.set(part, at), at + part.length), 0);
+  return whole;
+};
 
 // what the connection's JavaScript of the app's page talks to; `early` holds Bonito
 // messages that arrive before that JavaScript has run
@@ -131,7 +141,12 @@ async function start() {
         : 'Starting Julia…';
     },
     onmessage(message) {
-      if (message[0] === PAGE) {
+      if (pieces.left > 0) {
+        pieces.parts.push(message);
+        if (--pieces.left === 0) window.whisk.receive(joined(pieces.parts.splice(0)));
+      } else if (message[0] === PIECES) {
+        pieces.left = new DataView(message.buffer, message.byteOffset + 1, 4).getUint32(0, true);
+      } else if (message[0] === PAGE) {
         window.whisk.startup = seconds();
         const scrolled = scrollPlaces();
         // the page the app rendered replaces this document; `window.whisk` stays

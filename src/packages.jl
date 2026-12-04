@@ -31,6 +31,15 @@ function link_sysimage(objects::AbstractString, output::AbstractString)
     return output
 end
 
+abstract type AbstractPackageImage end
+
+"A package image whose object files already belong to a portable bootstrap."
+struct BootstrapPackageImage <: AbstractPackageImage
+    library::String
+end
+
+library(image::BootstrapPackageImage) = image.library
+
 """
     PackageImage(id, cachefile, bitcode)
 
@@ -39,10 +48,17 @@ base image. `cachefile` is its cache file (`.ji`) in the build's depot, with the
 package image next to it; `bitcode` is the same package image as an archive of LLVM
 bitcode.
 """
-struct PackageImage
+struct PackageImage <: AbstractPackageImage
     id::Base.PkgId
     cachefile::String
     bitcode::String
+end
+
+"A package image written by Julia running inside a Whisk module."
+struct WasmPackageImage <: AbstractPackageImage
+    id::Base.PkgId
+    cachefile::String
+    archive::String
 end
 
 """
@@ -52,8 +68,11 @@ runtime finds a linked image by it (`jl_dlopen` in substrate/src/whisk_dl.c).
 library(image::PackageImage) =
     string(basename(dirname(image.cachefile)), '/', first(splitext(basename(image.cachefile))), '.', Libc.Libdl.dlext)
 
+library(image::WasmPackageImage) =
+    string(basename(dirname(image.cachefile)), '/', first(splitext(basename(image.cachefile))), ".so")
+
 "The names of the image's symbols in the module."
-ImageSymbols(image::PackageImage) =
+ImageSymbols(image::AbstractPackageImage) =
     ImageSymbols(string("jlimage.", replace(first(splitext(library(image))), '/' => '.'), '.'), true)
 
 """
@@ -198,7 +217,7 @@ linked into the module (substrate/src/whisk_dl.c), and `whisk_image_count`: for 
 image the end of its library's path and the addresses of the four symbols Julia's
 loader asks a package image for.
 """
-function image_table(images::Vector{PackageImage}, target::WasmTarget = WasmTarget())
+function image_table(images::AbstractVector{<:AbstractPackageImage}, target::WasmTarget = WasmTarget())
     @dispose ctx = Context() begin
         tm = machine(target)
         mod = LLVM.Module("whisk_images")

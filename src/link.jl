@@ -2,7 +2,8 @@
 
 """
     link(objects, output, runtime; exports = String[], interpreter = false, compiler = false,
-         images = PackageImage[], debuginfo = false, stack_size = 8 << 20) -> output
+         images = PackageImage[], debuginfo = false, stack_size = 8 << 20,
+         max_memory = nothing) -> output
 
 Link wasm objects and the runtime into one module with Julia's bundled `lld`.
 
@@ -28,13 +29,18 @@ table of them, through which Julia's loader finds each one ([`image_table`](@ref
 Function names are always kept, so stack traces of the module are readable. The
 DWARF line tables and type descriptions are only kept with `debuginfo`; they add
 about a quarter to the size of a module.
+
+Set `max_memory` in bytes (a multiple of 64 KiB) to specify a maximum for the module's
+linear memory. A maximum lets a host expose the memory as a resizable ArrayBuffer.
 """
 function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
               exports::AbstractVector{<:AbstractString} = String[], interpreter::Bool = false,
-              compiler::Bool = false, images::Vector{PackageImage} = PackageImage[], debuginfo::Bool = false,
-              stack_size::Integer = 8 << 20)
+              compiler::Bool = false, images::AbstractVector{<:AbstractPackageImage} = PackageImage[], debuginfo::Bool = false,
+              stack_size::Integer = 8 << 20, max_memory::Union{Nothing,Integer} = nothing)
     compiler && !interpreter &&
         throw(ArgumentError("a module that compiles at run time is one that runs code it was not built with: `compiler` needs `interpreter`"))
+    max_memory === nothing || (max_memory > 0 && iszero(max_memory % 65536)) ||
+        throw(ArgumentError("max_memory must be a positive multiple of 65536 bytes"))
     inputs = link_inputs(runtime)
     open_world = String[]
     generated = mktempdir()
@@ -53,15 +59,17 @@ function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
         write(table, image_table(images))
         push!(open_world, table)
     end
+    linked_images = String[link_image_object(image, dirname(output)) for image in images if image isa WasmPackageImage]
     # `ijl_init_with_image_handle` is the runtime's name for jl_init_with_image_handle
     exported = vcat(["_initialize", "ijl_init_with_image_handle"], exports)
     # A warning of the linker means a call whose type does not match its callee, which
     # traps when it runs; `bind_ccalls!` leaves none, so any is treated as an error.
-    arguments = `-flavor wasm -mwasm64 --no-entry --fatal-warnings
+    arguments = `-mwasm64 --no-entry --fatal-warnings
                  -z stack-size=$stack_size
+                 $(max_memory === nothing ? String[] : ["--max-memory=$max_memory"])
                  $(debuginfo ? String[] : ["--strip-debug"])
                  $(["--export=$name" for name in exported])
-                 $(inputs.startfile) $objects $open_world
+                 $(inputs.startfile) $objects $linked_images $open_world
                  --whole-archive $(inputs.runtime) --no-whole-archive $(inputs.libraries)`.exec
     # A module that would be linked from what it was linked from stays the file it is:
     # what is made from it, a snapshot and the parts a site serves, then stays as well.
@@ -72,10 +80,48 @@ function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
     # lld's diagnostics are the useful part of a failed link; `run`'s own error would
     # bury them under the command line and the environment
     diagnostics = IOBuffer()
-    process = run(pipeline(ignorestatus(`$(LLD_jll.lld()) $arguments -o $output`); stdout = diagnostics, stderr = diagnostics))
+    # A site can link hundreds of image paths, which exceed Windows' command-line
+    # limit. Select the same response-file quoting on every host.
+    response = joinpath(generated, "link.rsp")
+    open(response, "w") do io
+        for arg in [arguments; "-o"; output]
+            println(io, '"', replace(arg, '\\' => "\\\\", '"' => "\\\""), '"')
+        end
+    end
+    command = `$(LLD_jll.lld()) -flavor wasm --rsp-quoting=posix $("@" * response)`
+    process = run(pipeline(ignorestatus(command); stdout = diagnostics, stderr = diagnostics))
     message = String(take!(diagnostics))
     success(process) || error("linking $output failed:\n$message")
     write(stamp, made_from)
+    return output
+end
+
+"""
+    link_image_object(image, outdir) -> object
+
+Resolve the references between an image's shards into one relocatable object, then
+give the definitions image-specific names for the link with other package images.
+"""
+function link_image_object(image::WasmPackageImage, outdir::AbstractString)
+    directory = mkpath(joinpath(outdir, "obj", "wasm-images", string(image.id.uuid)))
+    output = joinpath(directory, first(splitext(basename(image.cachefile))) * ".o")
+    archive = abspath(image.archive)
+    prefix = ImageSymbols(image).prefix
+    stamp = output * ".linked-from"
+    inputs = string(hash((LLD_jll.lld_path, archive, mtime(archive), filesize(archive), prefix, read(@__FILE__),
+                          read(joinpath(@__DIR__, "wasmobject.jl")))))
+    isfile(output) && isfile(stamp) && read(stamp, String) == inputs && return output
+    mktempdir(directory) do scratch
+        merged = joinpath(scratch, "image.o")
+        command = `$(LLD_jll.lld()) -flavor wasm -mwasm64 -r --fatal-warnings --whole-archive $archive --no-whole-archive -o $merged`
+        diagnostics = IOBuffer()
+        process = run(pipeline(ignorestatus(command); stdout = diagnostics, stderr = diagnostics))
+        success(process) || error("linking $(image.id.name) failed:\n$(String(take!(diagnostics)))")
+        renamed = joinpath(scratch, "renamed.o")
+        write(renamed, namespace_object(read(merged), prefix))
+        mv(renamed, output; force = true)
+        write(stamp, inputs)
+    end
     return output
 end
 

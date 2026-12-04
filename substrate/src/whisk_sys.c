@@ -87,9 +87,6 @@ void jl_thread_resume(int tid) JL_NOTSAFEPOINT { (void)tid; }
 bt_context_t *jl_to_bt_context(void *sigctx) JL_NOTSAFEPOINT { return (bt_context_t*)sigctx; }
 void jl_with_stackwalk_lock(void (*f)(void*) JL_NOTSAFEPOINT, void *ctx) JL_NOTSAFEPOINT { f(ctx); }
 
-// --- precompile.c / coverage.cpp: a wasm module never writes compiler output,
-// coverage or allocation logs -------------------------------------------------------
-JL_DLLEXPORT int jl_generating_output(void) { return 0; }
-JL_DLLEXPORT void jl_write_compiler_output(void) {}
+// --- coverage.cpp: a wasm module never writes coverage or allocation logs ----------
 void jl_write_coverage_data(const char *output) { (void)output; }
 void jl_write_malloc_log(void) {}

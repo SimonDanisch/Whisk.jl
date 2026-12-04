@@ -17,6 +17,19 @@ void whisk_try(void (*body)(void*), void (*caught)(void*), void *data)
     }
 }
 
+// --- shards of an image ----------------------------------------------------------------
+// Compile shard `index` of an image that another instance of the module split
+// (WHISK_IMAGE_SHARD_DIR; aotcompile.cpp in the patch of Julia): from <dir>/<name>.bc and
+// <dir>/<name>.<index>.partition to <dir>/<name>#<index>.o. Called by Julia code that
+// runs such an instance, `ccall(:whisk_compile_shard, ...)`.
+void whisk_compile_shard_impl(const char *dir, const char *name, int index) __attribute__((weak));
+JL_DLLEXPORT void whisk_compile_shard(const char *dir, const char *name, int32_t index)
+{
+    if (whisk_compile_shard_impl == NULL)
+        jl_error("whisk_compile_shard: this module has no compiler");
+    whisk_compile_shard_impl(dir, name, index);
+}
+
 // --- the compiler's stack ------------------------------------------------------------------
 // LLVM's passes recurse deeply and keep much of what they work with in their stack
 // frames. A Julia task has JL_STACK_SIZE of linear memory for its stack (2 MB, where a

@@ -56,13 +56,14 @@ $OPT -fno-strict-aliasing
 EOF
 
 # Julia runtime core. Not compiled (the platform layer in src/ stands in):
-# signal handling, dlload, precompile, and everything C++ (codegen, JIT, debuginfo,
-# processor detection, the inference engine, APInt-C).
+# signal handling, dlload, and everything C++ (codegen, JIT, debuginfo, processor
+# detection, the inference engine, APInt-C). precompile.c is compiled: a module can
+# write cache files, as Julia's precompile process does.
 CORE="jl_uv jltypes subtype datatype typemap builtins rtutils symbol array genericmemory
  simplevector smallintset module method interpreter gc-stock gc-common gc-pages
  gc-stacks gc-debug gc-page-profiler safepoint task gf toplevel ircode
  runtime_intrinsics opaque_closure mtarraylist codegen-stubs threading jloptions
- staticdata crc32c timing jlapi stackwalk scheduler init sys ast"
+ staticdata crc32c timing jlapi stackwalk scheduler init sys ast precompile"
 
 JOBS="$OUT/jobs.txt"; : > "$JOBS"
 for f in $CORE; do

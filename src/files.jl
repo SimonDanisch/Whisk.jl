@@ -83,6 +83,30 @@ function cache_file_for_module(cachefile::AbstractString)
     return bytes
 end
 
+"""
+    bundle_linked_images(output, base_archive, images; depot = ".julia")
+
+Add the caches for statically linked wasm-written package images to the archive used
+to compile them. Their original object archives are replaced by library placeholders.
+`depot` names the directory in the module's file system where it loads the caches.
+"""
+function bundle_linked_images(output::AbstractString, base_archive::AbstractString,
+                              images::AbstractVector{WasmPackageImage}; depot::AbstractString = ".julia")
+    mktempdir() do root
+        Tar.extract(base_archive, root)
+        for image in images
+            entry, _ = Base.cache_file_entry(image.id)
+            directory = mkpath(joinpath(root, lstrip(depot, '/'), entry))
+            write(joinpath(directory, basename(image.cachefile)), cache_file_for_module(image.cachefile))
+            write(joinpath(directory, basename(library(image))), LIBRARY_PLACEHOLDER)
+        end
+        fresh = output * ".new"
+        Tar.create(root, fresh)
+        isfile(output) && same_content(output, fresh) ? rm(fresh) : mv(fresh, output; force = true)
+    end
+    return output
+end
+
 "Copy the file `path` of the host to its place below `root` (see [`virtual_path`](@ref))."
 function stage(root::AbstractString, path::AbstractString, build_depot::AbstractString)
     target = joinpath(root, virtual_path(path, build_depot))
@@ -243,7 +267,7 @@ end
 const NATIVE_LIBRARY_PLACEHOLDER = "What the WebAssembly module has of this library is linked into it.\n"
 
 "Whether `name` is the file name of a shared library of the host, with or without a version."
-is_library_name(name::AbstractString) = occursin(Regex("\\.$(Libc.Libdl.dlext)(\\..*)?\$"), name)
+is_library_name(name::AbstractString, dlext = Libc.Libdl.dlext) = occursin(Regex("\\.$dlext(\\..*)?\$"), name)
 
 """
     stage_libraries(source, target)
@@ -253,10 +277,10 @@ directory `source`, at the same place. Opening any library in a module gives the
 module itself (the runtime's `dlopen`), but a package may first ask whether the file
 is there, or for its real path, as LLVM.jl does for its library.
 """
-function stage_libraries(source::AbstractString, target::AbstractString)
+function stage_libraries(source::AbstractString, target::AbstractString; dlext = Libc.Libdl.dlext)
     mkpath(target)
     for (directory, _, names) in walkdir(source), name in names
-        is_library_name(name) || continue
+        is_library_name(name, dlext) || continue
         placeholder = joinpath(target, relpath(directory, source), name)
         mkpath(dirname(placeholder))
         write(placeholder, NATIVE_LIBRARY_PLACEHOLDER)

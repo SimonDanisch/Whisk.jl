@@ -32,17 +32,20 @@ Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl")
 
 Whisk needs Julia 1.12.7 or 1.13.4 on Linux x86-64 and nothing else: no C compiler, no
 Emscripten, no node. The wasm build of Julia's runtime is downloaded the first time a
-module is built (5 MB), and the linker is the `lld` that comes with Julia. A module runs
-in Chrome and Edge from version 137 and in node 26. It needs 64-bit WebAssembly memory
+module is built (5 MB), and the linker is the `lld` that comes with Julia. Where a module
+runs outside a browser, for a [snapshot](#starting-from-a-snapshot) or the tests, it runs
+in the Node of Electron, which comes with Whisk as a package (`Electron_jll`). A module runs
+in Chrome and Edge from version 137, in node 26 and in Electron 38. It needs 64-bit WebAssembly memory
 and JavaScript Promise Integration. Firefox has both from version 153 on and starts
 the pages, but is not supported yet: a reader found it grinding to a halt there, and
 the pages say so in Firefox. Safari has neither.
 
-The packages for the Julia side of a page are in the same repository:
+A program that talks to its page itself (see [Tasks and events](#tasks-and-events))
+uses WhiskHost, which is in the same repository; a site of Bonito apps gets it from
+the build:
 
 ```julia
 Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl", subdir = "lib/WhiskHost")
-Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl", subdir = "lib/WhiskBonito")
 ```
 
 ## How it works
@@ -122,62 +125,89 @@ julia.post(bytes);            // at any time
 What a page loads by URL (scripts, style sheets, fonts) the program publishes with
 `WhiskHost.object_url(bytes, mime)`, which returns a URL of the browser's.
 
-`lib/WhiskBonito` builds on both to run a [Bonito](https://github.com/SimonDanisch/Bonito.jl)
-app without a server: the app's Julia side is in the module, Bonito's connection to
-its page is the message channel in place of a websocket, and its assets are object
-URLs. `serve_page(app)` is the program of such a module; see the next section for the
-build that makes a page of an app.
+[Bonito](https://github.com/SimonDanisch/Bonito.jl) builds on both to run an app without
+a server. With its preference `page_connection` set, a session's frontend is the page
+that hosts the module (`Bonito.PageConnection`): Bonito's messages go over the message
+channel in place of a websocket, and its assets are object URLs.
+`Bonito.serve_page(app, Bonito.PageHost(WhiskHost.post, WhiskHost.messages, WhiskHost.object_url))`
+is the program of such a module; see the next section for the build that makes a site
+of an app.
 
 ## Bonito apps as a static site
 
-The apps that a script defines become a site with Julia in its pages through Bonito's
-own export, with a `WhiskConnection` as the connection:
+An app file is a plain Bonito app, nothing in it is about Whisk. Its last value is an
+`App`, or `Routes` for a site of several pages:
 
 ```julia
 # app.jl
-using Bonito, WGLMakie, WhiskBonito
+using Bonito, WGLMakie
 
-app = App() do
+App() do
     size = Bonito.Slider(2:30)
     DOM.div(size, scatter(rand(Point2f, 100); markersize = size.value))
 end
-
-Bonito.export_static("site", Routes("/" => app); connection = WhiskConnection())
 ```
 
-`julia --project app.jl` writes `site/`: a page for every route, the loader, and the
-module with the files it reads, compressed and in parts that any static host serves.
-The pages of a site share the module. The project needs Bonito, Whisk, WhiskHost and
-WhiskBonito next to what the apps use.
+The site is built from outside:
+
+```sh
+julia --project -e 'using Whisk; Whisk.export_site("app.jl", "site")'
+```
+
+writes `site/`: a page for every route, the loader, and the module with the files it
+reads, compressed and in parts that any static host serves. The pages of a site share
+the module. The project needs Bonito and Whisk next to what the app uses; Bonito with its page
+connection, which is not released yet.
 [examples/makie-app](examples/makie-app) is this with a few more widgets
 (online at <https://simondanisch.github.io/Whisk.jl/app/>), and
 [examples/bonito](examples/bonito) an app without a figure.
 
-- **It is Bonito's export.** Nothing of Bonito is replaced: the export arrives where
-  Bonito writes a page for a session with this connection, and the module goes to the
-  folder of the export's asset server. So far that has to be a folder: a module of
-  some hundred MB is not written into an HTML file.
+You can also call Bonito's exporter from the app's Julia file:
+
+```julia
+using Bonito, Whisk
+
+app = App() do session
+    slider = Slider(1:10)
+    DOM.div(slider, map(x -> "Squared: " * string(x^2), session, slider.value))
+end
+
+Bonito.export_static("site", app; connection = WASMSession())
+```
+
+`WASMSession("app.jl")` uses a separate source file returning an `App` or `Routes`.
+The browser recreates the app from that source. Whisk bundles source files included
+by literal paths under the app directory. Supply other files opened by Julia with
+`WASMSession(; files = ["local.csv" => "/data/local.csv"])`. The callback code runs
+with Whisk's runtime and its supported libraries.
+
+The portable exporter compiles package images in wasm and links them into the
+published module. It uses the same Julia 1.12 bootstrap on Linux, macOS and Windows.
+For a development build, pass `WASMSession(; bootstrap = "/path/to/bootstrap")` or
+set `WHISK_BOOTSTRAP_DIR`. The bootstrap is prepared from a Linux x86-64 kernel build
+with standard-library images using `Whisk.prepare_bootstrap`.
+
+- **Everything interactive runs in the page.** Observables and the Julia code that
+  reacts to them run in the module: when a slider moves, the page computes and draws
+  the answer, with no server behind it.
 - **The script is the program.** It is read once more while the module is built, into
   a package of its own, so what it computes at top level is computed then and is part
-  of the module. That is why a site has to be exported from a file, why a script
-  exports one site, and why it should do nothing after the export that a build should
-  not do.
+  of the module. It should not do at top level what a build should not do.
 - **Nothing is recorded and nothing is listed.** Bonito's export without Julia
   (`record_states`) stores what the page shows for every state of every widget. Here
-  the page computes: the build opens the app natively with a page that is not there,
-  moves every slider to a few places, chooses every option of a dropdown, presses the
-  buttons, and takes the mouse to every figure (`WhiskBonito.interact`). Julia records
-  what it compiles for that, and the same methods are compiled into the module. What
-  an app computes from several widgets together needs no combination of their states:
-  one run of the code compiles it. A part of the page that only appears when a widget
-  is operated (an observable that shows it) is operated when it appears. An app that
-  calls `record_states` works unchanged.
+  the page computes: the build serves every app natively to a page that is not there,
+  with Bonito's own precompile workload (`Bonito.serve_workload`). It moves every
+  slider to a few places, chooses every option of a dropdown and presses the buttons,
+  and what a package puts into the page plays the page's part for it: WGLMakie shows
+  its figures and takes the mouse to them. Julia records what it compiles for that, and
+  the same methods are compiled into the module. What an app computes from several
+  widgets together needs no combination of their states: one run of the code compiles
+  it. An app that calls `record_states` works unchanged.
 - **The page starts where the build stopped.** Most of what such a page does before
   it shows anything is loading the app's packages, seconds with Makie, in every visit.
   The build does that once: it runs the module in node up to there and publishes the
   state it is in ([a snapshot](#starting-from-a-snapshot)), and the page continues from
-  it. The example's page arrives after 3.5 s that way, where it took 9 to 10. The build
-  needs node 26 on the `PATH` for it; `WhiskConnection(snapshot = false)` does without.
+  it. The example's page arrives after 3.5 s that way, where it took 9 to 10.
 - **The page is there at once.** Until Julia runs, a page is what Bonito exports
   without a connection: the app as a still copy, figures included. It is shown paled,
   with the progress of the download below it, and the app that Julia renders takes its
@@ -185,52 +215,28 @@ WhiskBonito next to what the apps use.
 - **Builds are incremental.** The first export of a project compiles every package the
   app loads to WebAssembly (a quarter of an hour with Makie); after that an export
   takes a minute or two, and each step says how long it took. An export that changes
-  nothing records, links, snapshots and compresses nothing again: the example takes
-  20 s then, 12 of them Julia loading Makie for the script itself. What is reused is kept in `Whisk.builddir()`, or where
-  `WhiskConnection(builddir = ...)` says.
+  nothing records, links, snapshots and compresses nothing again. What is reused is
+  kept in `Whisk.builddir()`, or where `builddir` says.
 - **What the build did not see is interpreted**, a branch that only some input takes,
-  for instance. `WhiskConnection(compiler = true)` puts Julia's compiler into the
-  pages for that, see [Compiling in the module](#compiling-in-the-module).
+  for instance. `compiler = true` puts Julia's compiler into the pages for that, see
+  [Compiling in the module](#compiling-in-the-module).
 
-- **An app that needs its page while it is built gets one.** Some apps ask their page
-  for answers: one that draws on a WebGPU device of the page cannot do anything
-  without them. `WhiskConnection(browser = true)` has the build operate the apps in a
-  page that is there: it serves them natively to a browser it starts and never shows
-  (ElectronCall has to be a package of the project), with the session and connection
-  they have in a module (`WhiskBonito.PageHost`). With Lava loaded, the GPU kernels
-  the apps needed there are compiled into the module as well, so that a page finds
-  them where it would compile each one itself.
-
-An app of a package can be served without the export: its module is built like the
-one of the notebook below, and its interactions are compiled by a precompile workload,
-`WhiskBonito.exercise(WhiskBonito.interact, app)`.
+A package whose app runs in a module has its interactions compiled by its own precompile
+workload, `Bonito.serve_workload(app)` in an environment where Bonito's `page_connection`
+is set, and its module is built like the one of the notebook below. What a package puts
+into a page that only does its work when the page says so (a figure that Julia sends
+once the page has reported the size of its canvas) plays its part in such a workload
+with `Bonito.register_page_player!`, as WGLMakie does.
 
 ### Figures of RayMakie
 
-This is work in progress, on development branches of the packages involved
-(RayMakie on Makie's `sd/raymakie-wgpu`, with Mantle, Lava and Hikari), and it has run
-in one setup only: Electron with WebGPU on one desktop GPU.
-
-```julia
-using Bonito, WhiskBonito, Makie, RayMakie
-
-app = App() do
-    fig = Figure()
-    lines!(Axis(fig[1, 1]), 0 .. 2pi, sin)                    # rasterized
-    mesh!(LScene(fig[1, 2]), Sphere(Point3f(0), 1f0))         # ray traced
-    DOM.div(RayMakie.WithConfig(fig))
-end
-
-Bonito.export_static("site", Routes("/" => app); connection = WhiskConnection(compiler = true, browser = true))
-```
-
-The figure is drawn by Julia in the page, on the GPU of whoever opens it: RayMakie
-renders on a WebGPU device of the page (Mantle), its kernels are Julia functions that
-Lava compiles to WGSL. What the build saw the figure need is in the module. A kernel
-it did not see is compiled in the page, by the module's own compiler and LLVM, which
-is why such a module is built with `compiler = true`. The module of this example is
-540 MB to download, and its first picture is there 25 s after the page was opened
-(on localhost).
+This is work in progress, on development branches of the packages involved (Makie,
+Mantle, Lava and Hikari), and it is being moved to the page connection above: [examples/raymakie](examples/raymakie) does not build on this
+branch yet. The figure is drawn by Julia in the page, on the GPU of whoever opens it:
+RayMakie renders on a WebGPU device of the page (Mantle), its kernels are Julia
+functions that Lava compiles to WGSL. A kernel the build did not see is compiled in the
+page, by the module's own compiler and LLVM, which is why such a module is built with
+`compiler = true`.
 
 ## Running code the module was not built with
 
@@ -343,14 +349,14 @@ loads, and calling its library raises an error unless the runtime has that libra
 Loading package images is work: Julia checks every method of an image against all that
 is loaded, and restores its types and method tables. A module with Makie spends three
 to five seconds on `using` before its program does anything, in every visit of the
-page. `Whisk.snapshot` runs the module once, in node, up to the end of a program you
-give it, and writes the state it is in then; a module that is started from that state
+page. `Whisk.snapshot` runs the module once, in Electron's Node (`Whisk.node()`), up to
+the end of a program you give it, and writes the state it is in then; a module that is started from that state
 continues there, without starting the runtime and without loading anything:
 
 ```julia
 wasm = Whisk.build(Whisk.kernel(), "out"; exports = ["whisk_eval", "malloc", "free"], trim = :no,
                    packages = ["MyProgram"])
-started = Whisk.snapshot(wasm, "using MyProgram")       # needs node 26 on the PATH
+started = Whisk.snapshot(wasm, "using MyProgram")
 names = Whisk.publish(started, "site")
 ```
 
@@ -370,8 +376,8 @@ each on their own (`publish` with `apart`), so that the loader can decompress se
 at a time, in workers, straight into the module's memory.
 
 Engines take a module of up to a gigabyte (V8), and a module with many packages is
-larger than that with its data, the package images. `snapshot` therefore gives node
-the module and its data apart (`Whisk.separate_data`): what is published is code and
+larger than that with its data, the package images. `snapshot` therefore gives the
+engine the module and its data apart (`Whisk.separate_data`): what is published is code and
 a memory either way, so such a module runs like any other.
 
 A snapshot can be taken where nothing is going on: no Julia task waits for anything,
@@ -426,7 +432,7 @@ are compiled into the package's image; without that, running all cells takes 17 
 
 Until Julia runs, the page is the notebook as a still copy, results and figures
 included: the build runs its cells natively and writes what Bonito exports without a
-connection, with the script that starts Julia (`WhiskBonito.write_page`). In the page,
+connection, with the script that starts Julia (`Whisk.write_page`). In the page,
 Julia runs the cells before it renders the notebook, so what takes the copy's place has
 the same results at the same places, and the reader stays where they had scrolled to.
 
@@ -510,16 +516,16 @@ Not available in a module yet:
 - engines without JavaScript Promise Integration (Safari) can only make plain calls
 
 A module needs a WebAssembly engine with memory64, exception handling and SIMD.
-The tests run on node 26.
+The tests run on the Node of Electron 38 (V8 14).
 
 ## Tests
 
 ```julia
-Pkg.test("Whisk")                  # needs node 26 on the PATH
+Pkg.test("Whisk")
 ```
 
-Each test compiles a program, runs it under node and compares the results with the
-same code run natively.
+Each test compiles a program, runs it under Electron's Node (`Whisk.node()`) and
+compares the results with the same code run natively.
 
 A page is checked in a browser engine, as a reader finds it: that Julia starts, that
 figures are drawn, that it answers its widgets, and for the notebook that it runs new
@@ -531,9 +537,9 @@ electron --ozone-platform=x11 test/app-page.cjs <directory or URL of an exported
 electron --ozone-platform=x11 examples/bonitobook/check.cjs <directory or URL of the notebook's page>
 ```
 
-`electron` is Electron 38, from its [release archive](https://github.com/electron/electron/releases)
-(its npm package does not install under node 26). The window is never shown; a machine
-without a display runs it under `xvfb-run`.
+`electron` is Electron 38, the one that comes with Whisk (`Whisk.Electron_jll.electron_path`)
+or from its [release archive](https://github.com/electron/electron/releases). The window
+is never shown; a machine without a display runs it under `xvfb-run`.
 
 A page can be opened in Firefox the same way, without a window and with a profile of its
 own: whether Julia starts and answers there, and in the notebook compiles and runs what

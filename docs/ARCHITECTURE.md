@@ -262,6 +262,41 @@ the method belongs to. A call that the native compiler makes part of a function
 defined in a notebook leaves no statement of its own; such calls are repeated at top
 level in the recorded notebook.
 
+## A site of Bonito apps (`src/site.jl`, `ext/WhiskBonitoExt`)
+
+`export_site(script, folder)` makes a static site of a plain Bonito app file: the Julia
+side of the apps runs in the page. Whisk itself does not depend on Bonito; the build is
+its Bonito extension, and Bonito comes from the script's project. The page side is
+Bonito's: with its preference `page_connection` set, a session's frontend is the page that
+hosts the module (`Bonito.PageConnection`), its messages go over the module's message
+channel, and its assets are object URLs (`Bonito.serve_page`, `Bonito.PageHost`).
+
+1. **The script is read natively.** Its last value is an `App` or `Routes`; the packages
+   it loads are what the site's program depends on.
+2. **Two packages are written** to the build directory: `WhiskApp` reads the script at
+   its top level, into a module of its own, and `WhiskAppCompiled` loads it and serves an
+   app to the page (`serve(route)`). They are built in an environment that is the
+   project's with these two and WhiskHost added, and with `page_connection` set, so every
+   package is compiled for sessions whose frontend is a page.
+3. **What the apps compile is recorded.** A process of that environment serves every app
+   to a page that is not there, with Bonito's own precompile workload
+   (`Bonito.serve_workload`): every widget is operated, and what a package puts into the
+   page plays its part (WGLMakie shows its figures). The methods Julia compiles on the
+   way (`observe_compilation`) become `precompile` statements in `WhiskAppCompiled`, and
+   so part of its image. A recording is kept while `WhiskApp` still has the compiled form
+   it left.
+4. **The module is built** with the packages, as in [Package images](#package-images-srcpackagesjl-srcfilesjl),
+   and run once up to `using WhiskAppCompiled` (`snapshot`, in Electron's Node). Its
+   memory, file system and the functions its host made are published; a page continues
+   from there instead of loading the packages.
+5. **The pages are written** by `Bonito.export_static`, with a connection
+   (`SiteConnection`) whose `Bonito.page_html` is `Whisk.write_page`: Bonito's export
+   without a connection (the app as a still copy, figures included), with the script that
+   starts the module (`boot.js`) as the first script of the page. It shows the copy paled
+   and the progress of the download, and the app that Julia renders takes its place.
+
+Each step says how long it took, and one whose inputs have not changed is not repeated.
+
 ## Versions and hosts
 
 Tied to the Julia version: the runtime sources and patch, the image format read in
@@ -289,8 +324,9 @@ Open points:
 - Tasks need JavaScript Promise Integration, which Safari lacks. The alternative
   there would be rewriting the module with Asyncify.
 - Interpreted code is slow, and generic library code specialized on a new function
-  or type is interpreted too. A JIT needs Julia's code generator and LLVM in wasm,
-  emitting position-independent side modules.
+  or type is interpreted too, unless the module has the compiler (`compiler = true`:
+  Julia's code generator and LLVM in wasm, each compiled function a small module of its
+  own that shares the memory and the table).
 - A C function made by `@cfunction` in interpreted code is never freed. For a named
   function that is one per use; `@cfunction($closure, ...)` makes one per closure.
 - The runtime's libuv error codes and `open` flags are those of a Linux host

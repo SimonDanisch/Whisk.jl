@@ -1,3 +1,11 @@
+["bootstrap-1.12.7"]
+git-tree-sha1 = "6ba295d3aa73f491f22d129d612dbfd0b8a87137"
+lazy = true
+
+    [["bootstrap-1.12.7".download]]
+    sha256 = "a36c2c517092afc62c8f153b5b48631d145161cc654a1bf857a9081e05b543d8"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/bootstrap-1.12.7-1/whisk-bootstrap-1.12.7.tar.gz"
+
 ["compiler-1.12.7"]
 git-tree-sha1 = "34378d68a99524d4613c56b156052a107fb5a830"
 lazy = true

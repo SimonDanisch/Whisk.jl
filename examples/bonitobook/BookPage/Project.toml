@@ -7,10 +7,10 @@ authors = ["Simon Danisch"]
 Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
 BonitoBook = "b416d416-7a6e-4336-8c1a-1f8a8cd59518"
 WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
-WhiskBonito = "edbca8c9-4684-4114-b9cc-a175013507c8"
+WhiskHost = "552f67b8-82bb-458d-9da7-509f644d7092"
 
 [sources]
-WhiskBonito = {path = "../../../lib/WhiskBonito"}
+WhiskHost = {path = "../../../lib/WhiskHost"}
 
 [compat]
 Bonito = "5"

@@ -1,17 +1,20 @@
-# A Bonito app with a Makie figure, exported as a page that needs no server: the Julia
-# side of the app, with Makie, runs in the page.
+# A Bonito app with a Makie figure, as a page that needs no server: the Julia side of the
+# app, with Makie, runs in the page. The file is a plain Bonito app; the site is built from
+# outside (with Julia's compiler in the page: what the build did not see is compiled there):
 #
-#     julia --project=<a project with Bonito, WGLMakie, Whisk and its lib/ packages> examples/makie-app/app.jl
+#     julia --project=<a project with Bonito, WGLMakie and Whisk> -e 'using Whisk;
+#         Whisk.export_site("examples/makie-app/app.jl", "examples/makie-app/site"; compiler = true)'
 #
-# writes the site to `site/` next to this file; serve that directory with any static
-# file server. The first build of a project compiles every package the app loads to
-# WebAssembly (about a quarter of an hour with Makie); later ones take a minute or two.
+# Serve `site/` with any static file server. The first build of a project compiles every
+# package the app loads to WebAssembly (about a quarter of an hour with Makie); later ones
+# take a minute or two.
 #
-# The build opens the app once without a page, moves every slider, chooses every option
-# and takes the mouse to the figure, and compiles what Julia compiled for that into the
-# module: there is nothing to record or to list.
+# The build serves the app once to a page that is not there, as Bonito's precompile
+# workload does: WGLMakie shows the figure and takes the mouse to it, every slider is moved
+# and every option chosen, and what Julia compiled for that is compiled into the module.
+# There is nothing to record or to list.
 
-using Bonito, WGLMakie, WhiskBonito
+using Bonito, WGLMakie
 
 # Top-level code runs when the page is built: the spiral is part of the page's module.
 const SPIRAL = [Point2f(cos(t) * t, sin(t) * t) for t in range(0, 12pi; length = 600)]
@@ -60,6 +63,3 @@ app = App(; title = "A Makie app without a server") do
             controls("marker size" => size, "colors" => colors, "turns" => turns),
             fig; class = "app")
 end
-
-# (with Julia's compiler in the page: what the build did not see is compiled there)
-Bonito.export_static(joinpath(@__DIR__, "site"), Routes("/" => app); connection = WhiskConnection(compiler = true))

@@ -11,34 +11,27 @@
 # precompiled. BookPage must not be loaded here either: what its image already holds
 # would not be compiled again, and so not be recorded.
 
-using Bonito, BonitoBook, WGLMakie, WhiskBonito
+using Bonito, BonitoBook, WGLMakie
 using BonitoBook: Components
-using WhiskBonito: Frontend, act
 
-# BonitoBook's own widgets, which the notebooks use, are operated as a reader does it:
-# what their page side sets is what Bonito's widgets of the same kind set. The page of
-# a slider also works out the value that belongs to its place, and reports it.
-function WhiskBonito.operate(frontend::Frontend, slider::Components.Slider; places::Int = 5)
-    count = length(slider.values[])
-    for index in unique(round.(Int, range(1, count; length = min(count, places))))
-        act(frontend, slider.index, index) || break
-        act(frontend, slider.value, slider.values[][index]) || break
+# BonitoBook's own widgets, which the notebooks use, are operated as a reader does it
+# (`Bonito.operate`): what their page side sets is what Bonito's widgets of the same kind
+# set. The page of a slider also works out the value that belongs to its place, and
+# reports it.
+function Bonito.operate(frontend::Bonito.WorkloadFrontend, slider::Components.Slider; places::Int = 5)
+    for index in Bonito.spread(collect(eachindex(slider.values[])), places)
+        frontend[slider.index] = index
+        frontend[slider.value] = slider.values[][index]
+        sleep(0.1)
     end
     return nothing
 end
-function WhiskBonito.operate(frontend::Frontend, dropdown::Components.Dropdown)
-    for index in eachindex(dropdown.options[])
-        act(frontend, dropdown.option_index, index) || break
-    end
-    return nothing
-end
-function WhiskBonito.operate(frontend::Frontend, checkbox::Components.Checkbox)
-    for value in (!checkbox.value[], checkbox.value[])
-        act(frontend, checkbox.value, value) || break
-    end
-    return nothing
-end
-WhiskBonito.operate(frontend::Frontend, button::Components.Button) = (act(frontend, button.value, true); nothing)
+Bonito.page_states(dropdown::Components.Dropdown) = dropdown.option_index => collect(eachindex(dropdown.options[]))
+Bonito.page_states(checkbox::Components.Checkbox) = checkbox.value => [!checkbox.value[], checkbox.value[]]
+Bonito.page_states(button::Components.Button) = button.value => [true]
+
+"Whether `x`, a global of a notebook's cells, is something a reader operates."
+operated(x) = Bonito.is_operated(x) || x isa Union{Components.Slider,Components.Dropdown,Components.Checkbox,Components.Button}
 
 """
 Wait until `book` has stopped watching its file for changes, which it does once the
@@ -54,31 +47,31 @@ end
     exercise_book(notebook; completions)
 
 Use the notebook the way its readers will, with a page that is not there
-(`WhiskBonito.exercise`): open it, run every cell, show its figures, operate them and
-the widgets it keeps in global variables (`WhiskBonito.operate`), let its animations
-run for a while, and ask for the `completions` of what a reader might type.
+(`Bonito.serve_workload`): open it, run every cell, let what the packages put into the
+page play their part (WGLMakie shows the figures and takes the mouse to them), operate
+the widgets the notebook keeps in global variables (`Bonito.operate`), let its
+animations run for a while, and ask for the `completions` of what a reader might type.
 
 The widgets of a notebook are made by its cells, long after its page was rendered, so
-they are not found in the page's DOM as those of an app are (`WhiskBonito.interact`).
-A cell's global variables are: widgets that are local to an `App() do` block are out
-of reach, which is why `workload.md` repeats such apps with their widgets in globals.
+they are not found in the page's DOM as those of an app are. A cell's global variables
+are: widgets that are local to an `App() do` block are out of reach, which is why
+`workload.md` repeats such apps with their widgets in globals.
 """
 function exercise_book(notebook::AbstractString;
                        completions = ("prin", "Base.ma", "xs.", "using LinearAl", "lines(xs; col", "sin(1"))
     book = BonitoBook.create_book(notebook)
     # as the page does it: the cells have run when it is rendered
     BonitoBook.run_all!(book)
-    exercise(App(() -> book; title = "workload")) do frontend
+    Bonito.serve_workload(App(() -> book; title = "workload")) do frontend
         # and as a reader does it, who runs them again in the page
         BonitoBook.run_all!(book)
-        figures = WhiskBonito.figures(frontend.session)
-        @info "workload: $(basename(notebook)) shows $(length(figures)) figures"
-        foreach(figure -> WhiskBonito.display_figure(frontend, figure), figures)
-        foreach(figure -> WhiskBonito.operate(frontend, figure), figures)
+        foreach(play -> play(frontend), Bonito.PAGE_PLAYERS)
         cells = book.runner.mod
         for name in names(cells; all = true)
+            isdefined(cells, name) || continue
             # the cells were evaluated after this function was compiled
-            isdefined(cells, name) && WhiskBonito.operate(frontend, Base.invokelatest(getglobal, cells, name))
+            value = Base.invokelatest(getglobal, cells, name)
+            operated(value) && Bonito.operate(frontend, value)
         end
         for text in completions
             BonitoBook.get_completions(text, lastindex(text), cells)
@@ -107,7 +100,7 @@ end
 
 Write `index.html` of the page in the directory `site`: the notebook as it is once its
 cells have run, which they do here, with what starts Julia in the page and runs
-`program` there (`WhiskBonito.write_page`). Until Julia has started, that is what a
+`program` there (`Whisk.write_page`). Until Julia has started, that is what a
 reader sees: the notebook with its results, which does not answer yet. `wasm`, `files`,
 `memory` and `made` are the names of the module's files in `site` (`Whisk.publish`).
 """
@@ -120,7 +113,7 @@ function write_book_page(site::AbstractString, notebook::AbstractString, program
         BonitoBook.run_all!(book)
         app = App(() -> book; title = first(splitext(basename(notebook))))
         open(joinpath(site, "index.html"), "w") do io
-            WhiskBonito.write_page(io, app, AssetFolder(site, site), WhiskBonito.ModuleFiles(wasm, files, from), program)
+            Whisk.write_page(io, app, AssetFolder(site, site), Whisk.ModuleFiles(wasm, files, from), program)
         end
         watching_ended(book)
     end

@@ -5,9 +5,9 @@
 """
     read_archive(path) -> Vector{Pair{String,Vector{UInt8}}}
 
-Members of an `ar` archive in file order, as `name => contents`. Handles the GNU
-long-name table LLVM uses for member names over 15 characters; symbol-table members
-are skipped.
+Members of an `ar` archive in file order, as `name => contents`. Handles both ways
+LLVM writes member names over 15 characters: the GNU long-name table (Linux, Windows)
+and BSD's name in front of the contents (macOS). Symbol-table members are skipped.
 """
 function read_archive(path::AbstractString)
     data = read(path)
@@ -24,9 +24,14 @@ function read_archive(path::AbstractString)
         size = parse(Int, strip(String(header[49:58])))
         body = pos + 60
         contents = data[body:body+size-1]
-        if rawname == "//"
+        if startswith(rawname, "#1/")
+            # BSD: the name is the first bytes of the member, padded with NULs
+            namelength = parse(Int, rawname[4:end])
+            name = rstrip(String(contents[1:namelength]), '\0')
+            startswith(name, "__.SYMDEF") || push!(members, name => contents[namelength+1:end])
+        elseif rawname == "//"
             longnames = contents
-        elseif rawname != "/" && rawname != "/SYM64/"
+        elseif !(rawname in ("/", "/SYM64/") || startswith(rawname, "__.SYMDEF"))
             push!(members, member_name(rawname, longnames) => contents)
         end
         pos = body + size + isodd(size)     # members are padded to even offsets

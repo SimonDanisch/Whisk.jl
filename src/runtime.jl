@@ -82,7 +82,8 @@ function compiler_object(runtime::Runtime)
         Whisk has no compiler for the runtime in $(runtime.dir) (Julia $(runtime.version)):
         a module of it runs code it was not built with in Julia's interpreter (leave out
         `compiler`). substrate/build-llvm.sh builds the compiler for a runtime.""")
-    is_built_here(runtime) && return joinpath(runtime.dir, "compiler", "compiler.o")
+    bundled = joinpath(runtime.dir, "compiler", "compiler.o")
+    isfile(bundled) && return bundled
     return joinpath(@artifact_str(compiler_artifact_name(runtime.version)), "compiler.o")
 end
 
@@ -152,6 +153,7 @@ Whether there is a compiler for `runtime` ([`compiler_object`](@ref)), so that m
 of it can be built with `compiler = true`.
 """
 function has_compiler(runtime::Runtime = Runtime())
+    isfile(joinpath(runtime.dir, "compiler", "compiler.o")) && return true
     is_built_here(runtime) && return isfile(joinpath(runtime.dir, "compiler", "compiler.o"))
     return compiler_artifact_name(runtime.version) in keys(TOML.parsefile(joinpath(pkgdir(Whisk), "Artifacts.toml")))
 end
@@ -182,11 +184,10 @@ The prebuilt runtime for the Julia release `release`, which `Artifacts.toml` nam
 downloaded the first time, and kept with Julia's other artifacts.
 """
 function prebuilt_runtime(release::VersionNumber)
-    Sys.islinux() && Sys.ARCH === :x86_64 || error("""
-        Whisk builds modules on Linux x86-64 only so far, and this is $(Sys.MACHINE).
-        An image carries numbers of the system it was compiled on (the flags of `open`,
-        error codes), and the prebuilt runtime speaks those of Linux x86-64. On Windows
-        that is WSL.""")
+    Sys.islinux() && Sys.ARCH === :x86_64 || @warn("""
+        Whisk is being ported to $(Sys.MACHINE): modules build, but an image carries numbers
+        of the system it was compiled on (the flags of `open`, error codes, Win32 calls),
+        and the prebuilt runtime speaks those of Linux x86-64 so far.""", maxlog = 1)
     name = artifact_name(release)
     prebuilt = keys(TOML.parsefile(joinpath(pkgdir(Whisk), "Artifacts.toml")))
     if !(name in prebuilt)

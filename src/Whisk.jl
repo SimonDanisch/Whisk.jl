@@ -24,6 +24,9 @@ module Whisk
 using LLVM, LLVM.IR, LLVM.Build, LLVM.Passes
 using LLVM.Interop
 using LLD_jll
+import Electron_jll
+import JSON
+import Pkg
 using Artifacts, LazyArtifacts
 import Tar
 import TOML
@@ -56,7 +59,9 @@ include("link.jl")
 include("files.jl")
 include("build.jl")
 include("hosting.jl")
+include("wasm_precompile.jl")
+include("site.jl")
 
-export build, publish
+export build, publish, WASMSession
 
 end # module Whisk

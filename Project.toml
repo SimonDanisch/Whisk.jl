@@ -5,10 +5,13 @@ authors = ["Simon Danisch"]
 
 [deps]
 Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
+Electron_jll = "a46fd3cf-b2b0-5367-b5a0-4facf7960654"
+JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 JuliaC = "acedd4c2-ced6-4a15-accc-2607eb759ba2"
 LLD_jll = "d55e3150-da41-5e91-b323-ecfd1eec6109"
 LLVM = "929cbde3-209d-540e-8aea-75f648917ca0"
 LazyArtifacts = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
+Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
 SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 Tar = "a4e569a6-e804-4fa4-b0f3-eef7a1d5b13e"
@@ -16,17 +19,19 @@ Zlib_jll = "83775a58-1f1d-513f-b197-d71354ab007a"
 
 [weakdeps]
 Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
-WhiskBonito = "edbca8c9-4684-4114-b9cc-a175013507c8"
 
 [extensions]
-WhiskBonitoExt = ["Bonito", "WhiskBonito"]
+WhiskBonitoExt = "Bonito"
 
 [compat]
 Artifacts = "1"
+Electron_jll = "38"
+JSON = "0.21, 1"
 Bonito = "5"
 JuliaC = "0.3.12"
 LLVM = "10.4"
 LazyArtifacts = "1"
+Pkg = "1"
 SHA = "0.7, 1"
 TOML = "1"
 Tar = "1"

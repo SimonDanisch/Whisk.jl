@@ -34,7 +34,7 @@ async function runCell(page, index, code) {
   await pause(0.4);
   page.click(x, y);
   await pause(0.3);
-  page.press('A', ['control']);
+  page.press('A', [process.platform === 'darwin' ? 'meta' : 'control']);
   await pause(0.2);
   await page.insert(code);
   await pause(1.5);

@@ -1,5 +1,6 @@
 // snapshot.mjs — start a Whisk module, run a program in it, and write what another
-// module needs to continue where that one stopped (`Whisk.snapshot` runs this in node):
+// module needs to continue where that one stopped (`Whisk.snapshot` runs this in node,
+// Electron's by default):
 //
 //   node snapshot.mjs <module.wasm> <files.tar> <function> <program> <prefix> [data]
 //
@@ -79,7 +80,7 @@ const data = dataPath && ((memory) => {
 });
 const julia = await instantiate(await WebAssembly.compile(wasm), { files, data });
 if (!julia.async) {
-  console.error('This node cannot run the module: it lacks JavaScript Promise Integration for WebAssembly (node 26 has it).');
+  console.error('This node cannot run the module: it lacks JavaScript Promise Integration for WebAssembly (node 26 and Electron 38 have it).');
   process.exit(1);
 }
 

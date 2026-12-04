@@ -27,23 +27,11 @@ jobs:
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.julia }}
-      # the tests run the modules they build: memory64, exception handling and
-      # JavaScript Promise Integration
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-buildpkg@v1
       # as a user runs them: the tests compare a module's results with native Julia's,
       # so native code is compiled with Julia's defaults
       - uses: julia-actions/julia-runtest@v1
         with:
-          coverage: false
-          check_bounds: auto
-      # WhiskBonito is a package of its own: an app's page as it is served, to a page
-      # that is not there and through the host of one that is
-      - uses: julia-actions/julia-runtest@v1
-        with:
-          project: lib/WhiskBonito
           coverage: false
           check_bounds: auto
