@@ -81,3 +81,27 @@ function package_compiler(output::AbstractString; build::Integer, version::Versi
                    download_info = [(url, sha256)], lazy = true, force = true)
     return archive
 end
+
+"""
+    package_bootstrap(output, directory; build, repository, artifacts_toml) -> archive
+
+Package the output of `Whisk.prepare_bootstrap` and bind it as the platform-neutral
+bootstrap artifact of its Julia release. Upload the archive to the corresponding
+`bootstrap-<release>-<build>` release alongside the other build artifacts.
+"""
+function package_bootstrap(output::AbstractString, directory::AbstractString; build::Integer,
+                           repository::AbstractString = "https://github.com/SimonDanisch/Whisk.jl",
+                           artifacts_toml::AbstractString = joinpath(pkgdir(Whisk), "Artifacts.toml"))
+    bootstrap = Whisk.portable_bootstrap(directory)
+    release = bootstrap.runtime.version
+    tree = create_artifact() do target
+        Whisk.copy_tree(path -> endswith(path, ".linked-from"), directory, target)
+        cp(joinpath(@__DIR__, "THIRD_PARTY.md"), joinpath(target, "THIRD_PARTY.md"); force = true)
+    end
+    archive = joinpath(mkpath(output), "whisk-bootstrap-$release.tar.gz")
+    sha256 = archive_artifact(tree, archive)
+    url = "$repository/releases/download/bootstrap-$release-$build/$(basename(archive))"
+    bind_artifact!(artifacts_toml, Whisk.bootstrap_artifact_name(release), tree;
+                   download_info = [(url, sha256)], lazy = true, force = true)
+    return archive
+end

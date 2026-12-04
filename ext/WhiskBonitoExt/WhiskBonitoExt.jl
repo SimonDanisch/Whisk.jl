@@ -290,11 +290,15 @@ function build_module(site::AbstractString, builddir::AbstractString, environmen
                     trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(Whisk.build_depot(builddir)),
                     project = environment, compiler)
     end
+    return publish_site_module(wasm, site; part_size, snapshot, initial = "using WhiskAppCompiled")
+end
+
+function publish_site_module(wasm, site; part_size, snapshot, initial)
     cp(Whisk.loader(), joinpath(site, "whisk.mjs"); force = true)
     # Most of what a page does before it shows its app is loading the apps' packages:
     # with a snapshot that is done here, once, and the pages continue from there.
     files = if snapshot
-        started = timed(() -> Whisk.snapshot(wasm, "using WhiskAppCompiled; GC.gc()"), "the module is run up to its snapshot")
+        started = timed(() -> Whisk.snapshot(wasm, initial * "\nGC.gc()"), "the module is run up to its snapshot")
         names = timed(() -> Whisk.publish(started, site; part_size), "the module is written to the site")
         ModuleFiles(names.wasm, names.files, (memory = names.memory, made = names.made))
     else
@@ -325,15 +329,16 @@ route_place(route::AbstractString, folder::AbstractString) =
     page_place(joinpath(folder, startswith(route, "/") ? route[2:end] : route), folder)
 
 """
-    SiteConnection(files, routes, snapshot)
+    SiteConnection(files, routes, program)
 
 What `Bonito.export_static` writes the pages of a site with (`Bonito.page_html` of its
 sessions): the module in the site's folder (`files`), and the route each place of the site
 serves (`routes`, place => route).
 """
-struct SiteConnection <: Bonito.FrontendConnection
+struct SiteConnection{F} <: Bonito.FrontendConnection
     files::ModuleFiles
     routes::Dict{String,String}
+    program::F
 end
 
 # Nobody is at the other end while a site is written: its pages get their Julia, and with
@@ -388,9 +393,7 @@ function Bonito.page_html(io::IO, session::Session{SiteConnection}, app::App; op
     assets = session.asset_server
     connection = session.connection
     route = connection.routes[page_place(assets.current_dir, assets.folder)]
-    # (every page continues from the same snapshot: its random numbers have to be its own)
-    load = connection.files.snapshot === nothing ? "using WhiskAppCompiled" : "import Random; Random.seed!()"
-    return Whisk.write_page(io, app, assets, connection.files, "$load; WhiskAppCompiled.serve($(repr(route)))"; options...)
+    return Whisk.write_page(io, app, assets, connection.files, connection.program(route); options...)
 end
 
 # --- the build ----------------------------------------------------------------------------
@@ -403,13 +406,19 @@ site_routes(site) = error("the last value of a site's script is an `App` or `Rou
 function Whisk.export_bonito_site(script::AbstractString, folder::AbstractString;
                                   project::AbstractString = Base.active_project(),
                                   builddir::AbstractString = Whisk.builddir(project), jobs::Integer = 3,
-                                  part_size::Integer = 20 * 2^20, compiler::Bool = false, snapshot::Bool = true)
+                                  part_size::Integer = 20 * 2^20, compiler::Bool = false, snapshot::Bool = true,
+                                  bootstrap::Union{Nothing,AbstractString} = nothing)
     builddir = mkpath(abspath(builddir))
     site = mkpath(folder)
     # the script, natively: its apps make the still copies of the pages, and what it loads
     # is what its program depends on
     before = Set(keys(Base.loaded_modules))
-    routes = site_routes(timed(() -> Base.include(Module(:WhiskSite), script), "the script is read"))
+    scope = Module(:WhiskSite)
+    Core.eval(scope, :(include(file) = Base.include(@__MODULE__, file)))
+    routes = site_routes(timed(() -> Base.include(scope, script), "the script is read"))
+    if bootstrap !== nothing || !Sys.islinux() || Sys.ARCH !== :x86_64
+        return export_wasm_app(site, routes, script; project, builddir, jobs, part_size, compiler, snapshot, bootstrap)
+    end
     loaded = union!(named_packages(script), String[id.name for id in setdiff(keys(Base.loaded_modules), before)])
     packages = program_packages(builddir, script, project, loaded)
     environment = program_environment(builddir, project, packages)
@@ -417,10 +426,15 @@ function Whisk.export_bonito_site(script::AbstractString, folder::AbstractString
     record_workloads(builddir, environment, last(last(packages)))
     files = build_module(site, builddir, environment; jobs, part_size, compiler, snapshot)
     pages = Dict(route_place(route, site) => route for route in keys(routes.routes))
+    # Each reader continuing from the same snapshot needs their own random numbers.
+    load = files.snapshot === nothing ? "using WhiskAppCompiled" : "import Random; Random.seed!()"
+    program(route) = "$load; WhiskAppCompiled.serve($(repr(route)))"
     # (the script's packages were loaded after this function was called)
-    timed(() -> Base.invokelatest(Bonito.export_static, site, routes; connection = SiteConnection(files, pages)),
+    timed(() -> Base.invokelatest(Bonito.export_static, site, routes; connection = SiteConnection(files, pages, program)),
           "the pages are written")
     return files
 end
+
+include("wasm_export.jl")
 
 end # module WhiskBonitoExt

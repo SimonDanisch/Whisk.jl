@@ -5,6 +5,27 @@
 const BONITO = Base.PkgId(Base.UUID("824d6782-a2ef-11e9-3a09-e5662e0c26f8"), "Bonito")
 
 """
+    WASMSession([source]; options...)
+
+Build a static Bonito site that runs its Julia callbacks in the browser:
+`Bonito.export_static(folder, app; connection = Whisk.WASMSession())`.
+The app must be reproducible from Julia source. Use `source` for a file that returns
+the app or routes, or omit it when the file defining the app calls `export_static`.
+Use `files` to bundle pairs of host paths and absolute paths in the browser's
+filesystem. Use `packages` to name packages the source loads dynamically. The
+other options are `bootstrap`, `builddir`, `project`, `jobs`, `part_size`,
+`snapshot`, and `compiler`. Defaults include a snapshot and the Julia compiler.
+"""
+struct WASMSession{Options<:NamedTuple}
+    source::Union{Nothing,String}
+    options::Options
+end
+
+WASMSession(source::AbstractString; options...) = WASMSession(abspath(source), (; options...))
+WASMSession(; source::Union{Nothing,AbstractString} = nothing, options...) =
+    WASMSession(isnothing(source) ? nothing : abspath(source), (; options...))
+
+"""
     export_site(script, folder; compiler = false, snapshot = true, jobs = 3,
                 part_size = 20 * 2^20, builddir = nothing, project = Base.active_project())
 

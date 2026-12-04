@@ -16,7 +16,7 @@ const path = require('node:path');
 // In a Wayland session Electron would otherwise open its windows there, where a
 // picture of an offscreen window is answered once and then never again. The platform
 // is chosen before this script runs, so it has to be on the command line.
-if (app.commandLine.getSwitchValue('ozone-platform') !== 'x11') {
+if (process.platform === 'linux' && app.commandLine.getSwitchValue('ozone-platform') !== 'x11') {
   console.error('run this with `electron --ozone-platform=x11 <script> <page>`');
   app.exit(2);
 }
@@ -25,13 +25,23 @@ if (app.commandLine.getSwitchValue('ozone-platform') !== 'x11') {
 // from, which would otherwise pile up in the profile of whoever runs the check.
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'whisk-check-'));
 app.setPath('userData', profile);
-process.on('exit', () => fs.rmSync(profile, { recursive: true, force: true }));
+process.on('exit', () => {
+  try {
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+  } catch (error) {
+    if (error.code !== 'EPERM' && error.code !== 'EBUSY') throw error;
+  }
+});
 // (the browser's other processes write a few files into it while they end: what an
 // earlier check left that way goes now)
 for (const name of fs.readdirSync(os.tmpdir())) {
   const left = path.join(os.tmpdir(), name);
   if (name.startsWith('whisk-check-') && Date.now() - fs.statSync(left).mtimeMs > 3600e3) {
-    fs.rmSync(left, { recursive: true, force: true });
+    try {
+      fs.rmSync(left, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      if (error.code !== 'EPERM' && error.code !== 'EBUSY') throw error;
+    }
   }
 }
 app.commandLine.appendSwitch('use-angle', 'swiftshader');

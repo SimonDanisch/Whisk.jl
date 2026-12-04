@@ -155,7 +155,8 @@ export class FileSystem {
     const file = this.lookup(path);
     if (file === undefined) throw new FileError(ERRNO.NOENT, path);
     if (file.entries) throw new FileError(ERRNO.ISDIR, path);
-    return file.data.subarray(0, file.size);
+    const bytes = file.data.subarray(0, file.size);
+    return file.shared ? new Uint8Array(bytes) : bytes;
   }
 
   /** Whether something exists at `path`. */
@@ -166,13 +167,15 @@ export class FileSystem {
   /**
    * Unpack a tar archive (uncompressed; ustar with pax or GNU long names) into the
    * directory `prefix`. Entries other than files and directories are skipped.
+   * With `shareContents`, keep views of the archive and copy a file when Julia writes
+   * to it. The caller must keep the archive bytes unchanged.
    *
    * The files get the modification time of one second after 1970, whatever the archive
    * says. Julia's cache files record the modification time of the sources they were
    * compiled from, which an archive made on another machine cannot reproduce; that
    * one time Julia accepts for any source file (it is what the Nix store gives its files).
    */
-  unpack(archive, prefix = '/') {
+  unpack(archive, prefix = '/', { shareContents = false } = {}) {
     const text = new TextDecoder();
     const field = (offset, length) => {
       const bytes = archive.subarray(offset, offset + length);
@@ -197,7 +200,9 @@ export class FileSystem {
       } else if (type === '5') {
         this.mkdir(`${prefix}/${name}`);
       } else if (type === '0') {
-        this.writeFile(`${prefix}/${name}`, content.slice()).modified = ARCHIVE_TIME;
+        const file = this.writeFile(`${prefix}/${name}`, shareContents ? content : new Uint8Array(content));
+        file.modified = ARCHIVE_TIME;
+        if (shareContents) file.shared = true;
       }
       offset += 512 + Math.ceil(size / 512) * 512;
     }
@@ -319,8 +324,14 @@ function wasiImports(getMemory, output, files, environment, open) {
       const grown = new Uint8Array(Math.max(size, node.data.length * 2, 256));
       grown.set(node.data.subarray(0, node.size));
       node.data = grown;
+      node.shared = false;
     } else if (size < node.size) {
-      node.data.fill(0, size, node.size);
+      if (node.shared) {
+        node.data = new Uint8Array(node.data.subarray(0, size));
+        node.shared = false;
+      } else {
+        node.data.fill(0, size, node.size);
+      }
     }
     node.size = size;
     files.touch(node);
@@ -329,6 +340,10 @@ function wasiImports(getMemory, output, files, environment, open) {
     if (node.entries) throw new FileError(ERRNO.ISDIR);
     const total = sources.reduce((sum, source) => sum + source.length, 0);
     if (position + total > node.size) resize(node, position + total);
+    if (node.shared) {
+      node.data = new Uint8Array(node.data);
+      node.shared = false;
+    }
     let written = 0;
     for (const source of sources) {
       node.data.set(source, position + written);
@@ -725,10 +740,10 @@ function hostImports(host) {
       new WebAssembly.Instance(module, { env });
     },
   };
-  // Make what `step` says ([kind, arguments...]), and remember it.
+  // Make what `step` says ([kind, arguments...]), and remember it (for a snapshot).
   host.make = (step) => {
     const result = make[step[0]](...step.slice(1));
-    host.made.push(step);
+    if (host.remember) host.made.push(step);
     return result;
   };
   const needsTable = (what) => {
@@ -784,7 +799,9 @@ function hostImports(host) {
     const { memory } = host.exports;
     try {
       const places = Array.from(new BigUint64Array(memory.buffer, Number(functions), Number(count)), String);
-      host.make(['load', new Uint8Array(memory.buffer, Number(bytes), Number(length)).slice(), places]);
+      // (a copy only if it is remembered: the engine compiles from a copy of its own)
+      const code = new Uint8Array(memory.buffer, Number(bytes), Number(length));
+      host.make(['load', host.remember ? code.slice() : code, places]);
       return 0;
     } catch (error) {
       console.error(`Code that Julia compiled could not be loaded: ${error}`);
@@ -1006,6 +1023,9 @@ function consoleOutput() {
  *        snapshot's `files`, unpacked), and `environment` is what it was then.
  *        `memory` may arrive in pieces, of `size` bytes in all, or be a function that
  *        fills the memory it is given (`beginDownload`).
+ * @param {boolean} [options.remember=true]  keep what the host makes for the module
+ *        (functions in its table, code Julia compiled at run time), which a snapshot
+ *        makes again. A module that is never snapshotted can skip keeping these records.
  * @returns {Promise<{instance: WebAssembly.Instance, exports: object, async: object,
  *        memory: WebAssembly.Memory, files: FileSystem, wake: Function}>}
  *   `exports` are the module's functions as plain calls: fastest, but such a call
@@ -1025,7 +1045,7 @@ function consoleOutput() {
  */
 export async function instantiate(wasm, options = {}) {
   const { output = consoleOutput(), files = new FileSystem(), environment = {}, env = {}, init = true,
-          onmessage = () => {} } = options;
+          onmessage = () => {}, remember = true } = options;
   const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
   let memory;
   files.mkdir('/tmp');                 // Julia's tempdir(), which it expects to exist
@@ -1036,7 +1056,7 @@ export async function instantiate(wasm, options = {}) {
     if (imp.module === 'wasi_snapshot_preview1' && !(imp.name in wasi))
       wasi[imp.name] = () => ERRNO.NOSYS;
   }
-  const host = { call: null, suspended: new Map(), wake: null, start: null, exports: null, onmessage, made: [] };
+  const host = { call: null, suspended: new Map(), wake: null, start: null, exports: null, onmessage, made: [], remember };
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: wasi, whisk: hostImports(host), env,
   });
@@ -1060,6 +1080,7 @@ export async function instantiate(wasm, options = {}) {
     if (init) exports.ijl_init_with_image_handle(0n);
   }
   const snapshot = () => {
+    if (!remember) throw new Error('this module does not remember what the host made for it (remember: false)');
     if (host.call) throw new Error('a snapshot can only be taken between calls');
     if (host.suspended.size > 0)
       throw new Error(`${host.suspended.size} Julia tasks are waiting for something: their stacks cannot be part of a snapshot`);

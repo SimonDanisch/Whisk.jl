@@ -53,6 +53,21 @@ end
 read_name(io::IO) = String(read(io, read_leb(io)))
 read_value_types(io::IO) = Symbol[WASM_VALUE_TYPES[read(io, UInt8)] for _ in 1:read_leb(io)]
 
+function write_leb(io::IO, value::Integer)
+    while value >= 0x80
+        write(io, UInt8(value & 0x7f) | 0x80)
+        value >>>= 7
+    end
+    write(io, UInt8(value))
+    return nothing
+end
+
+function write_name(io::IO, name::AbstractString)
+    write_leb(io, ncodeunits(name))
+    write(io, name)
+    return nothing
+end
+
 "Skip the size limits of a table or memory."
 function skip_limits(io::IO)
     flags = read_leb(io)
@@ -184,4 +199,107 @@ function object_symbols(object::Vector{UInt8})
         end
     end
     return (; defined, weak, undefined)
+end
+
+"""
+    namespace_object(object, prefix)
+
+Rename the definitions and COMDAT groups of a relocatable wasm object so several
+package images can share a module. An image's shards must be linked together first.
+The partial link resolves the references between them. The remaining imports refer
+to the runtime and keep their names. Relocations continue to use the same symbol
+and section indices.
+"""
+function namespace_object(object::Vector{UInt8}, prefix::AbstractString)
+    is_wasm_object(object) || throw(ArgumentError("not a WebAssembly object file"))
+    source, output = IOBuffer(object), IOBuffer()
+    write(output, read(source, 8))
+    found = false
+    while !eof(source)
+        kind = read(source, UInt8)
+        size = Int(read_leb(source))
+        first = position(source) + 1
+        last = first + size - 1
+        payload = @view object[first:last]
+        skip(source, size)
+        section = IOBuffer(payload)
+        if kind == 0x00 && read_name(section) == "linking"
+            payload = namespace_linking_section(section, prefix)
+            found = true
+        end
+        write(output, kind)
+        write_leb(output, length(payload))
+        write(output, payload)
+    end
+    found || error("the WebAssembly object has no linking metadata")
+    return take!(output)
+end
+
+function namespace_linking_section(section::IO, prefix::AbstractString)
+    read_leb(section) == 2 || error("unsupported wasm linking metadata version")
+    result = IOBuffer()
+    write_name(result, "linking")
+    write_leb(result, 2)
+    while !eof(section)
+        subsection = read(section, UInt8)
+        payload = read(section, read_leb(section))
+        if subsection == 0x08             # WASM_SYMBOL_TABLE
+            payload = namespace_symbols(IOBuffer(payload), prefix)
+        elseif subsection == 0x07         # WASM_COMDAT_INFO
+            payload = namespace_comdats(IOBuffer(payload), prefix)
+        end
+        write(result, subsection)
+        write_leb(result, length(payload))
+        write(result, payload)
+    end
+    return take!(result)
+end
+
+function namespace_symbols(symbols::IO, prefix::AbstractString)
+    result = IOBuffer()
+    count = read_leb(symbols)
+    write_leb(result, count)
+    for _ in 1:count
+        kind = read(symbols, UInt8)
+        flags = read_leb(symbols)
+        write(result, kind)
+        write_leb(result, flags)
+        defined = flags & SYMBOL_UNDEFINED == 0
+        renamed = defined && flags & SYMBOL_LOCAL == 0
+        if kind == SYMBOL_DATA
+            name = read_name(symbols)
+            write_name(result, renamed ? prefix * name : name)
+            if defined
+                for _ in 1:3             # segment, offset, size
+                    write_leb(result, read_leb(symbols))
+                end
+            end
+        else
+            write_leb(result, read_leb(symbols))    # element or section index
+            if kind != SYMBOL_SECTION && (defined || flags & SYMBOL_EXPLICIT_NAME != 0)
+                name = read_name(symbols)
+                # The wasm backend emits a weak tag for C's longjmp. All images must
+                # raise the same tag for the runtime's handlers to catch it.
+                write_name(result, renamed && name != "__c_longjmp" ? prefix * name : name)
+            end
+        end
+    end
+    return take!(result)
+end
+
+function namespace_comdats(comdats::IO, prefix::AbstractString)
+    result = IOBuffer()
+    count = read_leb(comdats)
+    write_leb(result, count)
+    for _ in 1:count
+        write_name(result, prefix * read_name(comdats))
+        write_leb(result, read_leb(comdats))         # flags
+        entries = read_leb(comdats)
+        write_leb(result, entries)
+        for _ in 1:entries
+            write(result, read(comdats, UInt8))     # kind
+            write_leb(result, read_leb(comdats))    # index
+        end
+    end
+    return take!(result)
 end

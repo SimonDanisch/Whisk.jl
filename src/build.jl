@@ -1,7 +1,7 @@
 """
     build(userfile, outdir; exports = String[], warmup = "", trim = :unsafe, optlevel = 3,
           debuginfo = false, jobs = Threads.nthreads(), packages = String[], files = String[],
-          compiler = false, project = Base.active_project(), target = WasmTarget(),
+          compiler = false, max_memory = nothing, project = Base.active_project(), target = WasmTarget(),
           runtime = Runtime()) -> wasm
 
 Compile the Julia program in `userfile` to `outdir/<name>.wasm`. The JavaScript that
@@ -16,7 +16,7 @@ dispatch is compiled into the module as well (see [`observe_dispatch`](@ref)); w
 it the module holds only what the compiler can prove reachable. For an untrimmed image
 (`trim = :no`), everything Julia compiles while running it is compiled into the module
 (see [`observe_compilation`](@ref)); whatever else runs there is interpreted.
-See [`emit_image`](@ref) for `trim` and `project`, and [`link`](@ref) for `debuginfo`.
+See [`emit_image`](@ref) for `trim` and `project`, and [`link`](@ref) for `debuginfo` and `max_memory`.
 
 At most `jobs` modules of the image are compiled at the same time. A code shard of an
 untrimmed image (`trim = :no`) takes about 1.5 GB while it is compiled.
@@ -44,6 +44,7 @@ function build(userfile::AbstractString, outdir::AbstractString;
                trim::Symbol = :unsafe, optlevel::Integer = 3, debuginfo::Bool = false,
                jobs::Integer = Threads.nthreads(), packages::AbstractVector{<:AbstractString} = String[],
                files::AbstractVector = String[], compiler::Bool = false,
+               max_memory::Union{Nothing,Integer} = nothing,
                project::Union{Nothing,AbstractString} = Base.active_project(),
                target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
     isempty(packages) || trim === :no ||
@@ -72,7 +73,7 @@ function build(userfile::AbstractString, outdir::AbstractString;
     # what loads the module, next to it
     write(joinpath(outdir, "whisk.mjs"), read(loader()))
     # an untrimmed image keeps the source of its methods, so what is not compiled can be interpreted
-    return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no, compiler, images)
+    return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no, compiler, images, max_memory)
 end
 
 """

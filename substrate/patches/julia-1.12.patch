@@ -88,18 +88,166 @@ diff -ruN julia-src.orig/src/aotcompile.cpp julia-src/src/aotcompile.cpp
          timers.optimize.stopTimer();
      }
  
-@@ -1925,6 +1940,10 @@
+@@ -1757,6 +1772,125 @@
+     gidxs_var->setDSOLocal(true);
+ }
+ 
++#ifdef __wasm__
++// --- shards compiled by other instances of the module ------------------------------------
++// A wasm module has no threads to compile the shards of an image on. With
++// WHISK_IMAGE_SHARD_DIR set, `add_output` writes, for a module it splits, what each of its
++// threads would start from: the serialized module (<dir>/<name>.bc) and the part of it that
++// shard i compiles (<dir>/<name>.<i>.partition, a line per global: its kind, its number or
++// whether it is kept, its name), and their count (<dir>/<name>.shards). Other instances of
++// the module compile them (`whisk_compile_shard`), and whoever runs those adds the objects
++// to the image's archive as the members "<name>#<i>.o".
++static void write_file(const Twine &path, StringRef content)
++{
++    std::error_code error;
++    raw_fd_ostream out(path.str(), error);
++    if (error)
++        report_fatal_error("cannot write " + path + ": " + error.message());
++    out << content;
++}
++
++static void write_shards(StringRef dir, StringRef name, ArrayRef<char> serialized, ArrayRef<Partition> partitions)
++{
++    write_file(dir + "/" + name + ".bc", StringRef(serialized.data(), serialized.size()));
++    for (size_t i = 0; i < partitions.size(); i++) {
++        std::string text;
++        raw_string_ostream out(text);
++        for (auto &global : partitions[i].globals)
++            out << "g\t" << (global.second ? 1 : 0) << "\t" << global.first() << "\n";
++        for (auto &fvar : partitions[i].fvars)
++            out << "f\t" << fvar.second << "\t" << fvar.first() << "\n";
++        for (auto &gvar : partitions[i].gvars)
++            out << "v\t" << gvar.second << "\t" << gvar.first() << "\n";
++        write_file(dir + "/" + name + "." + Twine(i) + ".partition", out.str());
++    }
++    write_file(dir + "/" + name + ".shards", std::to_string(partitions.size()));
++}
++
++static Partition read_partition(const Twine &path)
++{
++    auto buffer = MemoryBuffer::getFile(path);
++    if (!buffer)
++        report_fatal_error("cannot read " + path + ": " + buffer.getError().message());
++    Partition partition;
++    partition.weight = 0;
++    SmallVector<StringRef, 0> lines;
++    (*buffer)->getBuffer().split(lines, '\n', -1, false);
++    for (StringRef line : lines) {
++        auto [kind, rest] = line.split('\t');
++        auto [number, name] = rest.split('\t');
++        unsigned value = 0;
++        number.getAsInteger(10, value);
++        if (kind == "g")
++            partition.globals[name] = value != 0;
++        else if (kind == "f")
++            partition.fvars[name] = value;
++        else
++            partition.gvars[name] = value;
++    }
++    return partition;
++}
++
++// What a thread of `add_output` does with its shard, in an instance of its own: from the
++// files of write_shards to the object <dir>/<name>#<index>.o.
++static void compile_shard(const std::string &dir, const std::string &name, int index)
++{
++    std::string base = dir + "/" + name;
++    auto bitcode = MemoryBuffer::getFile(base + ".bc");
++    if (!bitcode)
++        report_fatal_error(Twine("cannot read ") + base + ".bc: " + bitcode.getError().message());
++    Partition partition = read_partition(base + "." + Twine(index) + ".partition");
++    ShardTimers timers;
++    timers.name = "shard_" + std::to_string(index);
++    timers.desc = "Timings for " + name + " module shard " + std::to_string(index);
++    timers.deserialize.init("deserialize", "Deserialize module");
++    timers.materialize.init("materialize", "Materialize declarations");
++    timers.construct.init("construct", "Construct partitioned definitions");
++    timers.optimize.init("optimize", "Optimize shard");
++    timers.obj.init("obj", "Emit object file");
++    LLVMContext ctx;
++    ctx.setDiscardValueNames(true);
++    timers.deserialize.startTimer();
++    auto M = cantFail(getLazyBitcodeModule((*bitcode)->getMemBufferRef(), ctx), "Error loading module");
++    timers.deserialize.stopTimer();
++    timers.materialize.startTimer();
++    materializePreserved(*M, partition);
++    timers.materialize.stopTimer();
++    timers.construct.startTimer();
++    std::string suffix = "_" + std::to_string(index);
++    construct_vars(*M, partition, suffix);
++    M->setModuleFlag(Module::Error, "julia.mv.suffix", MDString::get(M->getContext(), suffix));
++    DIFile *topfile = DIFile::get(M->getContext(), "julia#" + std::to_string(index), ".");
++    for (DICompileUnit *CU : M->debug_compile_units())
++        CU->replaceOperandWith(0, topfile);
++    timers.construct.stopTimer();
++    // the target machine of jl_dump_native for a wasm triple
++    std::unique_ptr<TargetMachine> TM(jl_ExecutionEngine->getTarget().createTargetMachine(
++        M->getTargetTriple(), jl_ExecutionEngine->getTargetCPU(), jl_ExecutionEngine->getTargetFeatureString(),
++        jl_ExecutionEngine->getTargetOptions(), std::nullopt, CodeModel::Small, CodeGenOptLevel::Aggressive));
++    fixupTM(*TM);
++    AOTOutputs out = add_output_impl(*M, *TM, timers, false, false, true, false);
++    write_file(base + "#" + Twine(index) + ".o", StringRef(out.obj.data(), out.obj.size()));
++    if (getenv("JULIA_IMAGE_TIMINGS") != nullptr)
++        timers.print(dbgs(), true);
++}
++
++struct CompileShardCall {
++    const char *dir, *name;
++    int index;
++};
++extern "C" void whisk_on_compiler_stack(void (*body)(void*), void *data);
++// (called by the runtime's whisk_compile_shard, src/whisk_codegen.c)
++extern "C" void whisk_compile_shard_impl(const char *dir, const char *name, int index)
++{
++    CompileShardCall call{dir, name, index};
++    whisk_on_compiler_stack([](void *data) {
++        auto &c = *(CompileShardCall*)data;
++        compile_shard(c.dir, c.name, c.index);
++    }, &call);
++}
++#endif
++
+ extern "C" void lambda_trampoline(void* arg) {
+     std::function<void()>* func = static_cast<std::function<void()>*>(arg);
+     (*func)();
+@@ -1853,6 +1987,16 @@
+     // Don't need M anymore, since we'll only read from serialized from now on
+     module_released(M);
+ 
++#ifdef __wasm__
++    // (no threads: other instances compile the shards, see write_shards; the outputs stay
++    // empty, and the archive has no members for them)
++    write_shards(getenv("WHISK_IMAGE_SHARD_DIR"), name, serialized, partitions);
++    if (report_timings) {
++        timer_group.print(dbgs(), true);
++    }
++    return outputs;
++#endif
++
+     output_timer.startTimer();
+ 
+     // Start all of the worker threads
+@@ -1925,6 +2069,15 @@
  
  extern int jl_is_timing_passes;
  static unsigned compute_image_thread_count(const ModuleInfo &info) {
 +#ifdef __wasm__
-+    // (a wasm module has one thread)
-+    return 1;
++    // A wasm module has one thread. The shards of an image can be compiled by other
++    // instances of the module instead, if whoever runs this one asks for it: then at
++    // most WHISK_IMAGE_SHARDS, for a module as large as Julia would split natively.
++    const char *shards = getenv("WHISK_IMAGE_SHARDS");
++    if (shards == nullptr || getenv("WHISK_IMAGE_SHARD_DIR") == nullptr || info.weight < 1000)
++        return 1;
++    return std::max(1ul, std::min<unsigned long>(strtoul(shards, nullptr, 10), info.globals / 100));
 +#endif
      // 32-bit systems are very memory-constrained
  #ifdef _P32
      LLVM_DEBUG(dbgs() << "32-bit systems are restricted to a single thread\n");
-@@ -1983,6 +2002,41 @@
+@@ -1983,6 +2136,41 @@
  
  jl_emission_params_t default_emission_params = { 1 };
  
@@ -141,7 +289,7 @@ diff -ruN julia-src.orig/src/aotcompile.cpp julia-src/src/aotcompile.cpp
  // takes the running content that has collected in the shadow module and dump it to disk
  // this builds the object file portion of the sysimage files for fast startup
  extern "C" JL_DLLEXPORT_CODEGEN
-@@ -1991,6 +2045,7 @@
+@@ -1991,6 +2179,7 @@
          const char *asm_fname,
          ios_t *z, ios_t *s,
          jl_emission_params_t *params)
@@ -149,6 +297,30 @@ diff -ruN julia-src.orig/src/aotcompile.cpp julia-src/src/aotcompile.cpp
  {
      JL_TIMING(NATIVE_AOT, NATIVE_Dump);
      jl_native_code_desc_t *data = (jl_native_code_desc_t*)native_code;
+@@ -2302,6 +2491,14 @@
+ 
+     {
+         JL_TIMING(NATIVE_AOT, NATIVE_Write);
++        // wasm: a shard that another instance compiles has no output here (write_shards)
++        auto compiled_elsewhere = [](StringRef buffer) {
++#ifdef __wasm__
++            return buffer.empty();
++#else
++            return false;
++#endif
++        };
+ 
+         object::Archive::Kind Kind = getDefaultForHost(TheTriple);
+ #if JL_LLVM_VERSION >= 180000
+@@ -2325,6 +2522,8 @@
+             buffers.push_back(StringRef(sysimg_outputs[0].field.data(), sysimg_outputs[0].field.size())); \
+         } \
+         for (size_t i = 0; i < filenames.size(); i++) { \
++            if (compiled_elsewhere(buffers[i])) \
++                continue; \
+             archive.push_back(NewArchiveMember(MemoryBufferRef(buffers[i], filenames[i]))); \
+         } \
+         handleAllErrors(writeArchive(fname, archive, WritingMode, Kind, true, false), reportWriterError); \
 diff -ruN julia-src.orig/src/ccall.cpp julia-src/src/ccall.cpp
 --- a/src/ccall.cpp
 +++ b/src/ccall.cpp

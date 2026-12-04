@@ -82,7 +82,8 @@ function compiler_object(runtime::Runtime)
         Whisk has no compiler for the runtime in $(runtime.dir) (Julia $(runtime.version)):
         a module of it runs code it was not built with in Julia's interpreter (leave out
         `compiler`). substrate/build-llvm.sh builds the compiler for a runtime.""")
-    is_built_here(runtime) && return joinpath(runtime.dir, "compiler", "compiler.o")
+    bundled = joinpath(runtime.dir, "compiler", "compiler.o")
+    isfile(bundled) && return bundled
     return joinpath(@artifact_str(compiler_artifact_name(runtime.version)), "compiler.o")
 end
 
@@ -152,6 +153,7 @@ Whether there is a compiler for `runtime` ([`compiler_object`](@ref)), so that m
 of it can be built with `compiler = true`.
 """
 function has_compiler(runtime::Runtime = Runtime())
+    isfile(joinpath(runtime.dir, "compiler", "compiler.o")) && return true
     is_built_here(runtime) && return isfile(joinpath(runtime.dir, "compiler", "compiler.o"))
     return compiler_artifact_name(runtime.version) in keys(TOML.parsefile(joinpath(pkgdir(Whisk), "Artifacts.toml")))
 end

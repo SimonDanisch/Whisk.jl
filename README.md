@@ -162,6 +162,31 @@ connection, which is not released yet.
 (online at <https://simondanisch.github.io/Whisk.jl/app/>), and
 [examples/bonito](examples/bonito) an app without a figure.
 
+You can also call Bonito's exporter from the app's Julia file:
+
+```julia
+using Bonito, Whisk
+
+app = App() do session
+    slider = Slider(1:10)
+    DOM.div(slider, map(x -> "Squared: " * string(x^2), session, slider.value))
+end
+
+Bonito.export_static("site", app; connection = WASMSession())
+```
+
+`WASMSession("app.jl")` uses a separate source file returning an `App` or `Routes`.
+The browser recreates the app from that source. Whisk bundles source files included
+by literal paths under the app directory. Supply other files opened by Julia with
+`WASMSession(; files = ["local.csv" => "/data/local.csv"])`. The callback code runs
+with Whisk's runtime and its supported libraries.
+
+The portable exporter compiles package images in wasm and links them into the
+published module. It uses the same Julia 1.12 bootstrap on Linux, macOS and Windows.
+For a development build, pass `WASMSession(; bootstrap = "/path/to/bootstrap")` or
+set `WHISK_BOOTSTRAP_DIR`. The bootstrap is prepared from a Linux x86-64 kernel build
+with standard-library images using `Whisk.prepare_bootstrap`.
+
 - **Everything interactive runs in the page.** Observables and the Julia code that
   reacts to them run in the module: when a slider moves, the page computes and draws
   the answer, with no server behind it.

@@ -566,10 +566,21 @@ extern "C" int whisk_load_image(const char *path, const char *const *names, void
                 defined.try_emplace(symbol.Info.Name, placement.addresses[i], p);
         }
     }
-    // what they refer to, and which objects' functions each one imports
+    // What they refer to, and which objects' functions each one calls. A function of
+    // another object that is only referred to by its address (a slot that
+    // `whisk_prepare_module` made for a call, an entry of an image's tables) is an import
+    // as well; the host gives an import whose slot is still empty a stand-in, which is
+    // never called. One that is called directly has to be loaded first.
     std::vector<DenseSet<size_t>> imports_from(placements.size());
     for (size_t p = 0; p < placements.size(); p++) {
         Placement &placement = *placements[p];
+        DenseSet<uint32_t> called;
+        for (const object::SectionRef &reference : placement.object.sections()) {
+            for (const wasm::WasmRelocation &relocation : placement.object.getWasmSection(reference).Relocations) {
+                if (relocation.Type == wasm::R_WASM_FUNCTION_INDEX_LEB || relocation.Type == wasm::R_WASM_FUNCTION_INDEX_I32)
+                    called.insert(relocation.Index);
+            }
+        }
         for (size_t i = 0; i < placement.symbols.size(); i++) {
             if (!placement.is_external(i))
                 continue;
@@ -577,7 +588,7 @@ extern "C" int whisk_load_image(const char *path, const char *const *names, void
             auto found = defined.find(symbol.Info.Name);
             if (found != defined.end()) {
                 placement.addresses[i] = found->second.first;
-                if (symbol.isTypeFunction() && found->second.second != p)
+                if (symbol.isTypeFunction() && found->second.second != p && called.contains(i))
                     imports_from[p].insert(found->second.second);
             }
             else if (const whisk_symbol_t *runtime = whisk_find_symbol(symbol.Info.Name.str().c_str())) {
@@ -609,7 +620,7 @@ extern "C" int whisk_load_image(const char *path, const char *const *names, void
         }
     }
     if (any_of(loaded, [](bool done) { return !done; }))
-        return fail("its objects import functions from each other in a cycle");
+        return fail("its objects call functions of each other in a cycle");
     for (size_t k = 0; k < count; k++) {
         auto found = defined.find(names[k]);
         addresses[k] = found == defined.end() ? nullptr : (void*)uintptr_t(found->second.first);
