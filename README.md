@@ -404,7 +404,7 @@ BonitoBook runtime. Ask about the Makie documentation to get a notebook with
 rendered Markdown and Julia cells you can edit and run. The Qwen model and Julia
 start when the page loads. The first visit downloads model weights from Hugging
 Face and the Julia runtime. The browser reuses the saved files on reload.
-The model has 32- and 64-lane WebGPU graphs that share the same weights and
+The model has 32-, 64-, and 128-lane WebGPU graphs that share the same weights and
 cached documentation. The page measures the GPU's subgroup width at startup.
 
 ```julia

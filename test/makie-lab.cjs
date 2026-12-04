@@ -11,18 +11,18 @@ run(async (page) => {
     const captures = await page.evaluate(`(async () => {
         const load = name => fetch(new URL("./model/" + name, location.href)).then(response => response.json());
         const base = await load("qwen.json");
-        const variant = base.adapter_variants.find(candidate => candidate.subgroup === 32);
-        const mac = variant && await load(variant.file);
-        return [base, mac].filter(Boolean).map(capture => ({
+        const variants = await Promise.all(base.adapter_variants.map(variant => load(variant.file)));
+        return [base, ...variants].map(capture => ({
             subgroup: capture.requirements.subgroup,
             text: capture.steps.find(step => step.name === "text").args,
         }));
     })()`);
-    const [base, mac] = captures;
+    const [base, ...variants] = captures;
     check(base.text.prefix_tokens > 0, "the model manifest has the Makie documentation prefix");
-    check(base.subgroup === 64 && mac?.subgroup === 32 && mac.text.prefix_tokens === base.text.prefix_tokens &&
-        mac.text.tokenizer.file === base.text.tokenizer.file,
-        "both subgroup widths use the same Makie documentation prefix and tokenizer");
+    check(base.subgroup === 64 && [32, 128].every(width => variants.some(variant => variant.subgroup === width)) &&
+        variants.every(variant => variant.text.prefix_tokens === base.text.prefix_tokens &&
+            variant.text.tokenizer.file === base.text.tokenizer.file),
+        "the 32-, 64-, and 128-lane graphs use the same Makie documentation prefix and tokenizer");
 
     check(await page.evaluate(`document.querySelector(".download-notice")?.textContent.includes("3.13 GB")`),
         "the first-download notice is visible");

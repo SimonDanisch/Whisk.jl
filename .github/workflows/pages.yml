@@ -75,6 +75,8 @@ jobs:
         with:
           node-version: 26
       - name: Install the example's packages
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: ${{ inputs.reuse_site_run && '0' || '1' }}
         run: julia --project=examples/bonitobook -e 'using Pkg; Pkg.instantiate()'
       - name: Download the previous Pages artifact
         if: inputs.reuse_site_run
@@ -114,8 +116,8 @@ jobs:
           curl --retry 3 -fsSL "$WEIGHTS_BASE/browser-assets.tar.gz" -o "$model_assets/browser-assets.tar.gz"
           echo "769b5b233d0ef95b20da571385f07e399f9b3c3bd718de1cf4caeda578f84667  $model_assets/browser-assets.tar.gz" | sha256sum -c
           tar -xzf "$model_assets/browser-assets.tar.gz" -C "$model_assets"
-          # The 32-lane graph reuses the weights and documentation state from this revision.
-          tar -xzf examples/makie-lab/qwen-sg32-overlay.tar.gz -C "$model_assets"
+          # The alternate graphs reuse the weights and documentation state from this revision.
+          tar -xzf examples/makie-lab/qwen-adapter-overlays.tar.gz -C "$model_assets"
           curl --retry 3 -fsSL "$EXECUTOR_URL" -o "$model_assets/mantle-executor.js"
           julia --project=examples/bonitobook examples/makie-lab/page.jl \
             site mantle-toolbox/DemoApp/web "$model_assets" "$model_assets/mantle-executor.js" "$WEIGHTS_BASE"
