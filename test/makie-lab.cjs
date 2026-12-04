@@ -61,12 +61,20 @@ run(async (page) => {
             cells[1].textContent.includes("sum(1:5)");
     })()`, 45), "the answer renders its Markdown and both editable Julia cells in BonitoBook")) return;
 
-    check(await page.evaluate(`![...document.querySelector("iframe").contentDocument.querySelectorAll(".cell-output-julia")]
-        .some(cell => cell.textContent.includes("45"))`), "the generated cells have not run automatically");
+    check(await page.evaluate(`(() => {
+        const doc = document.querySelector("iframe").contentDocument;
+        const editors = doc.querySelectorAll(".monaco-editor-div.language-julia");
+        return [...editors].every((editor, index) => {
+            const output = editor.closest(".bb-cell").querySelector(".cell-output-julia");
+            return output?.textContent.trim() !== ["45", "15"][index];
+        });
+    })()`), "the generated cells have not run automatically");
     await page.evaluate(`document.querySelector("iframe").contentDocument
         .querySelector(".monaco-editor-div.language-julia").closest(".bb-cell").querySelector(".run-cell").click()`);
-    check(await page.waitFor(`[...document.querySelector("iframe").contentDocument.querySelectorAll(".cell-output-julia")]
-        .some(cell => cell.textContent.trim() === "45")`, 30), "the reader can run a generated Julia cell");
+    check(await page.waitFor(`document.querySelector("iframe").contentDocument
+        .querySelector(".monaco-editor-div.language-julia").closest(".bb-cell")
+        .querySelector(".cell-output-julia")?.textContent.trim() === "45"`, 30),
+        "the reader can run a generated Julia cell");
 
     const partial = ["## Partial response", "", "```julia", "lines!("].join("\n");
     await page.evaluate(`document.getElementById("qwen").dispatchEvent(new CustomEvent("makie-lab-answer", {
