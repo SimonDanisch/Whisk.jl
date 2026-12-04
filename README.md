@@ -32,8 +32,10 @@ Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl")
 
 Whisk needs Julia 1.12.7 or 1.13.4 on Linux x86-64 and nothing else: no C compiler, no
 Emscripten, no node. The wasm build of Julia's runtime is downloaded the first time a
-module is built (5 MB), and the linker is the `lld` that comes with Julia. A module runs
-in Chrome and Edge from version 137 and in node 26. It needs 64-bit WebAssembly memory
+module is built (5 MB), and the linker is the `lld` that comes with Julia. Where a module
+runs outside a browser, for a [snapshot](#starting-from-a-snapshot) or the tests, it runs
+in the Node of Electron, which comes with Whisk as a package (`Electron_jll`). A module runs
+in Chrome and Edge from version 137, in node 26 and in Electron 38. It needs 64-bit WebAssembly memory
 and JavaScript Promise Integration. Firefox has both from version 153 on and starts
 the pages, but is not supported yet: a reader found it grinding to a halt there, and
 the pages say so in Firefox. Safari has neither.
@@ -154,7 +156,8 @@ julia --project -e 'using Whisk; Whisk.export_site("app.jl", "site")'
 
 writes `site/`: a page for every route, the loader, and the module with the files it
 reads, compressed and in parts that any static host serves. The pages of a site share
-the module. The project needs Bonito and Whisk next to what the app uses.
+the module. The project needs Bonito and Whisk next to what the app uses; Bonito with its page
+connection, which is not released yet.
 [examples/makie-app](examples/makie-app) is this with a few more widgets
 (online at <https://simondanisch.github.io/Whisk.jl/app/>), and
 [examples/bonito](examples/bonito) an app without a figure.
@@ -179,8 +182,7 @@ the module. The project needs Bonito and Whisk next to what the app uses.
   it shows anything is loading the app's packages, seconds with Makie, in every visit.
   The build does that once: it runs the module in node up to there and publishes the
   state it is in ([a snapshot](#starting-from-a-snapshot)), and the page continues from
-  it. The example's page arrives after 3.5 s that way, where it took 9 to 10. The build
-  needs node 26 on the `PATH` for it; `snapshot = false` does without.
+  it. The example's page arrives after 3.5 s that way, where it took 9 to 10.
 - **The page is there at once.** Until Julia runs, a page is what Bonito exports
   without a connection: the app as a still copy, figures included. It is shown paled,
   with the progress of the download below it, and the app that Julia renders takes its
@@ -203,9 +205,8 @@ with `Bonito.register_page_player!`, as WGLMakie does.
 
 ### Figures of RayMakie
 
-This is work in progress, on development branches of the packages involved (RayMakie
-on Makie's `sd/raymakie-wgpu`, with Mantle, Lava and Hikari), and it is being moved to
-the page connection above: [examples/raymakie](examples/raymakie) does not build on this
+This is work in progress, on development branches of the packages involved (Makie,
+Mantle, Lava and Hikari), and it is being moved to the page connection above: [examples/raymakie](examples/raymakie) does not build on this
 branch yet. The figure is drawn by Julia in the page, on the GPU of whoever opens it:
 RayMakie renders on a WebGPU device of the page (Mantle), its kernels are Julia
 functions that Lava compiles to WGSL. A kernel the build did not see is compiled in the
@@ -323,14 +324,14 @@ loads, and calling its library raises an error unless the runtime has that libra
 Loading package images is work: Julia checks every method of an image against all that
 is loaded, and restores its types and method tables. A module with Makie spends three
 to five seconds on `using` before its program does anything, in every visit of the
-page. `Whisk.snapshot` runs the module once, in node, up to the end of a program you
-give it, and writes the state it is in then; a module that is started from that state
+page. `Whisk.snapshot` runs the module once, in Electron's Node (`Whisk.node()`), up to
+the end of a program you give it, and writes the state it is in then; a module that is started from that state
 continues there, without starting the runtime and without loading anything:
 
 ```julia
 wasm = Whisk.build(Whisk.kernel(), "out"; exports = ["whisk_eval", "malloc", "free"], trim = :no,
                    packages = ["MyProgram"])
-started = Whisk.snapshot(wasm, "using MyProgram")       # needs node 26 on the PATH
+started = Whisk.snapshot(wasm, "using MyProgram")
 names = Whisk.publish(started, "site")
 ```
 
@@ -350,8 +351,8 @@ each on their own (`publish` with `apart`), so that the loader can decompress se
 at a time, in workers, straight into the module's memory.
 
 Engines take a module of up to a gigabyte (V8), and a module with many packages is
-larger than that with its data, the package images. `snapshot` therefore gives node
-the module and its data apart (`Whisk.separate_data`): what is published is code and
+larger than that with its data, the package images. `snapshot` therefore gives the
+engine the module and its data apart (`Whisk.separate_data`): what is published is code and
 a memory either way, so such a module runs like any other.
 
 A snapshot can be taken where nothing is going on: no Julia task waits for anything,
@@ -485,16 +486,16 @@ Not available in a module yet:
 - engines without JavaScript Promise Integration (Safari) can only make plain calls
 
 A module needs a WebAssembly engine with memory64, exception handling and SIMD.
-The tests run on node 26.
+The tests run on the Node of Electron 38 (V8 14).
 
 ## Tests
 
 ```julia
-Pkg.test("Whisk")                  # needs node 26 on the PATH
+Pkg.test("Whisk")
 ```
 
-Each test compiles a program, runs it under node and compares the results with the
-same code run natively.
+Each test compiles a program, runs it under Electron's Node (`Whisk.node()`) and
+compares the results with the same code run natively.
 
 A page is checked in a browser engine, as a reader finds it: that Julia starts, that
 figures are drawn, that it answers its widgets, and for the notebook that it runs new
@@ -506,9 +507,9 @@ electron --ozone-platform=x11 test/app-page.cjs <directory or URL of an exported
 electron --ozone-platform=x11 examples/bonitobook/check.cjs <directory or URL of the notebook's page>
 ```
 
-`electron` is Electron 38, from its [release archive](https://github.com/electron/electron/releases)
-(its npm package does not install under node 26). The window is never shown; a machine
-without a display runs it under `xvfb-run`.
+`electron` is Electron 38, the one that comes with Whisk (`Whisk.Electron_jll.electron_path`)
+or from its [release archive](https://github.com/electron/electron/releases). The window
+is never shown; a machine without a display runs it under `xvfb-run`.
 
 A page can be opened in Firefox the same way, without a window and with a profile of its
 own: whether Julia starts and answers there, and in the notebook compiles and runs what
