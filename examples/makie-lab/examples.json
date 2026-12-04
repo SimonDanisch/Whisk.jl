@@ -1,0 +1,26 @@
+[
+  {
+    "label": "Link two axes",
+    "question": "Which Makie function links only the horizontal limits of two axes? Reply with the Julia function call for ax1 and ax2 in one code block.",
+    "instruction": "Scroll over either plot to zoom. The other plot follows along the x-axis.",
+    "reference": "Axis reference",
+    "source": "https://docs.makie.org/stable/reference/blocks/axis#linking-axes",
+    "code": "using WGLMakie\n\nx = range(0, 8π; length=500)\nfig = Figure(size=(620, 420))\nax1 = Axis(fig[1, 1]; ylabel=\"Signal\")\nax2 = Axis(fig[2, 1]; xlabel=\"Time\", ylabel=\"Response\")\n\nlines!(ax1, x, sin.(x); color=:seagreen, linewidth=2.5)\nlines!(ax2, x, cos.(2 .* x); color=:mediumpurple3, linewidth=2.5)\nlinkxaxes!(ax1, ax2)\nfig"
+  },
+  {
+    "label": "Add a second series",
+    "question": "Which Makie function adds a line to an existing axis ax? Reply with the function call that uses ax, x, and y.",
+    "instruction": "Change a label or color in the cell and run it again.",
+    "reference": "Plot method signatures",
+    "source": "https://docs.makie.org/stable/explanations/plot_method_signatures",
+    "code": "using WGLMakie\n\nx = range(0, 2π; length=200)\nfig = Figure(size=(620, 380))\nax = Axis(fig[1, 1]; xlabel=\"Angle\", ylabel=\"Value\")\nlines!(ax, x, sin.(x); label=\"Sine\", color=:seagreen, linewidth=3)\nlines!(ax, x, cos.(x); label=\"Cosine\", color=:mediumpurple3, linewidth=3)\naxislegend(ax)\nfig"
+  },
+  {
+    "label": "Read a slider value",
+    "question": "In Makie, which property of a Slider is an Observable that changes when the slider moves? Answer in one sentence.",
+    "instruction": "Move the slider in the plot to change the frequency.",
+    "reference": "Observables documentation",
+    "source": "https://docs.makie.org/stable/explanations/observables",
+    "code": "using WGLMakie\n\nx = range(0, 2π; length=300)\nfig = Figure(size=(620, 400))\nax = Axis(fig[1, 1]; xlabel=\"Time\", ylabel=\"Signal\")\nfrequency = Slider(fig[2, 1]; range=0.5:0.1:5, startvalue=1)\ny = lift(f -> sin.(f .* x), frequency.value)\nlines!(ax, x, y; color=:seagreen, linewidth=3)\nfig"
+  }
+]

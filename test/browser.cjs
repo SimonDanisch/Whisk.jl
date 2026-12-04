@@ -149,7 +149,7 @@ class Page {
 }
 
 // Open the page at `target`, the directory of a built page or a URL, in a new window.
-async function openPage(target, { width = 1400, height = 1000 } = {}) {
+async function openPage(target, { width = 1400, height = 1000, route = "/" } = {}) {
   await app.whenReady();
   const server = /^https?:/.test(target) ? null : await serve(target);
   const window = new BrowserWindow({
@@ -172,7 +172,7 @@ async function openPage(target, { width = 1400, height = 1000 } = {}) {
   // a page that is not there says so with its status, not with an error
   window.webContents.on('did-navigate', (_event, url, status) => { page.status ??= status; });
   // not awaited: a page that hangs while it loads is the caller's to notice
-  window.loadURL(server ? server.url : target).catch((error) => { page.status ??= String(error); });
+  window.loadURL(server ? new URL(route, server.url).href : target).catch((error) => { page.status ??= String(error); });
   return page;
 }
 
@@ -221,8 +221,8 @@ function target() {
 
 // A main script's whole run: a failure of its own (a page that stops answering) is a
 // failed check like any other.
-async function run(checks) {
-  const page = await openPage(target());
+async function run(checks, options) {
+  const page = await openPage(target(), options);
   try {
     await page.waitFor(() => page.status !== undefined, 60);
     if (page.status !== 200) throw new Error(`the page could not be opened: ${page.status ?? 'no answer'}`);

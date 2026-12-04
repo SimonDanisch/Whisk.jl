@@ -1,8 +1,9 @@
 name: Demo site
 
-# Builds the pages of two examples and publishes them: the BonitoBook notebook
+# Builds and publishes the BonitoBook notebook
 # (examples/bonitobook) as https://simondanisch.github.io/Whisk.jl/bonitobook/, and
 # the exported Bonito app (examples/makie-app) as https://simondanisch.github.io/Whisk.jl/app/.
+# Makie Lab shares the BonitoBook runtime and loads its model weights from Hugging Face.
 # Only `main` is published: a pull request builds the site and keeps it as an artifact
 # of the run (`github-pages`), to download and look at.
 
@@ -15,6 +16,7 @@ on:
     paths:
       - 'examples/bonitobook/**'
       - 'examples/makie-app/**'
+      - 'examples/makie-lab/**'
       - 'lib/**'
       - 'src/**'
       - 'ext/**'
@@ -28,6 +30,7 @@ on:
     paths:
       - 'examples/bonitobook/**'
       - 'examples/makie-app/**'
+      - 'examples/makie-lab/**'
       - 'lib/**'
       - 'src/**'
       - 'ext/**'
@@ -51,6 +54,12 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SimonDanisch/MantleToolbox.jl
+          ref: 18226a262fcd90d2db455421462afee6d18c3d7b
+          path: mantle-toolbox
+          persist-credentials: false
       - uses: julia-actions/setup-julia@v2
         with:
           version: '1.12.7'
@@ -71,6 +80,19 @@ jobs:
             @time build_book_page("site/bonitobook"; builddir = Whisk.builddir(), compiler = true)'
           du -sh site/bonitobook
           ls -l site/bonitobook
+      - name: Export Makie Lab
+        env:
+          WEIGHTS_BASE: https://huggingface.co/SimSimDanDan/qwen3.5-2b-makie-lab/resolve/3d9235d97e82231e9a26bb5325ad659f229a1b77
+          EXECUTOR_URL: https://raw.githubusercontent.com/SimonDanisch/Mantle.jl/ee721e6520ad6a2380ef0de783eb0d490bf1b6bc/ext/MantleWebGPUExt/executor.js
+        run: |
+          model_assets="$RUNNER_TEMP/makie-lab-assets"
+          mkdir -p "$model_assets"
+          curl --retry 3 -fsSL "$WEIGHTS_BASE/browser-assets.tar.gz" -o "$model_assets/browser-assets.tar.gz"
+          echo "769b5b233d0ef95b20da571385f07e399f9b3c3bd718de1cf4caeda578f84667  $model_assets/browser-assets.tar.gz" | sha256sum -c
+          tar -xzf "$model_assets/browser-assets.tar.gz" -C "$model_assets"
+          curl --retry 3 -fsSL "$EXECUTOR_URL" -o "$model_assets/mantle-executor.js"
+          julia --project=examples/bonitobook examples/makie-lab/page.jl \
+            site mantle-toolbox/DemoApp/web "$model_assets" "$model_assets/mantle-executor.js" "$WEIGHTS_BASE"
       - name: Export the app
         run: |
           time julia --project=examples/bonitobook --threads=auto examples/makie-app/app.jl
@@ -86,7 +108,7 @@ jobs:
           printf '%s\n' '<!doctype html>' '<meta charset="utf-8">' '<title>Whisk</title>' \
             '<meta http-equiv="refresh" content="0; url=bonitobook/">' \
             '<a href="bonitobook/">Julia in your browser</a>' > site/index.html
-      # Both pages as a reader finds them, in a browser engine: a page that does not
+      # The pages as a reader finds them, in a browser engine: a page that does not
       # start Julia, draw its figures and answer is not published.
       - name: Check the pages in a browser
         run: |
@@ -96,6 +118,7 @@ jobs:
           electron="$RUNNER_TEMP/electron/electron"
           xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 examples/bonitobook/check.cjs site/bonitobook
           xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/app-page.cjs site/app
+          xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/makie-lab.cjs site
           # And in Firefox, which the runner has. Firefox is not supported yet (a reader found
           # the page grinding to a halt there), so this is reported and decides nothing.
           firefox --version

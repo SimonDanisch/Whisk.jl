@@ -393,6 +393,11 @@ there. It is online at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (27
 Chrome or Edge 137 or newer), built and published by [pages.yml](.github/workflows/pages.yml)
 on every push to `main` that changes what the page is made of.
 
+[Makie Lab](https://simondanisch.github.io/Whisk.jl/makie-lab/) uses the same
+BonitoBook runtime. Ask a question about the Makie documentation, then load Julia
+code into the notebook and run it with WGLMakie. The Qwen model runs on your WebGPU
+device and loads its weights from Hugging Face.
+
 ```julia
 # julia --project=examples/bonitobook, after `Pkg.instantiate()`
 include("examples/bonitobook/build.jl")

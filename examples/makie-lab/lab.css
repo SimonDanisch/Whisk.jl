@@ -1,0 +1,60 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.6 "DM Sans", "Segoe UI", system-ui, sans-serif;
+  color: #172a26;
+  background: #f5f4ed;
+  --paper: #fffefa;
+  --ink: #172a26;
+  --muted: #4f625b;
+  --rule: #d3dbd1;
+  --forest: #104c3c;
+  --mint: #e7f2e7;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+main { max-width: 90rem; padding: 0 clamp(1.15rem, 5vw, 4.5rem) 4rem; margin: auto; }
+.page-header { min-height: 4.25rem; display: flex; justify-content: space-between; align-items: center; gap: .8rem; border-bottom: 1px solid var(--rule); margin-bottom: clamp(1rem, 3vw, 2rem); }
+.page-header h1 { font-size: clamp(1.35rem, 4vw, 1.8rem); line-height: 1.2; margin: .65rem 0; }
+.page-header a { font-size: .88rem; }
+a { color: var(--forest); text-underline-offset: .2em; }
+.workspace { display: grid; align-items: start; grid-template-columns: minmax(0, .87fr) minmax(0, 1.13fr); gap: clamp(.85rem, 2vw, 1.6rem); }
+.pane { background: var(--paper); border: 1px solid var(--rule); border-radius: .95rem; padding: clamp(1.1rem, 2.5vw, 1.75rem); min-width: 0; }
+.pane h2 { font-size: 1.35rem; line-height: 1.25; letter-spacing: -.035em; margin: 0 0 .75rem; }
+label { display: block; font-size: .85rem; font-weight: 700; margin-bottom: .35rem; }
+textarea { display: block; width: 100%; border: 1px solid #aebfb4; border-radius: .6rem; padding: .8rem; font: inherit; color: inherit; background: #fbfcf8; resize: vertical; }
+textarea:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid #23886b; outline-offset: 3px; }
+.examples, .buttons, .code-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .48rem; }
+.examples { margin: .62rem 0 1rem; }
+button { font-family: inherit; font-size: .85rem; line-height: 1.3; font-weight: 650; color: var(--ink); background: white; border: 1px solid #aebfb4; border-radius: .5rem; padding: .58rem .8rem; cursor: pointer; }
+button:hover { background: var(--mint); }
+button:disabled { opacity: .6; cursor: default; }
+.examples button { font-size: .75rem; padding: .4rem .62rem; border-radius: 2rem; }
+.examples button[aria-pressed=true] { border-color: #6ea18b; background: var(--mint); color: var(--forest); }
+.primary { background: var(--forest); border-color: var(--forest); color: #fff; }
+.primary:hover { background: #16634e; }
+[data-toggle][data-running=true] { background: white; color: var(--forest); }
+.download { font-size: .76rem; color: var(--muted); }
+.status { min-height: 1.5rem; display: flex; gap: .5rem; align-items: center; margin: .85rem 0; }
+.status p, .lab-status { margin: 0; color: var(--muted); font-size: .84rem; }
+.spinner { width: .9rem; height: .9rem; border: 2px solid var(--rule); border-top-color: var(--forest); border-radius: 50%; animation: spin .75s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.response { padding: .95rem 0 .35rem; border-top: 1px solid var(--rule); white-space: pre-wrap; overflow-wrap: anywhere; }
+.response > :first-child { margin-top: 0; }
+.response h3, .response h4, .response h5, .response h6 { font-size: 1rem; line-height: 1.35; }
+.response p, .response ul, .response ol { margin: .55rem 0; }
+.response pre { margin: .85rem 0 .35rem; padding: .85rem; overflow: auto; white-space: pre; color: #def1e7; background: #182b26; border-radius: .55rem; }
+.response code { font: .85em/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.response :not(pre) > code { padding: .08em .23em; border-radius: .2em; background: var(--mint); color: var(--forest); }
+.code-actions { margin-bottom: .8rem; }
+.reference { display: inline-block; font-size: .82rem; padding-top: .25rem; }
+.starter-code, .notebook-mount { border-radius: .6rem; border: 1px solid var(--rule); background: #fbfcf7; }
+.starter-code { margin: 0; padding: 1rem; overflow: auto; font-size: .82rem; }
+.notebook-mount { overflow: hidden; }
+.notebook-mount iframe { width: 100%; height: 46rem; border: 0; display: block; background: var(--paper); }
+.lab-status { margin: .65rem 0; }
+@media (max-width: 57rem) {
+  .workspace { grid-template-columns: 1fr; }
+  .notebook-mount iframe { height: 38rem; }
+}
