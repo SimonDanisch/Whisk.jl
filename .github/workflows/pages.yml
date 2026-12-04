@@ -88,12 +88,18 @@ jobs:
           path: ${{ runner.temp }}/existing-site
       - name: Restore the previous site
         if: inputs.reuse_site_run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_SITE_RUN: ${{ inputs.reuse_site_run }}
         run: |
+          test "$(gh run view "$REUSE_SITE_RUN" --json conclusion,jobs \
+            --jq '(.conclusion == "success") and any(.jobs[]; .name == "deploy" and .conclusion == "success")')" = true
           mkdir site
           tar -xf "$RUNNER_TEMP/existing-site/artifact.tar" -C site
           test -s site/index.html
           test -s site/bonitobook/index.html
           test -s site/app/index.html
+          find site -path site/makie-lab -prune -o -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/retained-pages.sha256"
           rm -rf site/makie-lab
       # In the directory the export below builds in: the two pages have the same base
       # image, so they share the package images of everything but their own programs.
@@ -143,19 +149,24 @@ jobs:
       # The pages as a reader finds them, in a browser engine: a page that does not
       # start Julia, draw its figures and answer is not published.
       - name: Check the pages in a browser
+        env:
+          REUSE_SITE_RUN: ${{ inputs.reuse_site_run }}
         run: |
           # (Electron's release archive: its npm package does not install under node 26)
           curl -fsSL -o "$RUNNER_TEMP/electron.zip" https://github.com/electron/electron/releases/download/v38.8.6/electron-v38.8.6-linux-x64.zip
           unzip -q "$RUNNER_TEMP/electron.zip" -d "$RUNNER_TEMP/electron"
           electron="$RUNNER_TEMP/electron/electron"
-          xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 examples/bonitobook/check.cjs site/bonitobook
-          xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/app-page.cjs site/app
           xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/makie-lab.cjs site
-          # And in Firefox, which the runner has. Firefox is not supported yet (a reader found
-          # the page grinding to a halt there), so this is reported and decides nothing.
-          firefox --version
-          node test/firefox.mjs site/bonitobook || echo "::warning::the notebook does not pass its check in Firefox"
-          node test/firefox.mjs site/app || echo "::warning::the app does not pass its check in Firefox"
+          if [ -n "$REUSE_SITE_RUN" ]; then
+            sha256sum --check --quiet "$RUNNER_TEMP/retained-pages.sha256"
+          else
+            xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 examples/bonitobook/check.cjs site/bonitobook
+            xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/app-page.cjs site/app
+            # Firefox failures are reported without failing the build.
+            firefox --version
+            node test/firefox.mjs site/bonitobook || echo "::warning::the notebook does not pass its check in Firefox"
+            node test/firefox.mjs site/app || echo "::warning::the app does not pass its check in Firefox"
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
