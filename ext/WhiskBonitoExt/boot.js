@@ -1,4 +1,4 @@
-// Starts Julia in a page that Bonito exported with a `WhiskConnection` (WhiskBonito).
+// Starts Julia in a page of a site that `Whisk.export_site` wrote.
 //
 // The page is the app as Bonito exports it without a connection: it looks like the app
 // and does not answer. This script loads the site's module, shows how far that is, runs

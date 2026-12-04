@@ -14,7 +14,7 @@ What they do runs compiled in the page; everything else runs in Julia's interpre
 """
 module BookPage
 
-using Bonito, BonitoBook, WGLMakie, WhiskBonito
+using Bonito, BonitoBook, WGLMakie, WhiskHost
 
 export serve_book
 
@@ -29,16 +29,17 @@ like the still copy it replaces (`../build.jl` writes that from the same noteboo
 function serve_book(path::AbstractString)
     book = BonitoBook.create_book(path)
     BonitoBook.run_all!(book)
-    serve_page(App(() -> book; title = first(splitext(basename(path)))))
+    app = App(() -> book; title = first(splitext(basename(path))))
+    serve_page(app, PageHost(WhiskHost.post, WhiskHost.messages, WhiskHost.object_url))
     return nothing
 end
 
-"Every loaded module under its name, for the types of the recorded methods (`WhiskBonito.compile_recorded`)."
+"Every loaded module under its name, for the types of the recorded methods (`WhiskHost.compile_recorded`)."
 module Loaded end
 
 # `recorded.jl` is written by `../build.jl`. Without it (the package was loaded without
 # building the page) nothing is compiled ahead, which changes how fast the page is and
 # nothing else.
-WhiskBonito.compile_recorded(Loaded, joinpath(@__DIR__, "recorded.jl"))
+WhiskHost.compile_recorded(Loaded, joinpath(@__DIR__, "recorded.jl"))
 
 end # module BookPage

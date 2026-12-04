@@ -40,10 +40,3 @@ jobs:
         with:
           coverage: false
           check_bounds: auto
-      # WhiskBonito is a package of its own: an app's page as it is served, to a page
-      # that is not there and through the host of one that is
-      - uses: julia-actions/julia-runtest@v1
-        with:
-          project: lib/WhiskBonito
-          coverage: false
-          check_bounds: auto

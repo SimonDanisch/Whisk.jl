@@ -10,9 +10,11 @@
 # workflow `.github/workflows/pages.yml` does
 # this for https://simondanisch.github.io/Whisk.jl/bonitobook/.
 #
-# Any other project works as well if it has Bonito, WGLMakie, BonitoBook and the
-# packages of this repository that the page uses: lib/WhiskHost, lib/WhiskBonito and
-# BookPage, next to this file.
+# Any other project works as well if it has Bonito, WGLMakie, BonitoBook, Whisk, the
+# package of this repository that the page talks to its host with (lib/WhiskHost) and
+# BookPage, next to this file, and sets Bonito's preference `page_connection` (see
+# Project.toml): every package is then compiled for a session of the page that hosts the
+# module.
 
 using Whisk
 
@@ -133,7 +135,7 @@ function build_book_page(site::AbstractString; builddir::AbstractString = site *
     # The page until Julia has started: the notebook with its cells run, which is done
     # natively, in a process that has the notebook's packages (workload.jl).
     julia = joinpath(Sys.BINDIR, Base.julia_exename())
-    write_page = "include($(repr(joinpath(@__DIR__, "workload.jl")))); write_book_page(ARGS...)"
+    write_page = "using Whisk; include($(repr(joinpath(@__DIR__, "workload.jl")))); write_book_page(ARGS...)"
     run(`$julia --startup-file=no --history-file=no --project=$(Base.active_project()) -e $write_page
          $(abspath(site)) $(abspath(notebook)) $program $published`)
     return site

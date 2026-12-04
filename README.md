@@ -38,11 +38,12 @@ and JavaScript Promise Integration. Firefox has both from version 153 on and sta
 the pages, but is not supported yet: a reader found it grinding to a halt there, and
 the pages say so in Firefox. Safari has neither.
 
-The packages for the Julia side of a page are in the same repository:
+A program that talks to its page itself (see [Tasks and events](#tasks-and-events))
+uses WhiskHost, which is in the same repository; a site of Bonito apps gets it from
+the build:
 
 ```julia
 Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl", subdir = "lib/WhiskHost")
-Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl", subdir = "lib/WhiskBonito")
 ```
 
 ## How it works
@@ -122,62 +123,64 @@ julia.post(bytes);            // at any time
 What a page loads by URL (scripts, style sheets, fonts) the program publishes with
 `WhiskHost.object_url(bytes, mime)`, which returns a URL of the browser's.
 
-`lib/WhiskBonito` builds on both to run a [Bonito](https://github.com/SimonDanisch/Bonito.jl)
-app without a server: the app's Julia side is in the module, Bonito's connection to
-its page is the message channel in place of a websocket, and its assets are object
-URLs. `serve_page(app)` is the program of such a module; see the next section for the
-build that makes a page of an app.
+[Bonito](https://github.com/SimonDanisch/Bonito.jl) builds on both to run an app without
+a server. With its preference `page_connection` set, a session's frontend is the page
+that hosts the module (`Bonito.PageConnection`): Bonito's messages go over the message
+channel in place of a websocket, and its assets are object URLs.
+`Bonito.serve_page(app, Bonito.PageHost(WhiskHost.post, WhiskHost.messages, WhiskHost.object_url))`
+is the program of such a module; see the next section for the build that makes a site
+of an app.
 
 ## Bonito apps as a static site
 
-The apps that a script defines become a site with Julia in its pages through Bonito's
-own export, with a `WhiskConnection` as the connection:
+An app file is a plain Bonito app, nothing in it is about Whisk. Its last value is an
+`App`, or `Routes` for a site of several pages:
 
 ```julia
 # app.jl
-using Bonito, WGLMakie, WhiskBonito
+using Bonito, WGLMakie
 
-app = App() do
+App() do
     size = Bonito.Slider(2:30)
     DOM.div(size, scatter(rand(Point2f, 100); markersize = size.value))
 end
-
-Bonito.export_static("site", Routes("/" => app); connection = WhiskConnection())
 ```
 
-`julia --project app.jl` writes `site/`: a page for every route, the loader, and the
-module with the files it reads, compressed and in parts that any static host serves.
-The pages of a site share the module. The project needs Bonito, Whisk, WhiskHost and
-WhiskBonito next to what the apps use.
+The site is built from outside:
+
+```sh
+julia --project -e 'using Whisk; Whisk.export_site("app.jl", "site")'
+```
+
+writes `site/`: a page for every route, the loader, and the module with the files it
+reads, compressed and in parts that any static host serves. The pages of a site share
+the module. The project needs Bonito and Whisk next to what the app uses.
 [examples/makie-app](examples/makie-app) is this with a few more widgets
 (online at <https://simondanisch.github.io/Whisk.jl/app/>), and
 [examples/bonito](examples/bonito) an app without a figure.
 
-- **It is Bonito's export.** Nothing of Bonito is replaced: the export arrives where
-  Bonito writes a page for a session with this connection, and the module goes to the
-  folder of the export's asset server. So far that has to be a folder: a module of
-  some hundred MB is not written into an HTML file.
+- **Everything interactive runs in the page.** Observables and the Julia code that
+  reacts to them run in the module: when a slider moves, the page computes and draws
+  the answer, with no server behind it.
 - **The script is the program.** It is read once more while the module is built, into
   a package of its own, so what it computes at top level is computed then and is part
-  of the module. That is why a site has to be exported from a file, why a script
-  exports one site, and why it should do nothing after the export that a build should
-  not do.
+  of the module. It should not do at top level what a build should not do.
 - **Nothing is recorded and nothing is listed.** Bonito's export without Julia
   (`record_states`) stores what the page shows for every state of every widget. Here
-  the page computes: the build opens the app natively with a page that is not there,
-  moves every slider to a few places, chooses every option of a dropdown, presses the
-  buttons, and takes the mouse to every figure (`WhiskBonito.interact`). Julia records
-  what it compiles for that, and the same methods are compiled into the module. What
-  an app computes from several widgets together needs no combination of their states:
-  one run of the code compiles it. A part of the page that only appears when a widget
-  is operated (an observable that shows it) is operated when it appears. An app that
-  calls `record_states` works unchanged.
+  the page computes: the build serves every app natively to a page that is not there,
+  with Bonito's own precompile workload (`Bonito.serve_workload`). It moves every
+  slider to a few places, chooses every option of a dropdown and presses the buttons,
+  and what a package puts into the page plays the page's part for it: WGLMakie shows
+  its figures and takes the mouse to them. Julia records what it compiles for that, and
+  the same methods are compiled into the module. What an app computes from several
+  widgets together needs no combination of their states: one run of the code compiles
+  it. An app that calls `record_states` works unchanged.
 - **The page starts where the build stopped.** Most of what such a page does before
   it shows anything is loading the app's packages, seconds with Makie, in every visit.
   The build does that once: it runs the module in node up to there and publishes the
   state it is in ([a snapshot](#starting-from-a-snapshot)), and the page continues from
   it. The example's page arrives after 3.5 s that way, where it took 9 to 10. The build
-  needs node 26 on the `PATH` for it; `WhiskConnection(snapshot = false)` does without.
+  needs node 26 on the `PATH` for it; `snapshot = false` does without.
 - **The page is there at once.** Until Julia runs, a page is what Bonito exports
   without a connection: the app as a still copy, figures included. It is shown paled,
   with the progress of the download below it, and the app that Julia renders takes its
@@ -185,52 +188,29 @@ WhiskBonito next to what the apps use.
 - **Builds are incremental.** The first export of a project compiles every package the
   app loads to WebAssembly (a quarter of an hour with Makie); after that an export
   takes a minute or two, and each step says how long it took. An export that changes
-  nothing records, links, snapshots and compresses nothing again: the example takes
-  20 s then, 12 of them Julia loading Makie for the script itself. What is reused is kept in `Whisk.builddir()`, or where
-  `WhiskConnection(builddir = ...)` says.
+  nothing records, links, snapshots and compresses nothing again. What is reused is
+  kept in `Whisk.builddir()`, or where `builddir` says.
 - **What the build did not see is interpreted**, a branch that only some input takes,
-  for instance. `WhiskConnection(compiler = true)` puts Julia's compiler into the
-  pages for that, see [Compiling in the module](#compiling-in-the-module).
+  for instance. `compiler = true` puts Julia's compiler into the pages for that, see
+  [Compiling in the module](#compiling-in-the-module).
 
-- **An app that needs its page while it is built gets one.** Some apps ask their page
-  for answers: one that draws on a WebGPU device of the page cannot do anything
-  without them. `WhiskConnection(browser = true)` has the build operate the apps in a
-  page that is there: it serves them natively to a browser it starts and never shows
-  (ElectronCall has to be a package of the project), with the session and connection
-  they have in a module (`WhiskBonito.PageHost`). With Lava loaded, the GPU kernels
-  the apps needed there are compiled into the module as well, so that a page finds
-  them where it would compile each one itself.
-
-An app of a package can be served without the export: its module is built like the
-one of the notebook below, and its interactions are compiled by a precompile workload,
-`WhiskBonito.exercise(WhiskBonito.interact, app)`.
+A package whose app runs in a module has its interactions compiled by its own precompile
+workload, `Bonito.serve_workload(app)` in an environment where Bonito's `page_connection`
+is set, and its module is built like the one of the notebook below. What a package puts
+into a page that only does its work when the page says so (a figure that Julia sends
+once the page has reported the size of its canvas) plays its part in such a workload
+with `Bonito.register_page_player!`, as WGLMakie does.
 
 ### Figures of RayMakie
 
-This is work in progress, on development branches of the packages involved
-(RayMakie on Makie's `sd/raymakie-wgpu`, with Mantle, Lava and Hikari), and it has run
-in one setup only: Electron with WebGPU on one desktop GPU.
-
-```julia
-using Bonito, WhiskBonito, Makie, RayMakie
-
-app = App() do
-    fig = Figure()
-    lines!(Axis(fig[1, 1]), 0 .. 2pi, sin)                    # rasterized
-    mesh!(LScene(fig[1, 2]), Sphere(Point3f(0), 1f0))         # ray traced
-    DOM.div(RayMakie.WithConfig(fig))
-end
-
-Bonito.export_static("site", Routes("/" => app); connection = WhiskConnection(compiler = true, browser = true))
-```
-
-The figure is drawn by Julia in the page, on the GPU of whoever opens it: RayMakie
-renders on a WebGPU device of the page (Mantle), its kernels are Julia functions that
-Lava compiles to WGSL. What the build saw the figure need is in the module. A kernel
-it did not see is compiled in the page, by the module's own compiler and LLVM, which
-is why such a module is built with `compiler = true`. The module of this example is
-540 MB to download, and its first picture is there 25 s after the page was opened
-(on localhost).
+This is work in progress, on development branches of the packages involved (RayMakie
+on Makie's `sd/raymakie-wgpu`, with Mantle, Lava and Hikari), and it is being moved to
+the page connection above: [examples/raymakie](examples/raymakie) does not build on this
+branch yet. The figure is drawn by Julia in the page, on the GPU of whoever opens it:
+RayMakie renders on a WebGPU device of the page (Mantle), its kernels are Julia
+functions that Lava compiles to WGSL. A kernel the build did not see is compiled in the
+page, by the module's own compiler and LLVM, which is why such a module is built with
+`compiler = true`.
 
 ## Running code the module was not built with
 
@@ -421,7 +401,7 @@ are compiled into the package's image; without that, running all cells takes 17 
 
 Until Julia runs, the page is the notebook as a still copy, results and figures
 included: the build runs its cells natively and writes what Bonito exports without a
-connection, with the script that starts Julia (`WhiskBonito.write_page`). In the page,
+connection, with the script that starts Julia (`Whisk.write_page`). In the page,
 Julia runs the cells before it renders the notebook, so what takes the copy's place has
 the same results at the same places, and the reader stays where they had scrolled to.
 

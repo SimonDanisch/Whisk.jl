@@ -1,0 +1,98 @@
+# Sites of Bonito apps with Julia in their pages. The build is Whisk's Bonito extension
+# (ext/WhiskBonitoExt): what is here is what can be named without Bonito loaded.
+
+"Bonito, which the build of a site loads from the project of the apps' script."
+const BONITO = Base.PkgId(Base.UUID("824d6782-a2ef-11e9-3a09-e5662e0c26f8"), "Bonito")
+
+"""
+    export_site(script, folder; compiler = false, snapshot = true, jobs = 3,
+                part_size = 20 * 2^20, builddir = nothing, project = Base.active_project())
+
+Write the Bonito apps of `script` to `folder` as a site with Julia in its pages: no server,
+and still Julia behind every page. The Julia side of the apps, their observables and what
+reacts to them, runs in the page, in a WebAssembly module, which is written to the folder
+with the files it reads, compressed and in parts that any static host serves. The pages of
+a site share the module.
+
+`script` is a plain Bonito app file: its last value is an `App`, the site's only page, or
+`Routes`, a page for each route. Nothing in it is about Whisk:
+
+    # app.jl
+    using Bonito
+    App() do
+        slider = Bonito.Slider(1:10)
+        DOM.div(slider, map(value -> "value: \$value", slider.value))
+    end
+
+    julia --project -e 'using Whisk; Whisk.export_site("app.jl", "site")'
+
+The project (`project`) is the script's: the packages it loads are taken from there, and it
+needs Bonito. Whisk only has to be loadable.
+
+The script becomes the program of the site: it is read once more while the module is built,
+into a package of its own, so what it computes at top level is computed then and is part of
+the module.
+
+A module cannot compile anything once it runs. So the build serves every app natively to a
+page that is not there, with Bonito's own precompile workload (`Bonito.serve_workload`):
+what a package puts into a page plays the page's part for it (a figure of WGLMakie is shown
+and gets the mouse), every widget of the app is operated as a reader operates it, and what
+Julia compiled for that is compiled into the module.
+
+Until Julia has started, a page is what Bonito exports without a connection: it looks like
+the app and does not answer. It is shown paled, with the progress of the download below it,
+and the app replaces it when Julia has rendered it.
+
+The pages start from a snapshot: the build runs the module once (in node, version 26 or
+newer, which has to be on the `PATH`) up to where the apps' packages are loaded, and a page
+continues from that state, which saves it the seconds that loading them takes.
+`snapshot = false` builds pages that load them themselves, and needs no node.
+
+`compiler = true` puts Julia's compiler into the module: code that the build did not see is
+then compiled in the page, where it is interpreted otherwise.
+
+`builddir` keeps what later builds reuse (by default a directory of the first depot, one per
+project): the first build of a project compiles every package the apps load to WebAssembly,
+which takes minutes; later ones only what changed. `jobs` is how many packages are compiled
+at a time, `part_size` the size of the parts in bytes.
+"""
+function export_site(script::AbstractString, folder::AbstractString; options...)
+    # the build's half that knows Bonito is an extension, and Bonito comes from the project
+    Base.require(BONITO)
+    return Base.invokelatest(export_bonito_site, abspath(script), abspath(folder); options...)
+end
+
+"The build behind [`export_site`](@ref), defined by Whisk's Bonito extension."
+function export_bonito_site end
+
+"""
+    ModuleFiles(wasm, files, snapshot)
+
+The files of a site's module, as the build wrote them to the folder of the site
+([`publish`](@ref)): the lists of the parts of the module and of its files, and of the
+memory it starts from if it starts from a snapshot, with what the host had made for it
+(`(; memory, made)`, or `nothing`).
+"""
+struct ModuleFiles
+    wasm::String
+    files::String
+    snapshot::Union{Nothing,@NamedTuple{memory::String, made::String}}
+end
+
+"""
+    write_page(io, app, assets, files::ModuleFiles, program; options...)
+
+Write the page of the Bonito app `app` for a site whose module is in the folder of
+`assets`, a `Bonito.AssetFolder` whose current directory is the page's, as `files` say.
+
+The page is what Bonito exports without a connection, since that is what it is until
+Julia runs: a still copy of the app, figures included. Added to it is the script that
+starts Julia from the module, runs `program` in it, and lets the page that the program
+renders replace the copy. `program` is Julia code that serves the app to the page hosting
+the module (`Bonito.serve_page(app, Bonito.PageHost(WhiskHost.post, WhiskHost.messages,
+WhiskHost.object_url))`) for as long as the page is open.
+
+[`export_site`](@ref) writes its pages with this. A module that is built in another way
+gets its page here as well (examples/bonitobook). With Bonito loaded.
+"""
+function write_page end

@@ -56,6 +56,7 @@ include("link.jl")
 include("files.jl")
 include("build.jl")
 include("hosting.jl")
+include("site.jl")
 
 export build, publish
 

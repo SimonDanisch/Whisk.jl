@@ -113,7 +113,7 @@ for as long as the module lives.
 
 In ordinary Julia `published()` has the bytes, and the URL is the path
 `/whisk-object/<number in published()>`: whoever plays the host and has a real page
-serves them there (`WhiskBonito.PageHost`); without one nothing loads them.
+serves them there; without one nothing loads them.
 """
 function object_url(bytes::Vector{UInt8}, mime::String)
     if !in_module()
@@ -136,5 +136,52 @@ deliver(message::Union{Vector{UInt8},String}) = (put!(INBOX, Vector{UInt8}(messa
 
 "In ordinary Julia: the messages the program posted, as a channel."
 posted() = OUTBOX
+
+"""
+    compile_recorded(loaded, file) -> (compiled, unreadable)
+
+Compile the methods of the `precompile(Tuple{...})` statements in `file`, which
+`Whisk.observe_compilation` recorded when a program ran natively, into the image of the
+package that is being precompiled: how many it compiled, and the statements whose
+signature could not be turned back into a type (it names something that is not a global
+of a package, or a value that does not print as valid Julia).
+
+A module cannot compile anything once it runs (unless it was built with Julia's compiler
+in it), so what a program is going to do is compiled into a package image of the module:
+the package that serves a page calls this at its top level.
+
+The types in a signature are named from their top-level module down
+(`GeometryBasics.Point{2, Float32}`), whether or not the package imports that module.
+They are looked up in `loaded`, an empty module of the package itself (while a package
+is precompiled, Julia evaluates nothing into other modules), which gets every loaded
+module under its name.
+
+Without the file nothing is compiled, which changes how fast the page is and nothing
+else.
+"""
+function compile_recorded(loaded::Module, file::AbstractString)
+    isfile(file) || return 0, String[]
+    include_dependency(file)
+    for mod in Base.loaded_modules_array()
+        isdefined(loaded, nameof(mod)) || Core.eval(loaded, :(const $(nameof(mod)) = $mod))
+    end
+    compiled = 0
+    unreadable = String[]
+    for line in eachline(file)
+        statement = Meta.parse(line; raise = false)
+        Meta.isexpr(statement, :call, 2) && statement.args[1] === :precompile || continue
+        signature = try
+            Core.eval(loaded, statement.args[2])
+        catch err
+            err isa Exception || rethrow()
+            push!(unreadable, line)
+            continue
+        end
+        signature isa DataType && signature <: Tuple && !Base.has_free_typevars(signature) || continue
+        compiled += precompile(signature)
+    end
+    @info "$(nameof(parentmodule(loaded))): compiled $compiled recorded methods; $(length(unreadable)) recorded signatures could not be read back"
+    return compiled, unreadable
+end
 
 end # module WhiskHost

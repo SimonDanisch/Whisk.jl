@@ -16,10 +16,9 @@ Zlib_jll = "83775a58-1f1d-513f-b197-d71354ab007a"
 
 [weakdeps]
 Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
-WhiskBonito = "edbca8c9-4684-4114-b9cc-a175013507c8"
 
 [extensions]
-WhiskBonitoExt = ["Bonito", "WhiskBonito"]
+WhiskBonitoExt = "Bonito"
 
 [compat]
 Artifacts = "1"
