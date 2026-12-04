@@ -1,4 +1,4 @@
-using Bonito
+using Bonito, WhiskHost
 
 function serve_makie_lab(path)
     book = BookPage.BonitoBook.create_book(path)
@@ -16,7 +16,7 @@ function serve_makie_lab(path)
             """)
         return page
     end
-    BookPage.serve_page(app)
+    Bonito.serve_page(app, Bonito.PageHost(WhiskHost.post, WhiskHost.messages, WhiskHost.object_url))
 end
 
 serve_makie_lab("/book/makie-lab.md")
