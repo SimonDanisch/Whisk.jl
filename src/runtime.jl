@@ -182,11 +182,10 @@ The prebuilt runtime for the Julia release `release`, which `Artifacts.toml` nam
 downloaded the first time, and kept with Julia's other artifacts.
 """
 function prebuilt_runtime(release::VersionNumber)
-    Sys.islinux() && Sys.ARCH === :x86_64 || error("""
-        Whisk builds modules on Linux x86-64 only so far, and this is $(Sys.MACHINE).
-        An image carries numbers of the system it was compiled on (the flags of `open`,
-        error codes), and the prebuilt runtime speaks those of Linux x86-64. On Windows
-        that is WSL.""")
+    Sys.islinux() && Sys.ARCH === :x86_64 || @warn("""
+        Whisk is being ported to $(Sys.MACHINE): modules build, but an image carries numbers
+        of the system it was compiled on (the flags of `open`, error codes, Win32 calls),
+        and the prebuilt runtime speaks those of Linux x86-64 so far.""", maxlog = 1)
     name = artifact_name(release)
     prebuilt = keys(TOML.parsefile(joinpath(pkgdir(Whisk), "Artifacts.toml")))
     if !(name in prebuilt)
