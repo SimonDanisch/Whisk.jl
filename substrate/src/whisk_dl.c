@@ -75,10 +75,56 @@ static const whisk_image_t *find_image(const char *filename) JL_NOTSAFEPOINT
     return NULL;
 }
 
+// Package images the module wrote itself, with Julia's code generator (`--output-o`):
+// a module built with the compiler loads them when they are opened (whisk_link.cpp),
+// and keeps them.
+int whisk_load_image(const char *path, const char *const *names, void **addresses, size_t count) __attribute__((weak));
+static const char *const image_symbol_names[] = {
+    "get_jl_RTLD_DEFAULT_handle_addr", "jl_system_image_size", "jl_system_image_data", "jl_image_pointers",
+#if JULIA_VERSION_MINOR >= 13
+    "jl_system_image_checksum", "jl_image_unpack",
+#endif
+};
+#define IMAGE_SYMBOL_COUNT (sizeof(image_symbol_names) / sizeof(image_symbol_names[0]))
+static whisk_image_t **loaded_images;
+static size_t loaded_image_count;
+
+static const whisk_image_t *load_image(const char *filename) JL_NOTSAFEPOINT
+{
+    if (whisk_load_image == NULL)
+        return NULL;
+    for (size_t i = 0; i < loaded_image_count; i++) {
+        if (strcmp(loaded_images[i]->library, filename) == 0)
+            return loaded_images[i];
+    }
+    void *found[IMAGE_SYMBOL_COUNT];
+    if (whisk_load_image(filename, image_symbol_names, found, IMAGE_SYMBOL_COUNT) != 0)
+        return NULL;
+    whisk_image_t *image = (whisk_image_t*)malloc_s(sizeof(whisk_image_t));
+    image->library = strdup(filename);
+    image->get_jl_RTLD_DEFAULT_handle_addr = found[0];
+    image->jl_system_image_size = found[1];
+    image->jl_system_image_data = found[2];
+    image->jl_image_pointers = found[3];
+#if JULIA_VERSION_MINOR >= 13
+    image->jl_system_image_checksum = found[4];
+    image->jl_image_unpack = found[5];
+#endif
+    loaded_images = (whisk_image_t**)realloc_s(loaded_images, (loaded_image_count + 1) * sizeof(*loaded_images));
+    loaded_images[loaded_image_count++] = image;
+    return image;
+}
+
 static int is_image(jl_libhandle handle) JL_NOTSAFEPOINT
 {
-    return &whisk_image_count != NULL && (const whisk_image_t*)handle >= whisk_images &&
-           (const whisk_image_t*)handle < whisk_images + whisk_image_count;
+    if (&whisk_image_count != NULL && (const whisk_image_t*)handle >= whisk_images &&
+        (const whisk_image_t*)handle < whisk_images + whisk_image_count)
+        return 1;
+    for (size_t i = 0; i < loaded_image_count; i++) {
+        if (handle == loaded_images[i])
+            return 1;
+    }
+    return 0;
 }
 
 static void *image_symbol(const whisk_image_t *image, const char *symbol) JL_NOTSAFEPOINT
@@ -105,7 +151,8 @@ JL_DLLEXPORT jl_libhandle jl_dlopen(const char *filename, unsigned flags) JL_NOT
     (void)flags;
     if (filename == NULL)
         return SELF;
-    return (jl_libhandle)find_image(filename);
+    const whisk_image_t *image = find_image(filename);
+    return (jl_libhandle)(image != NULL ? image : load_image(filename));
 }
 JL_DLLEXPORT int jl_dlclose(jl_libhandle handle) JL_NOTSAFEPOINT { (void)handle; return 0; }
 

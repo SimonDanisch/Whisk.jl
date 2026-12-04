@@ -53,14 +53,115 @@ diff -ruN julia-src.orig/src/abi_wasm.cpp julia-src/src/abi_wasm.cpp
 +}
 +
 +};
+diff -ruN julia-src.orig/src/aotcompile.cpp julia-src/src/aotcompile.cpp
+--- a/src/aotcompile.cpp
++++ b/src/aotcompile.cpp
+@@ -1496,9 +1496,23 @@
+                 SourceTM.getCodeModel(),
+                 SourceTM.getOptLevel()));
+         fixupTM(*PMTM);
++#ifdef __wasm__
++        // LLVM's wasm backend cannot say what a vector of GC-tracked pointers costs, and
++        // the vectorizers run while there are such pointers (as for the JIT, jitlayers.cpp)
++        auto options = OptimizationOptions::defaults(true, true);
++        options.enable_vector_pipeline = false;
++        NewPM optimizer{std::move(PMTM), getOptLevel(jl_options.opt_level), options};
++#else
+         NewPM optimizer{std::move(PMTM), getOptLevel(jl_options.opt_level), OptimizationOptions::defaults(true, true)};
++#endif
+         optimizer.run(M);
+         assert(!verifyLLVMIR(M));
++#ifdef __wasm__
++        // What the JIT does to the code before the backend sees it (whisk_link.cpp). No
++        // aliases for the conversions of Float16: they are compiler-rt's, which the runtime
++        // has, with the types the backend calls them by.
++        whisk_prepare_module(M);
++#else
+         bool inject_aliases = false;
+         for (auto &F : M.functions()) {
+             if (!F.isDeclaration() && F.getName() != "_DllMainCRTStartup") {
+@@ -1546,6 +1560,7 @@
+             injectCRTAlias(M, "__truncsdbf2", "julia__truncdfbf2",
+                     FunctionType::get(Type::getBFloatTy(M.getContext()), { Type::getDoubleTy(M.getContext()) }, false));
+         }
++#endif
+         timers.optimize.stopTimer();
+     }
+ 
+@@ -1925,6 +1940,10 @@
+ 
+ extern int jl_is_timing_passes;
+ static unsigned compute_image_thread_count(const ModuleInfo &info) {
++#ifdef __wasm__
++    // (a wasm module has one thread)
++    return 1;
++#endif
+     // 32-bit systems are very memory-constrained
+ #ifdef _P32
+     LLVM_DEBUG(dbgs() << "32-bit systems are restricted to a single thread\n");
+@@ -1983,6 +2002,41 @@
+ 
+ jl_emission_params_t default_emission_params = { 1 };
+ 
++#ifdef __wasm__
++// LLVM's passes need more stack than a Julia task has in a wasm module: they run on a
++// stack of their own (whisk_codegen.c), as they do for the JIT (jitlayers.cpp).
++extern "C" void whisk_on_compiler_stack(void (*body)(void*), void *data);
++static void jl_dump_native_on_stack(void *native_code,
++        const char *bc_fname, const char *unopt_bc_fname, const char *obj_fname,
++        const char *asm_fname,
++        ios_t *z, ios_t *s,
++        jl_emission_params_t *params);
++struct DumpNativeCall {
++    void *native_code;
++    const char *bc_fname, *unopt_bc_fname, *obj_fname, *asm_fname;
++    ios_t *z, *s;
++    jl_emission_params_t *params;
++};
++extern "C" JL_DLLEXPORT_CODEGEN
++void jl_dump_native_impl(void *native_code,
++        const char *bc_fname, const char *unopt_bc_fname, const char *obj_fname,
++        const char *asm_fname,
++        ios_t *z, ios_t *s,
++        jl_emission_params_t *params)
++{
++    DumpNativeCall call{native_code, bc_fname, unopt_bc_fname, obj_fname, asm_fname, z, s, params};
++    whisk_on_compiler_stack([](void *data) {
++        auto &c = *(DumpNativeCall*)data;
++        jl_dump_native_on_stack(c.native_code, c.bc_fname, c.unopt_bc_fname, c.obj_fname, c.asm_fname, c.z, c.s, c.params);
++    }, &call);
++}
++
++static void jl_dump_native_on_stack(void *native_code,
++        const char *bc_fname, const char *unopt_bc_fname, const char *obj_fname,
++        const char *asm_fname,
++        ios_t *z, ios_t *s,
++        jl_emission_params_t *params)
++#else
+ // takes the running content that has collected in the shadow module and dump it to disk
+ // this builds the object file portion of the sysimage files for fast startup
+ extern "C" JL_DLLEXPORT_CODEGEN
+@@ -1991,6 +2045,7 @@
+         const char *asm_fname,
+         ios_t *z, ios_t *s,
+         jl_emission_params_t *params)
++#endif
+ {
+     JL_TIMING(NATIVE_AOT, NATIVE_Dump);
+     jl_native_code_desc_t *data = (jl_native_code_desc_t*)native_code;
 diff -ruN julia-src.orig/src/ccall.cpp julia-src/src/ccall.cpp
 --- a/src/ccall.cpp
 +++ b/src/ccall.cpp
-@@ -370,9 +370,12 @@
+@@ -370,9 +370,17 @@
  #include "abi_win64.cpp"
  #include "abi_x86_64.cpp"
  #include "abi_x86.cpp"
 +#include "abi_wasm.cpp"
++#ifdef __wasm__
++extern "C" {
++#include "whisk_symbols.h"   // the functions the module has, by name (Whisk's src/)
++}
++#endif
  
  #if defined ABI_LLVM
    typedef ABI_LLVMLayout DefaultAbiState;
@@ -69,6 +170,25 @@ diff -ruN julia-src.orig/src/ccall.cpp julia-src/src/ccall.cpp
  #elif defined _OS_WINDOWS_
  #  if defined _CPU_X86_64_
       typedef ABI_Win64Layout DefaultAbiState;
+@@ -2145,6 +2153,18 @@
+         }
+         llvmf = jl_Module->getOrInsertFunction(symarg.f_name, functype).getCallee();
+     }
++#ifdef __wasm__
++    // A function the module has is called by its name. Natively an image binds a `ccall`
++    // when it first runs, through a pointer it looks up; but a wasm call has to agree
++    // exactly with the type of its callee, which a call through a pointer cannot be made
++    // to. Called by name, the call is fitted to the function's type (whisk_ccall.cpp) and
++    // bound when the code is loaded (whisk_link.cpp), as Whisk binds the `ccall`s of the
++    // images it builds (src/ccall.jl). A function the module does not have is looked up
++    // when it is called, as natively, and that lookup reports it.
++    else if (whisk_find_symbol(symarg.f_name) != NULL) {
++        llvmf = jl_Module->getOrInsertFunction(symarg.f_name, functype).getCallee();
++    }
++#endif
+     else {
+         assert(symarg.f_name != NULL);
+         PointerType *funcptype = PointerType::get(functype, 0);
 diff -ruN julia-src.orig/src/codegen.cpp julia-src/src/codegen.cpp
 --- a/src/codegen.cpp
 +++ b/src/codegen.cpp

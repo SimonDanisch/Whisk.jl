@@ -28,7 +28,9 @@
 #include <llvm/ADT/StringMap.h>
 #include <llvm/BinaryFormat/Wasm.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/Object/Archive.h>
 #include <llvm/Object/Wasm.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Endian.h>
 #include <llvm/Support/LEB128.h>
 #include <llvm/Support/raw_ostream.h>
@@ -84,9 +86,11 @@ void put_section(Bytes &out, uint8_t id, ArrayRef<uint8_t> content)
 }
 
 // What a relocation asks for, by its type: nothing (an index into one of the module's
-// own lists, which stay as they are), the place of a function in the table, or an
-// address in memory.
-enum class Fixup { None, Table, Memory, Unknown };
+// own lists, which stay as they are), the place of a function in the table, an address
+// in memory, or the distance of an address from the place that holds it (tables of
+// relative addresses in data, as LLVM makes them of switch tables and Julia of an
+// image's tables).
+enum class Fixup { None, Table, Memory, Relative, Unknown };
 
 Fixup fixup_of(uint8_t type)
 {
@@ -109,6 +113,8 @@ Fixup fixup_of(uint8_t type)
     case wasm::R_WASM_MEMORY_ADDR_I32:
     case wasm::R_WASM_MEMORY_ADDR_I64:
         return Fixup::Memory;
+    case wasm::R_WASM_MEMORY_ADDR_LOCREL_I32:
+        return Fixup::Relative;
     default:
         return Fixup::Unknown;
     }
@@ -135,6 +141,7 @@ void write_fixup(uint8_t *place, uint8_t type, uint64_t value)
         break;
     case wasm::R_WASM_TABLE_INDEX_I32:
     case wasm::R_WASM_MEMORY_ADDR_I32:
+    case wasm::R_WASM_MEMORY_ADDR_LOCREL_I32:
         support::endian::write32le(place, uint32_t(value));
         break;
     case wasm::R_WASM_TABLE_INDEX_I64:
@@ -249,8 +256,11 @@ struct Placement {
             if (place == nullptr)
                 return link_error("a relocation is outside of its section");
             uint64_t value = addresses[relocation.Index];
-            if (fixup == Fixup::Memory)
+            if (fixup == Fixup::Memory || fixup == Fixup::Relative)
                 value += uint64_t(relocation.Addend);
+            // (relative addresses are only in data, where the place is where it stays)
+            if (fixup == Fixup::Relative)
+                value -= uint64_t(uintptr_t(place));
             write_fixup(place, relocation.Type, value);
         }
         return Error::success();
@@ -500,6 +510,111 @@ void WhiskLinkLayer::emit(std::unique_ptr<orc::MaterializationResponsibility> R,
     if (Error error = R->notifyEmitted())
         return fail(std::move(error));
 #endif
+}
+
+// --- package images written in the module --------------------------------------------
+// Julia in a module writes a package image (`--output-o`, aotcompile.cpp) as an archive
+// of objects: its code ("text#0.o"), its tables ("metadata.o") and its data
+// ("sysimg.o"). Natively a linker makes a shared library of them. Here each becomes a
+// module of its own, as code of the JIT does, and what they refer to is found by name:
+// in each other, else in the runtime. An object is loaded after the objects whose
+// functions it imports, which have to be in their slots when it is instantiated.
+extern "C" int whisk_load_image(const char *path, const char *const *names, void **addresses, size_t count)
+{
+    auto fail = [&](const Twine &message) {
+        errs() << "the package image " << path << " cannot be loaded: " << message << "\n";
+        return 1;
+    };
+    auto buffer = MemoryBuffer::getFile(path);
+    if (!buffer)
+        return fail(buffer.getError().message());
+    auto archive = object::Archive::create((*buffer)->getMemBufferRef());
+    if (!archive)
+        return fail(toString(archive.takeError()));
+    std::vector<MemoryBufferRef> members;
+    Error error = Error::success();
+    for (const object::Archive::Child &child : (*archive)->children(error)) {
+        auto member = child.getMemoryBufferRef();
+        if (!member) {
+            consumeError(std::move(error));
+            return fail(toString(member.takeError()));
+        }
+        members.push_back(*member);
+    }
+    if (error)
+        return fail(toString(std::move(error)));
+    std::vector<std::unique_ptr<object::ObjectFile>> objects;
+    std::vector<std::unique_ptr<Placement>> placements;
+    for (MemoryBufferRef member : members) {
+        auto parsed = object::ObjectFile::createObjectFile(member);
+        if (!parsed)
+            return fail(toString(parsed.takeError()));
+        auto *object = dyn_cast<object::WasmObjectFile>(parsed->get());
+        if (object == nullptr)
+            return fail(member.getBufferIdentifier() + " is not a wasm object");
+        placements.push_back(std::make_unique<Placement>(*object));
+        objects.push_back(std::move(*parsed));
+    }
+
+    // what the objects define, and which of them defines it
+    StringMap<std::pair<uint64_t, size_t>> defined;
+    for (size_t p = 0; p < placements.size(); p++) {
+        const Placement &placement = *placements[p];
+        for (size_t i = 0; i < placement.symbols.size(); i++) {
+            const object::WasmSymbol &symbol = *placement.symbols[i];
+            if (symbol.isDefined() && !symbol.isBindingLocal() && (symbol.isTypeFunction() || symbol.isTypeData()))
+                defined.try_emplace(symbol.Info.Name, placement.addresses[i], p);
+        }
+    }
+    // what they refer to, and which objects' functions each one imports
+    std::vector<DenseSet<size_t>> imports_from(placements.size());
+    for (size_t p = 0; p < placements.size(); p++) {
+        Placement &placement = *placements[p];
+        for (size_t i = 0; i < placement.symbols.size(); i++) {
+            if (!placement.is_external(i))
+                continue;
+            const object::WasmSymbol &symbol = *placement.symbols[i];
+            auto found = defined.find(symbol.Info.Name);
+            if (found != defined.end()) {
+                placement.addresses[i] = found->second.first;
+                if (symbol.isTypeFunction() && found->second.second != p)
+                    imports_from[p].insert(found->second.second);
+            }
+            else if (const whisk_symbol_t *runtime = whisk_find_symbol(symbol.Info.Name.str().c_str())) {
+                placement.addresses[i] = uint64_t(uintptr_t(runtime->address));
+            }
+            else if (!symbol.isBindingWeak()) {
+                return fail("it refers to " + symbol.Info.Name + ", which is not part of this module");
+            }
+        }
+    }
+    std::vector<bool> loaded(placements.size(), false);
+    for (size_t round = 0; round < placements.size(); round++) {
+        for (size_t p = 0; p < placements.size(); p++) {
+            if (loaded[p] || any_of(imports_from[p], [&](size_t other) { return !loaded[other]; }))
+                continue;
+            const Placement &placement = *placements[p];
+            auto module = loadable_module(placement);
+            if (!module)
+                return fail(toString(module.takeError()));
+            std::vector<uint64_t> imported(placement.object.getNumImportedFunctions(), 0);
+            for (size_t i = 0; i < placement.symbols.size(); i++) {
+                const object::WasmSymbol &symbol = *placement.symbols[i];
+                if (symbol.isTypeFunction() && symbol.isUndefined() && symbol.Info.ElementIndex < imported.size())
+                    imported[symbol.Info.ElementIndex] = placement.addresses[i];
+            }
+            if (whisk_host_load(module->data(), module->size(), imported.data(), imported.size()) != 0)
+                return fail("the host could not instantiate " + objects[p]->getFileName());
+            loaded[p] = true;
+        }
+    }
+    if (any_of(loaded, [](bool done) { return !done; }))
+        return fail("its objects import functions from each other in a cycle");
+    for (size_t k = 0; k < count; k++) {
+        auto found = defined.find(names[k]);
+        addresses[k] = found == defined.end() ? nullptr : (void*)uintptr_t(found->second.first);
+    }
+    return 0;
 }
 
 // Call what another object defines through the function table. `callee.address` holds

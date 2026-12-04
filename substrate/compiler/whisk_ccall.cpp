@@ -1,12 +1,13 @@
 // whisk_ccall.cpp — foreign calls of code that is compiled in the module.
 //
 // A `ccall` states the C types by hand, and the JIT turns the name into the address of
-// the function, which is then called with the stated type. A wasm call must agree
+// the function, which is then called with the stated type; code for a package image
+// calls the function by its name (the patch of ccall.cpp). A wasm call must agree
 // exactly with the type of its callee, where native calling conventions forgive an
 // `int` result declared as `Int`, a result that is ignored, or an argument too many.
 // The module's symbol table records the type of every C function (src/whisk_symbols.h),
-// so each call of a known address is checked against it, and the differences that are
-// harmless natively are converted at the call site:
+// so each call of a known address or name is checked against it, and the differences
+// that are harmless natively are converted at the call site:
 //
 //   * an integer of the wrong width is truncated or extended, sign-extending unless
 //     the argument is marked unsigned;
@@ -139,6 +140,55 @@ static void fit_call(CallInst &call, const whisk_symbol_t &symbol)
     call.eraseFromParent();
 }
 
+// The C function a declaration of `M` names, if the module has it: how code for an
+// image calls one (the patch of ccall.cpp), and Julia's code generator calls the runtime.
+// The symbol table also has the functions Julia compiled into the module's images, by
+// the names compiled code calls them (`jlsys_*`). Those that take the task as
+// `swiftself` are not C functions: the backend gives them parameters of its own, which
+// their signatures show. Their calls (not always their declarations) say `swiftcc`, and
+// they are called as declared.
+static bool c_calls_only(const Function &F)
+{
+    for (const User *user : F.users()) {
+        auto *call = dyn_cast<CallBase>(user);
+        if (call != nullptr && call->getCallingConv() != CallingConv::C)
+            return false;
+    }
+    return F.getCallingConv() == CallingConv::C;
+}
+
+static const whisk_symbol_t *named_function(const Function &F)
+{
+    if (!F.isDeclaration() || F.isIntrinsic() || !c_calls_only(F))
+        return nullptr;
+    const whisk_symbol_t *symbol = whisk_find_symbol(F.getName().str().c_str());
+    return symbol != nullptr && symbol->signature != nullptr ? symbol : nullptr;
+}
+
+// The type of a C function as its signature in the symbol table gives it.
+static FunctionType *declared_type(const whisk_symbol_t &symbol, LLVMContext &context)
+{
+    StringRef signature(symbol.signature);
+    bool variadic = signature.ends_with(".");
+    StringRef parameters = signature.substr(1, signature.size() - 1 - variadic);
+    SmallVector<Type*, 8> types;
+    for (char letter : parameters)
+        types.push_back(type_of(letter, context));
+    Type *result = signature[0] == 'v' ? Type::getVoidTy(context) : type_of(signature[0], context);
+    return FunctionType::get(result, types, variadic);
+}
+
+// The wasm type a function type lowers to, as the letters of a signature.
+static std::string letters_of(FunctionType *type)
+{
+    std::string letters(1, type->getReturnType()->isVoidTy() ? 'v' : letter_of(type->getReturnType()));
+    for (Type *parameter : type->params())
+        letters += letter_of(parameter);
+    if (type->isVarArg())
+        letters += '.';
+    return letters;
+}
+
 void whisk_fit_foreign_calls(Module &M)
 {
     for (Function &F : M) {
@@ -147,6 +197,11 @@ void whisk_fit_foreign_calls(Module &M)
                 auto *call = dyn_cast<CallInst>(&instruction);
                 if (call == nullptr)
                     continue;
+                if (auto *callee = dyn_cast<Function>(call->getCalledOperand())) {
+                    if (const whisk_symbol_t *symbol = named_function(*callee))
+                        fit_call(*call, *symbol);
+                    continue;
+                }
                 void *address = constant_callee(*call);
                 if (address == nullptr)
                     continue;
@@ -156,5 +211,23 @@ void whisk_fit_foreign_calls(Module &M)
                     fit_call(*call, *symbol);
             }
         }
+    }
+    // A declaration becomes an import of the function's own type: one declared as
+    // something else (by a `ccall`, which states its types by hand) is declared again.
+    // The calls fitted above now agree with it; the backend adapts any that differ only
+    // in pointers that are integers.
+    for (Function &F : make_early_inc_range(M)) {
+        const whisk_symbol_t *symbol = named_function(F);
+        if (symbol == nullptr)
+            continue;
+        std::string letters = letters_of(F.getFunctionType());
+        // (a declaration with a type that is not one wasm value, a struct, is left as it is)
+        if (letters == symbol->signature || letters.find('\0') != std::string::npos)
+            continue;
+        Function *declaration = Function::Create(declared_type(*symbol, M.getContext()), F.getLinkage(), "", M);
+        declaration->setCallingConv(F.getCallingConv());
+        declaration->takeName(&F);
+        F.replaceAllUsesWith(declaration);
+        F.eraseFromParent();
     }
 }
