@@ -9,14 +9,28 @@
 
 Remove the host CPU name and feature list Julia attaches to every function. They
 describe the machine that built the image and would otherwise be handed to the wasm
-backend.
+backend. The same for what a Windows host adds: the personality function it gives every
+function (`__julia_personality`, for the system's unwinder), and the calling convention of
+Win32 functions (`stdcall`). Julia's exceptions are setjmp and longjmp, so no function has a
+landing pad, and on wasm every call is a C call.
 """
 function strip_host_attributes!(mod::LLVM.Module)
-    for f in mod.functions, attribute in ("target-cpu", "target-features", "tune-cpu")
-        delete!(f.function_attributes, attribute)
+    for f in mod.functions
+        for attribute in ("target-cpu", "target-features", "tune-cpu")
+            delete!(f.function_attributes, attribute)
+        end
+        LLVM.personality(f) === nothing || LLVM.personality!(f, nothing)
+        hostconvention(LLVM.callconv(f)) && LLVM.callconv!(f, LLVM.API.LLVMCCallConv)
+        for block in LLVM.blocks(f), inst in LLVM.instructions(block)
+            inst isa LLVM.CallBase && hostconvention(LLVM.callconv(inst)) && LLVM.callconv!(inst, LLVM.API.LLVMCCallConv)
+        end
     end
     return mod
 end
+
+# Whether the calling convention `cc` is one of a host's own, which the wasm backend does
+# not take: everything but C, fast and cold (the ones Julia's code generator uses there).
+hostconvention(cc::Integer) = !(cc in UInt32.((LLVM.API.LLVMCCallConv, LLVM.API.LLVMFastCallConv, LLVM.API.LLVMColdCallConv)))
 
 """
     untail_struct_calls!(mod) -> count
