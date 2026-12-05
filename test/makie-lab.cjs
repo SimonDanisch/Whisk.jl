@@ -23,6 +23,8 @@ run(async (page) => {
         variants.every(variant => variant.text.prefix_tokens === base.text.prefix_tokens &&
             variant.text.tokenizer.file === base.text.tokenizer.file),
         "the 32-, 64-, and 128-lane graphs use the same Makie documentation prefix and tokenizer");
+    check(captures.every(capture => capture.text.prefill.some(plan => plan.padded && plan.tokens === 128)),
+        "every subgroup variant can process a partial prompt tile in one pass");
 
     check(await page.evaluate(`document.querySelector(".download-notice")?.textContent.includes("3.13 GB")`),
         "the first-download notice is visible");

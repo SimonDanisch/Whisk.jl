@@ -54,15 +54,15 @@
          return asset;
      }
      const response = await fetchDemoFile(url, { signal, cache: "force-cache" });
-@@ -765,16 +795,34 @@
-         token = await stepToken(ids[i], i === ids.length - 1);
+@@ -775,16 +805,34 @@
+         i = end;
          await yieldToPage();
      }
 -    const limit = Math.min(prefixTokens ? 256 : 128, config.context - prefixTokens - ids.length);
 -    showStatus(card, "Generating…", true);
 -    for (let count = 0; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
 -        output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
--        if (count + 1 < limit) token = await stepToken(token, true);
+-        if (count + 1 < limit) token = await stepTokens(config, [token], true);
 -        await yieldToPage();
 -    }
 -    renderTextAnswer(output, output.textContent + decoder.decode());
@@ -77,7 +77,7 @@
 +        for (; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
 +            signal.throwIfAborted();
 +            output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
-+            if (count + 1 < limit) token = await stepToken(token, true);
++            if (count + 1 < limit) token = await stepTokens(config, [token], true);
 +            await yieldToPage();
 +        }
 +        if (count === limit) reason = "limit";
@@ -98,7 +98,7 @@
  }
 
  function waitForPrompt(card, signal, readPrompt) {
-@@ -831,7 +879,7 @@
+@@ -841,7 +889,7 @@
      return new Error(message);
  }
 
@@ -107,7 +107,7 @@
      async function read(name) {
          const response = await fetchDemoFile(new URL(name, root), { signal, cache: "no-cache" });
          if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
-@@ -843,12 +891,33 @@
+@@ -853,12 +901,33 @@
      const result = await read(manifest);
      const { capture } = result;
      if (!capture.adapter_variants?.length) return result;
@@ -146,7 +146,7 @@
  }
 
  function collectGateKinds(value, kinds) {
-@@ -941,15 +1010,19 @@
+@@ -951,15 +1020,19 @@
      let interruptedWork;
      const awaitGPU = operation => waitForGPU(operation, signal, () => { interruptedWork = operation; });
      try {
@@ -168,7 +168,7 @@
              const { tokenizer: moduleURL, docsSearch, docsIndex } = document.querySelector("[data-executor]").dataset;
              const [{ qwenTokenizer }, json] = await Promise.all([
                  import(new URL(moduleURL, document.baseURI).href),
-@@ -978,13 +1051,14 @@
+@@ -988,13 +1061,14 @@
                      }
                      return { tokenizer, ids, sources };
                  }
@@ -185,7 +185,7 @@
          }
          if (file) bitmap = await createImageBitmap(file);
          webgpu = await executor();
-@@ -1156,6 +1230,10 @@
+@@ -1166,6 +1240,10 @@
                      const command = capture.steps[i];
                      return [command, await materialize(command.args, signal, null, null, () => {})];
                  }));
