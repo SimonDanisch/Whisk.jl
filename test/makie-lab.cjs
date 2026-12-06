@@ -46,6 +46,23 @@ run(async (page) => {
         .querySelector(".monaco-editor-div.language-julia .view-lines")?.textContent.includes("axislegend")`, 30),
         "the Bonito observable can replace the starter notebook");
 
+    // Bonito's Slider is in scope of every cell; Makie Lab cells must get Makie's.
+    await page.evaluate(`(() => {
+        const buttons = Array.from(document.querySelectorAll("button"));
+        buttons.find(button => button.textContent === "Read a slider value").click();
+        buttons.find(button => button.textContent === "Load starter").click();
+    })()`);
+    if (check(await page.waitFor(`document.querySelector("iframe").contentDocument
+        .querySelector(".monaco-editor-div.language-julia .view-lines")?.textContent.includes("Slider")`, 30),
+        "the slider starter opens")) {
+        await page.evaluate(`document.querySelector("iframe").contentDocument
+            .querySelector(".monaco-editor-div.language-julia").closest(".bb-cell").querySelector(".run-cell").click()`);
+        check(await page.waitFor(`(() => {
+            const output = document.querySelector("iframe").contentDocument.querySelector(".cell-output-julia");
+            return !!output?.querySelector("canvas") && !/Error/.test(output.textContent);
+        })()`, 120), "the slider starter draws with Makie's Slider");
+    }
+
     const markdown = [
         "## Model response", "", "Here is an **editable** example.", "",
         "```julia", "sum(1:9)", "```", "", "And a second cell:", "",

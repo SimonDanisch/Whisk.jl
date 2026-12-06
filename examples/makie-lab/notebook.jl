@@ -50,10 +50,19 @@ function answer_prose(source)
     return LabMarkdown.markdown(document)
 end
 
+# Every cell module has `using Bonito`, whose Slider and Button widgets shadow Makie's
+# blocks (WGLMakie leaves those two unexported). Makie Lab cells are Makie code, as in
+# the documentation, so the names mean Makie's blocks here.
+function lab_book(path)
+    book = LabBooks.create_book(path)
+    Core.eval(book.runner.mod, :(using WGLMakie; using WGLMakie.Makie: Slider, Button))
+    return book
+end
+
 function lab_answer(source, directory)
     path = joinpath(mktempdir(directory), "answer.md")
     write(path, notebook_markdown(source))
-    book = LabBooks.create_book(path)
+    book = lab_book(path)
     for cell in book.cells
         cell.language == "markdown" || continue
         cell.editor.source[] = answer_prose(cell.editor.source[])
@@ -64,7 +73,7 @@ function lab_answer(source, directory)
 end
 
 function serve_makie_lab(path)
-    book = LabBooks.create_book(path)
+    book = lab_book(path)
     LabBooks.run_all!(book)
     app = App(; title="Makie Lab") do session
         request = Observable("")
