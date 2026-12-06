@@ -9,6 +9,9 @@ export class MakieLab {
         this.pending = null;
         this.frame = null;
         this.notebookReady = false;
+        this.checks = new Map();
+        this.checkId = 0;
+        this.waitingChecks = [];
 
         const { card, form, question, generate, toggle, starter, retry } = elements;
         this.chips.forEach((chip, index) => chip.addEventListener("click", () => this.select(index)));
@@ -32,12 +35,18 @@ export class MakieLab {
         retry.addEventListener("click", () => this.startNotebook());
         window.addEventListener("message", event => this.notebookMessage(event));
         card.addEventListener("makie-lab-weights", ({ detail }) => this.showWeights(detail));
-        card.addEventListener("makie-lab-answer", ({ detail: { markdown, reason } }) => {
+        card.addEventListener("makie-lab-check", ({ detail }) => this.checkAnswer(detail));
+        card.addEventListener("makie-lab-answer", ({ detail: { markdown, reason, check } }) => {
+            const corrections = check?.corrections === 1 ? "after 1 correction" : `after ${check?.corrections} corrections`;
             const status = reason === "limit"
                 ? "The answer reached the model’s token limit. This notebook contains the response so far."
                 : reason === "interrupted"
                     ? "Generation stopped. This notebook contains the response so far."
-                    : "Answer ready. Run a Julia cell with Shift+Enter.";
+                    : check?.ok
+                        ? `Answer ready. Its code ran in Julia ${check.corrections ? corrections : "without errors"}. Run a cell with Shift+Enter.`
+                        : check?.ok === false
+                            ? `Answer ready, but its code still fails in Julia: ${check.summary}`
+                            : "Answer ready. Run a Julia cell with Shift+Enter.";
             this.openDocument(markdown, status, this.generation);
         });
 
@@ -126,6 +135,25 @@ export class MakieLab {
         mount.replaceChildren(frame);
     }
 
+    // The notebook runs the code of an answer in a scratch module and replies with
+    // { ok, summary, feedback }. Without a reply, the answer goes out unchecked.
+    checkAnswer({ markdown, respond }, seconds = 120) {
+        const id = ++this.checkId;
+        const finish = result => {
+            clearTimeout(timer);
+            this.checks.delete(id);
+            respond(result);
+        };
+        const timer = setTimeout(() => finish({ ok: null, summary: "", feedback: "" }), seconds * 1000);
+        this.checks.set(id, finish);
+        const send = () => {
+            this.setNotebookStatus("Running the answer’s code in Julia…", true);
+            this.frame.contentWindow.postMessage({ type: "makie-lab-check", id, markdown }, location.origin);
+        };
+        if (this.notebookReady) send();
+        else this.waitingChecks.push(send);
+    }
+
     openDocument(markdown, status, generation = null) {
         this.pending = { id: ++this.documentId, markdown, status, generation };
         if (this.notebookReady) this.sendDocument();
@@ -140,7 +168,7 @@ export class MakieLab {
 
     notebookMessage(event) {
         if (event.source !== this.frame?.contentWindow || event.origin !== location.origin) return;
-        const { type, text, busy, received, total, id, error } = event.data ?? {};
+        const { type, text, busy, received, total, id, error, ok, summary, feedback } = event.data ?? {};
         if (type === "whisk-startup") {
             if (busy) {
                 this.watchNotebook();
@@ -155,6 +183,9 @@ export class MakieLab {
             this.elements.retry.hidden = true;
             if (this.pending) this.sendDocument();
             else this.setNotebookStatus("Notebook ready. Run a Julia cell with Shift+Enter.", false);
+            this.waitingChecks.splice(0).forEach(send => send());
+        } else if (type === "makie-lab-checked") {
+            this.checks.get(id)?.({ ok, summary, feedback });
         } else if (type === "makie-lab-document" && this.pending?.id === id) {
             clearTimeout(this.startupTimer);
             const { status, generation } = this.pending;

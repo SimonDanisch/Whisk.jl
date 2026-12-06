@@ -95,6 +95,30 @@ run(async (page) => {
         .querySelector(".cell-output-julia")?.textContent.trim() === "45"`, 30),
         "the reader can run a generated Julia cell");
 
+    // Answers are checked in the notebook's Julia before they open; failures come back
+    // with what Julia knows about the names involved.
+    const askCheck = markdown => page.evaluate(`new Promise(resolve =>
+        document.getElementById("qwen").dispatchEvent(new CustomEvent("makie-lab-check", {
+            detail: { markdown: ${JSON.stringify(markdown)}, respond: resolve } })))`);
+    const failing = await askCheck(["```julia", "using CairoMakie", "CairoMakie.activate!()", "fig = Figure()",
+        "ax = Axis(fig[1, 1])", "histogram!(ax, randn(100))", "fig", "```"].join("\n"));
+    check(failing.ok === false && failing.feedback.includes("`hist!`"),
+        "a failing answer comes back with the error and a similar Makie function");
+    const passing = await askCheck(["```julia", "using GLMakie", "fig = Figure()",
+        "hist!(Axis(fig[1, 1]), randn(100))", "fig", "```"].join("\n"));
+    check(passing.ok === true, "an answer whose code draws a figure passes the check");
+
+    const documentation = ["Docs style:", "", "```julia", "using CairoMakie", "CairoMakie.activate!() # hide",
+        "fig = Figure()", "fig", "```"].join("\n");
+    await page.evaluate(`document.getElementById("qwen").dispatchEvent(new CustomEvent("makie-lab-answer", {
+        detail: { markdown: ${JSON.stringify(documentation)}, reason: "stop" }
+    }))`);
+    check(await page.waitFor(`(() => {
+        const text = document.querySelector("iframe").contentDocument
+            .querySelector(".monaco-editor-div.language-julia .view-lines")?.textContent ?? "";
+        return text.includes("WGLMakie") && !text.includes("CairoMakie") && !text.includes("activate!");
+    })()`, 45), "backend setup from the documentation becomes using WGLMakie");
+
     const partial = ["## Partial response", "", "```julia", "lines!("].join("\n");
     await page.evaluate(`document.getElementById("qwen").dispatchEvent(new CustomEvent("makie-lab-answer", {
         detail: { markdown: ${JSON.stringify(partial)}, reason: "limit" }

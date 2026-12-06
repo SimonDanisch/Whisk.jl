@@ -32,7 +32,7 @@
 +}
  const pipelineMethods = new Set(["createPipeline", "createComputePipelines", "createRenderPipeline"]);
  const retryableStatuses = new Set([429, 500, 502, 503, 504]);
-
+ 
 @@ -132,14 +158,18 @@
      cachePromise ??= globalThis.caches?.open(new URL("store/", root).href).catch(() => null);
      const cache = range?.archive ? null : await cachePromise;
@@ -54,60 +54,130 @@
          return asset;
      }
      const response = await fetchDemoFile(url, { signal, cache: "force-cache" });
-@@ -775,16 +805,34 @@
-         i = end;
-         await yieldToPage();
-     }
+@@ -764,27 +794,94 @@
+     output.hidden = false;
+     showDocumentationSources(card, []);
+     showStatus(card, "Reading prompt…", true);
+-    let token;
+-    for (let i = 0; i < ids.length;) {
+-        const remaining = ids.length - i;
+-        const covering = remaining > 16 ?
+-            config.prefill?.findLast(plan => plan.padded && plan.tokens >= remaining) : undefined;
+-        const plan = covering ?? config.prefill?.find(plan => plan.tokens <= remaining) ?? config;
+-        const end = i + Math.min(plan.tokens ?? 1, remaining);
+-        token = await stepTokens(plan, ids.slice(i, end), end === ids.length);
+-        i = end;
+-        await yieldToPage();
+-    }
 -    const limit = Math.min(prefixTokens ? 256 : 128, config.context - prefixTokens - ids.length);
 -    showStatus(card, "Generating…", true);
 -    for (let count = 0; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
 -        output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
 -        if (count + 1 < limit) token = await stepTokens(config, [token], true);
 -        await yieldToPage();
--    }
--    renderTextAnswer(output, output.textContent + decoder.decode());
-+    const lab = card.hasAttribute("data-makie-lab");
-+    const remaining = config.context - prefixTokens - ids.length;
-+    const limit = lab ? remaining : Math.min(prefixTokens ? 256 : 128, remaining);
-+    let count = 0;
-+    let reason = "stop";
-+    let markdown;
-+    showStatus(card, "Generating an answer…", true);
-+    try {
-+        for (; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
-+            signal.throwIfAborted();
-+            output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
-+            if (count + 1 < limit) token = await stepTokens(config, [token], true);
++    const read = async tokens => {
++        let token;
++        for (let i = 0; i < tokens.length;) {
++            const remaining = tokens.length - i;
++            const covering = remaining > 16 ?
++                config.prefill?.findLast(plan => plan.padded && plan.tokens >= remaining) : undefined;
++            const plan = covering ?? config.prefill?.find(plan => plan.tokens <= remaining) ?? config;
++            const end = i + Math.min(plan.tokens ?? 1, remaining);
++            token = await stepTokens(plan, tokens.slice(i, end), end === tokens.length);
++            i = end;
 +            await yieldToPage();
 +        }
-+        if (count === limit) reason = "limit";
++        return token;
++    };
++    let token = await read(ids);
++    const lab = card.hasAttribute("data-makie-lab");
++    let markdown = "";
++    const generate = async () => {
++        const remaining = config.context - position;
++        const limit = lab ? remaining : Math.min(prefixTokens ? 256 : 128, remaining);
++        let count = 0;
++        output.textContent = "";
++        try {
++            for (; count < limit && token !== config.eos && !tokenizer.stop.has(token); count++) {
++                signal.throwIfAborted();
++                output.textContent += decoder.decode(tokenizer.bytes(token), { stream: true });
++                if (count + 1 < limit) token = await stepTokens(config, [token], true);
++                await yieldToPage();
++            }
++        } finally {
++            markdown = output.textContent + decoder.decode();
++        }
++        return count === limit ? "limit" : "stop";
++    };
++    let reason = "stop";
++    let check;
++    showStatus(card, "Generating an answer…", true);
++    try {
++        reason = await generate();
++        // Makie Lab runs the code of the answer in its notebook. A failure goes back to
++        // the model as the next turn of the conversation, while the context lasts.
++        const corrections = 2;
++        const turn = chatTurns(tokenizer);
++        for (let round = 0; lab && reason === "stop" && markdown.trim(); round++) {
++            showStatus(card, "Running the code in Julia…", true);
++            check = { ...await checkAnswer(card, markdown, signal), corrections: round };
++            if (check.ok !== false || round === corrections) break;
++            const feedback = turn(check.feedback);
++            if (position + feedback.length + 256 > config.context) break;
++            showStatus(card, "Correcting the code: " + check.summary, true);
++            token = await read(feedback);
++            showStatus(card, "Generating a corrected answer…", true);
++            reason = await generate();
++        }
 +    } catch (error) {
 +        reason = "interrupted";
 +        throw error;
 +    } finally {
-+        markdown = output.textContent + decoder.decode();
 +        if (lab && markdown.trim()) {
-+            card.dispatchEvent(new CustomEvent("makie-lab-answer", { detail: { markdown, reason } }));
++            card.dispatchEvent(new CustomEvent("makie-lab-answer", { detail: { markdown, reason, check } }));
 +        }
-+    }
+     }
+-    renderTextAnswer(output, output.textContent + decoder.decode());
 +    if (!lab) renderTextAnswer(output, markdown);
      showDocumentationSources(card, prompt.sources ?? []);
 -    showStatus(card, "Complete");
 +    showStatus(card, reason === "limit" ? "Answer reached the token limit"
 +        : markdown.trim() ? "Answer complete" : "The model returned an empty answer. Try rephrasing the question.");
++}
++
++// The tokens that end the model's turn and start a new user turn with `text`.
++function chatTurns(tokenizer) {
++    const sample = tokenizer.prompt("x");
++    const end = sample.find(id => tokenizer.stop.has(id));
++    const newline = sample[sample.indexOf(end) + 1];
++    return text => [end, newline, ...tokenizer.prompt(text)];
++}
++
++// Makie Lab answers with { ok, summary, feedback } after running the code in its
++// notebook; ok is null when the notebook could not check it.
++function checkAnswer(card, markdown, signal) {
++    signal.throwIfAborted();
++    return new Promise((resolve, reject) => {
++        const stopped = () => reject(signal.reason);
++        signal.addEventListener("abort", stopped, { once: true });
++        card.dispatchEvent(new CustomEvent("makie-lab-check", { detail: { markdown, respond: result => {
++            signal.removeEventListener("abort", stopped);
++            resolve(result);
++        } } }));
++    });
  }
-
+ 
  function waitForPrompt(card, signal, readPrompt) {
-@@ -841,7 +889,7 @@
+@@ -841,7 +938,7 @@
      return new Error(message);
  }
-
+ 
 -async function loadCapture(manifest, signal, adapter) {
 +async function loadCapture(manifest, signal, adapter, labCard) {
      async function read(name) {
          const response = await fetchDemoFile(new URL(name, root), { signal, cache: "no-cache" });
          if (!response.ok) throw new Error(`Demo download failed (HTTP ${response.status})`);
-@@ -853,12 +901,33 @@
+@@ -853,12 +950,33 @@
      const result = await read(manifest);
      const { capture } = result;
      if (!capture.adapter_variants?.length) return result;
@@ -144,9 +214,9 @@
 +    }
 +    return result;
  }
-
+ 
  function collectGateKinds(value, kinds) {
-@@ -951,15 +1020,19 @@
+@@ -951,15 +1069,19 @@
      let interruptedWork;
      const awaitGPU = operation => waitForGPU(operation, signal, () => { interruptedWork = operation; });
      try {
@@ -168,7 +238,7 @@
              const { tokenizer: moduleURL, docsSearch, docsIndex } = document.querySelector("[data-executor]").dataset;
              const [{ qwenTokenizer }, json] = await Promise.all([
                  import(new URL(moduleURL, document.baseURI).href),
-@@ -988,13 +1061,14 @@
+@@ -988,13 +1110,14 @@
                      }
                      return { tokenizer, ids, sources };
                  }
@@ -185,7 +255,7 @@
          }
          if (file) bitmap = await createImageBitmap(file);
          webgpu = await executor();
-@@ -1166,6 +1240,10 @@
+@@ -1166,6 +1289,10 @@
                      const command = capture.steps[i];
                      return [command, await materialize(command.args, signal, null, null, () => {})];
                  }));
