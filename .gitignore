@@ -8,3 +8,6 @@ Manifest.toml
 
 # what Julia compiled for the notebooks of the BonitoBook example (its build.jl)
 examples/bonitobook/BookPage/src/recorded.jl
+
+# Bonito bundles ES6 modules next to their source when a page is exported
+*.bundled.js
