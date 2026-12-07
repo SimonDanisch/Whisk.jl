@@ -36,12 +36,10 @@ function question_panel(examples)
         output, reference;
         class="pane assistant", id="qwen", Symbol("data-manifest") => "qwen.json",
         Symbol("data-makie-lab") => "true",
+        # The model's system prompt, the cheatsheet, has the rules and examples.
         Symbol("data-prompt-instructions") =>
-            "Write a concise answer in Markdown for a browser notebook. WGLMakie is the plotting backend available in this notebook. " *
-            "Use `using WGLMakie` as your only plotting import. Put self-contained examples in fenced julia blocks and define every variable. " *
-            "For a new 2D plot, follow this cell structure and adapt the plotting call and data to the question:\n" *
-            "```julia\nusing WGLMakie\nfig = Figure()\nax = Axis(fig[1, 1])\nlines!(ax, [1, 2, 3], [2, 4, 3])\nfig\n```\n" *
-            "BonitoBook displays the last value of a cell. Close every code fence.",
+            "Write a concise answer in Markdown for a browser notebook that runs WGLMakie: one or two sentences, " *
+            "then one complete julia code block. Define all data in the block and end it with the figure, `fig`.",
         Symbol("aria-labelledby") => "ask-title")
     return (; panel, form, question, chips, generate, toggle, output, reference, weights, weight_status)
 end
@@ -61,7 +59,7 @@ function notebook_panel()
     return (; panel, starter, retry, status, spinner, progress, mount)
 end
 
-function lab_app(examples, player_file, web_sources, executor_file, features)
+function lab_app(examples, player_file, web_sources, executor_file, features, download)
     player = Bonito.ES6Module(player_file)
     return Bonito.App(; title="Makie Lab") do session
         asset(path) = Bonito.url(session, Bonito.Asset(path))
@@ -72,7 +70,7 @@ function lab_app(examples, player_file, web_sources, executor_file, features)
             D.header(D.h1("Makie Lab"),
                 D.a("Makie documentation"; href="https://docs.makie.org/stable/");
                 class="page-header"),
-            D.p("First visit downloads about 3.13 GB of model weights plus Julia. Your browser saves the files for reloads when storage is available.";
+            D.p("First visit downloads about $(round(download / 1e9; digits=2)) GB of model weights plus Julia. Your browser saves the files for reloads when storage is available.";
                 class="download-notice"),
             D.div(qa.panel, notebook.panel; class="workspace");
             Symbol("data-executor") => asset(executor_file),
@@ -105,9 +103,11 @@ function notebook_app(boot, settings, example)
     # BonitoBook requires cell options on executable Markdown fences.
     notebook = "$(example.instruction)\n\n```julia (editor=true, logging=false, output=true)\n" *
         example.code * "\n```\n"
+    sources = map(("check.jl", "notebook.jl")) do file
+        "include_string(Main, String(hex2bytes(\"$(bytes2hex(read(joinpath(@__DIR__, file))))\")), \"$file\"); "
+    end
     program = "import Random; Random.seed!(); mkpath(\"/book\"); " *
-        "write(\"/book/makie-lab.md\", hex2bytes(\"$(bytes2hex(codeunits(notebook)))\")); " *
-        "include_string(Main, String(hex2bytes(\"$(bytes2hex(read(joinpath(@__DIR__, "notebook.jl"))))\")), \"makie-lab.jl\")"
+        "write(\"/book/makie-lab.md\", hex2bytes(\"$(bytes2hex(codeunits(notebook)))\")); " * join(sources)
     return Bonito.App(; title="WGLMakie notebook") do session
         page = D.main(D.p("Loading Julia and WGLMakie…"); id="whisk-boot",
             Symbol("data-program") => program, Symbol("data-report-progress") => "true", settings...)
@@ -154,14 +154,34 @@ function read_model_capture(model_dir, filename)
     basename(filename) == filename || error("Invalid model manifest path $filename")
     capture = JSON.parse(read(joinpath(model_dir, filename), String); dicttype=Dict)
     text = only(step["args"] for step in capture["steps"] if step["name"] == "text")
-    get(text, "prefix_tokens", 0) > 0 || error("$filename needs a cached Makie documentation prefix")
+    get(text, "prefix_tokens", 0) > 0 || error("$filename needs the cached cheatsheet prompt")
     return capture, text
 end
+
+# The bytes of the files a capture loads: weight pack ranges and the store's files.
+function model_files!(files, value::AbstractDict, model_dir)
+    if haskey(value, "file") && haskey(value, "encoding")
+        range = get(value, "range", nothing)
+        if range === nothing
+            files[value["file"]] = filesize(joinpath(model_dir, value["file"]))
+        else
+            files[(range["url"], range["start"])] = range["size"]
+        end
+    end
+    foreach(child -> model_files!(files, child, model_dir), values(value))
+    return files
+end
+model_files!(files, values::AbstractVector, model_dir) =
+    (foreach(child -> model_files!(files, child, model_dir), values); files)
+model_files!(files, value, model_dir) = files
+
+download_bytes(capture, model_dir) = sum(values(model_files!(Dict{Any,Int}(), capture, model_dir)))
 
 """Export Makie Lab beside the Whisk BonitoBook demo, reusing its runtime files."""
 function export_lab(site, web_sources, model_dir, executor_file; weights_base)
     root = abspath(site)
     manifest, text = read_model_capture(model_dir, "qwen.json")
+    download = download_bytes(manifest, model_dir)
     examples = JSON.parse(read(joinpath(@__DIR__, "examples.json"), String))
     target = mkpath(joinpath(root, "makie-lab"))
     model = mkpath(joinpath(target, "model"))
@@ -192,7 +212,7 @@ function export_lab(site, web_sources, model_dir, executor_file; weights_base)
         patches = joinpath.(@__DIR__, ("player.patch", "executor.patch"))
         run(Cmd(`git apply --no-index --whitespace=nowarn $patches`; dir=directory))
         Bonito.export_static(joinpath(target, "index.html"),
-            lab_app(examples, player, abspath(web_sources), executor, manifest["features"]);
+            lab_app(examples, player, abspath(web_sources), executor, manifest["features"], download);
             asset_server=Bonito.AssetFolder(root, target))
     end
     return target

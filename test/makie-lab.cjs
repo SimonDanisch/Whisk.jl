@@ -1,7 +1,9 @@
 const { run, check } = require("./browser.cjs");
 const { app, session } = require("electron");
+const fs = require("fs");
+const path = require("path");
 
-// This check needs the notebook and response bridge, not the 3 GB inference weights.
+// This check needs the notebook and response bridge, not the inference weights.
 app.whenReady().then(() => session.defaultSession.webRequest.onBeforeRequest(
     { urls: ["https://huggingface.co/*qwen-weights-*.bin*"] },
     (_details, respond) => respond({ cancel: true }),
@@ -18,15 +20,15 @@ run(async (page) => {
         }));
     })()`);
     const [base, ...variants] = captures;
-    check(base.text.prefix_tokens > 0, "the model manifest has the Makie documentation prefix");
+    check(base.text.prefix_tokens > 0, "the model manifest has the cached cheatsheet prompt");
     check(base.subgroup === 64 && [32, 128].every(width => variants.some(variant => variant.subgroup === width)) &&
         variants.every(variant => variant.text.prefix_tokens === base.text.prefix_tokens &&
             variant.text.tokenizer.file === base.text.tokenizer.file),
-        "the 32-, 64-, and 128-lane graphs use the same Makie documentation prefix and tokenizer");
+        "the 32-, 64-, and 128-lane graphs use the same cheatsheet prompt and tokenizer");
     check(captures.every(capture => capture.text.prefill.some(plan => plan.padded && plan.tokens === 128)),
         "every subgroup variant can process a partial prompt tile in one pass");
 
-    check(await page.evaluate(`document.querySelector(".download-notice")?.textContent.includes("3.13 GB")`),
+    check(await page.evaluate(`/downloads about \\d+\\.\\d+ GB of model weights/.test(document.querySelector(".download-notice")?.textContent ?? "")`),
         "the first-download notice is visible");
     const drawn = await page.waitFor(`(() => {
         const doc = document.querySelector("iframe")?.contentDocument;
@@ -107,6 +109,17 @@ run(async (page) => {
     const passing = await askCheck(["```julia", "using GLMakie", "fig = Figure()",
         "hist!(Axis(fig[1, 1]), randn(100))", "fig", "```"].join("\n"));
     check(passing.ok === true, "an answer whose code draws a figure passes the check");
+
+    // The model answers by adapting the cheatsheet's examples: each must run here.
+    const cheatsheet = fs.readFileSync(path.join(__dirname, "..", "examples", "makie-lab", "cheatsheet.md"), "utf8");
+    const examples = [...cheatsheet.matchAll(/^```julia\n[\s\S]*?^```$/gm)].map(match => match[0]);
+    const failures = [];
+    for (const example of examples) {
+        const result = await askCheck(example);
+        if (result.ok !== true) failures.push(`${example.split("\n").find(line => /!\(|Figure|Axis/.test(line))}: ${result.summary}`);
+    }
+    check(examples.length >= 10 && failures.length === 0,
+        `all ${examples.length} cheatsheet examples run in the notebook` + (failures.length ? `; failing: ${failures.join("; ")}` : ""));
 
     const documentation = ["Docs style:", "", "```julia", "using CairoMakie", "CairoMakie.activate!() # hide",
         "fig = Figure()", "fig", "```"].join("\n");

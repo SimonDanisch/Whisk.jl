@@ -1,0 +1,79 @@
+## All plot functions
+
+Each also exists without `!` (new figure) and with a grid position.
+
+- `ablines!(ax, ...)`: Creates a line defined by `f(x) = slope * x + intercept` crossing a whole `Axis` at its current limits.
+- `annotation!(ax, ...)`: Annotate one or more target points with a combination of optional text labels and connections between labels and targets, typically in the form of an arrow.
+- `arc!(ax, ...)`: Plots a circular arc centered at `origin` with the given `radius` from `start_angle` to `stop_angle`.
+- `arrows2d!(ax, ...)`: Plots arrows as 2D shapes.
+- `arrows3d!(ax, ...)`: Plots arrows as 3D shapes.
+- `band!(ax, ...)`: Plots a band between lower and upper bounds.
+- `barplot!(ax, ...)`: Plots bars of the given heights at the given positions.
+- `boxplot!(ax, ...)`: Draw a Tukey style boxplot consisting of 3 components:
+- `bracket!(ax, ...)`: Draws a bracket between each pair of points with a text label at the midpoint.
+- `contour!(ax, ...)`: Draws 2D lines on the grid defined by `xs` and `ys` where the `data` values match a level value.
+- `contour3d!(ax, ...)`: Draws lines in the 2D grid defined by `xs` and `ys` where the `z` values match a level value.
+- `contourf!(ax, ...)`: Plots a filled contour where each pixel in the grid defined by `xs` and `ys` is colored based on the level its `data` values map to.
+- `crossbar!(ax, ...)`: Draw a crossbar.
+- `datashader!(ax, ...)`: Data shader for large point datasets.
+- `dendrogram!(ax, ...)`: Draws a [dendrogram](https://en.wikipedia.org/wiki/Dendrogram) with leaf nodes specified by `positions` and parent nodes identified by `merges`.
+- `density!(ax, ...)`: Plots a kernel density estimate of values.
+- `ecdfplot!(ax, ...)`: Plot the empirical cumulative distribution function (ECDF) of data values.
+- `errorbars!(ax, ...)`: Plots errorbars at (x, y) positions, extending by errors in the given `direction`.
+- `heatmap!(ax, ...)`: Plots a `data` matrix as a heatmap, i.e.
+- `hexbin!(ax, ...)`: Plots a heatmap with hexagonal bins for the observations `xs` and `ys`.
+- `hist!(ax, ...)`: Plot a histogram which draws bars whose height corresponds to the number of values that fall into certain ranges.
+- `hlines!(ax, ...)`: Draws horizontal lines across an `Axis`.
+- `hspan!(ax, ...)`: Draws horizontal bands spanning across an `Axis`.
+- `image!(ax, ...)`: Plots an image on a rectangle bounded by `x` and `y` (defaults to size of image).
+- `lines!(ax, ...)`: Plots a line connecting consecutive positions.
+- `linesegments!(ax, ...)`: Plots line segments between each consecutive pair of positions.
+- `mesh!(ax, ...)`: Plots a 2D or 3D mesh.
+- `meshscatter!(ax, ...)`: Plots a single mesh at multiple positions.
+- `pathtext!(ax, ...)`: Draw `text` along a path.
+- `pie!(ax, ...)`: Creates a pie chart from the given `values`.
+- `poly!(ax, ...)`: Plots a polygon based on the arguments given.
+- `qqnorm!(ax, ...)`: Draw a Q-Q plot of data against the standard normal distribution.
+- `qqplot!(ax, ...)`: Draw a Q-Q plot, comparing quantiles of two distributions.
+- `rainclouds!(ax, ...)`: Raincloud plots combine a (half) violin plot, box plot and scattered points to create an appealing and informative visualization, particularly useful for large datasets.
+- `rangebars!(ax, ...)`: Plots rangebars at `val` in one dimension, extending from `low` to `high` in the other dimension given the chosen `direction`.
+- `scatter!(ax, ...)`: Plots a marker at each position.
+- `scatterlines!(ax, ...)`: Plots `scatter` markers with `lines` between them.
+- `series!(ax, ...)`: Plots multiple curves as a series.
+- `spy!(ax, ...)`: Visualizes a sparse matrix as a collection of colored rectangles.
+- `stairs!(ax, ...)`: Plots a line that connects coordinates with only axis-aligned segments.
+- `stem!(ax, ...)`: Plots markers at the given positions with stem lines extending from `offset`.
+- `stephist!(ax, ...)`: Plot a step histogram which shows the outline of the histogram.
+- `streamplot!(ax, ...)`: Plot streamlines of a vector field function in a given bounding box.
+- `surface!(ax, ...)`: Plots a surface defined by a grid of vertices.
+- `text!(ax, ...)`: Plots one or multiple texts passed via the `text` keyword.
+- `textlabel!(ax, ...)`: Plots text with backgrounds at set positions.
+- `tooltip!(ax, ...)`: Creates a tooltip pointing at a position displaying a given string.
+- `tricontour!(ax, ...)`: Plots isolines of a scalar field on an unstructured triangular grid.
+- `tricontourf!(ax, ...)`: Plots a filled tricontour of height information.
+- `triplot!(ax, ...)`: Plots a triangulation based on the provided positions or `Triangulation` from DelaunayTriangulation.jl.
+- `violin!(ax, ...)`: Draws a violin plot which consists of pairs of density plots drawn side by side.
+- `vlines!(ax, ...)`: Draws vertical lines across an `Axis`.
+- `volume!(ax, ...)`: Plots a volume with optional physical dimensions `x, y, z`.
+- `volumeslices!(ax, ...)`: Draws heatmap slices visualizing an xy, yz and xz plane of the volume data v.
+- `voronoiplot!(ax, ...)`: Generate and plot a Voronoi tessellation from heatmap-like or point-based data.
+- `voxels!(ax, ...)`: Plots a 3D array of data as voxels (small cubes) within the limits defined by `x`, `y` and `z`.
+- `vspan!(ax, ...)`: Draws vertical bands spanning across an `Axis`.
+- `waterfall!(ax, ...)`: Plots a [waterfall chart](https://en.wikipedia.org/wiki/Waterfall_chart) to visualize individual positive and negative components that add up to a net result as a barplot with stacked bars next to each other.
+- `wireframe!(ax, ...)`: Draws a wireframe of surface or mesh data.
+
+## Attribute names
+
+- `Axis`: alignmode, aspect, autolimitaspect, backgroundcolor, bottomspinecolor, bottomspinevisible, dim1_conversion, dim2_conversion, flip_ylabel, halign, height, leftspinecolor, leftspinevisible, limits, panbutton, recomputelimitskey, resetlimitskey, rightspinecolor, rightspinevisible, spinewidth, subtitle, subtitlecolor, subtitlefont, subtitlegap, subtitlelineheight, subtitlesize, subtitlevisible, tellheight, tellwidth, title, titlealign, titlecolor, titlefont, titlegap, titlelineheight, titlesize, titlevisible, topspinecolor, topspinevisible, valign, width, x_unit_in_label, x_unit_in_ticklabel, xautolimitmargin, xaxisposition, xgridcolor, xgridstyle, xgridvisible, xgridwidth, xlabel, xlabel_suffix, xlabelcolor, xlabelfont, xlabelpadding, xlabelrotation, xlabelsize, xlabelvisible, xminorgridcolor, xminorgridstyle, xminorgridvisible, xminorgridwidth, xminortickalign, xminortickcolor, xminorticks, xminorticksize, xminorticksvisible, xminortickwidth, xpankey, xpanlock, xrectzoom, xreversed, xscale, xtickalign, xtickcolor, xtickformat, xticklabelalign, xticklabelcolor, xticklabelfont, xticklabelpad, xticklabelrotation, xticklabelsize, xticklabelspace, xticklabelsvisible, xticks, xticksize, xticksmirrored, xticksvisible, xtickwidth, xtrimspine, xzoomkey, xzoomlock, y_unit_in_label, y_unit_in_ticklabel, yautolimitmargin, yaxisposition, ygridcolor, ygridstyle, ygridvisible, ygridwidth, ylabel, ylabel_suffix, ylabelcolor, ylabelfont, ylabelpadding, ylabelrotation, ylabelsize, ylabelvisible, yminorgridcolor, yminorgridstyle, yminorgridvisible, yminorgridwidth, yminortickalign, yminortickcolor, yminorticks, yminorticksize, yminorticksvisible, yminortickwidth, ypankey, ypanlock, yrectzoom, yreversed, yscale, ytickalign, ytickcolor, ytickformat, yticklabelalign, yticklabelcolor, yticklabelfont, yticklabelpad, yticklabelrotation, yticklabelsize, yticklabelspace, yticklabelsvisible, yticks, yticksize, yticksmirrored, yticksvisible, ytickwidth, ytrimspine, yzoomkey, yzoomlock, zoombutton
+- `Axis3`: alignmode, aspect, axis_translation_mod, azimuth, backgroundcolor, clip, clip_decorations, cursorfocuskey, dim1_conversion, dim2_conversion, dim3_conversion, elevation, front_spines, halign, height, limits, near, perspectiveness, protrusions, recomputelimitskey, resetlimitskey, resetrotationkey, targetlimits, tellheight, tellwidth, title, titlealign, titlecolor, titlefont, titlegap, titlesize, titlevisible, valign, viewmode, width, x_unit_in_label, x_unit_in_ticklabel, xautolimitmargin, xgridcolor, xgridvisible, xgridwidth, xlabel, xlabel_suffix, xlabelalign, xlabelcolor, xlabelfont, xlabeloffset, xlabelrotation, xlabelsize, xlabelvisible, xreversed, xspinecolor_1, xspinecolor_2, xspinecolor_3, xspinecolor_4, xspinesvisible, xspinewidth, xtickcolor, xtickformat, xticklabelcolor, xticklabelfont, xticklabelpad, xticklabelsize, xticklabelsvisible, xticks, xticksize, xticksvisible, xtickwidth, xtranslationkey, xtranslationlock, xypanelcolor, xypanelvisible, xzoomkey, xzoomlock, xzpanelcolor, xzpanelvisible, y_unit_in_label, y_unit_in_ticklabel, yautolimitmargin, ygridcolor, ygridvisible, ygridwidth, ylabel, ylabel_suffix, ylabelalign, ylabelcolor, ylabelfont, ylabeloffset, ylabelrotation, ylabelsize, ylabelvisible, yreversed, yspinecolor_1, yspinecolor_2, yspinecolor_3, yspinecolor_4, yspinesvisible, yspinewidth, ytickcolor, ytickformat, yticklabelcolor, yticklabelfont, yticklabelpad, yticklabelsize, yticklabelsvisible, yticks, yticksize, yticksvisible, ytickwidth, ytranslationkey, ytranslationlock, yzoomkey, yzoomlock, yzpanelcolor, yzpanelvisible, z_unit_in_label, z_unit_in_ticklabel, zautolimitmargin, zgridcolor, zgridvisible, zgridwidth, zlabel, zlabel_suffix, zlabelalign, zlabelcolor, zlabelfont, zlabeloffset, zlabelrotation, zlabelsize, zlabelvisible, zoommode, zreversed, zspinecolor_1, zspinecolor_2, zspinecolor_3, zspinecolor_4, zspinesvisible, zspinewidth, ztickcolor, ztickformat, zticklabelcolor, zticklabelfont, zticklabelpad, zticklabelsize, zticklabelsvisible, zticks, zticksize, zticksvisible, ztickwidth, ztranslationkey, ztranslationlock, zzoomkey, zzoomlock
+- `lines`: alpha, clip_planes, color, colormap, colorrange, colorscale, cycle, depth_shift, fxaa, highclip, inspectable, inspector_label, joinstyle, linecap, linestyle, linewidth, lowclip, miter_limit, model, name, nan_color, overdraw, rasterize, space, ssao, transformation, transparency, visible
+- `scatter`: alpha, clip_planes, color, colormap, colorrange, colorscale, cycle, depth_shift, depthsorting, distancefield, font, fxaa, glowcolor, glowwidth, highclip, inspectable, inspector_label, lowclip, marker, marker_offset, markersize, markerspace, model, name, nan_color, overdraw, rasterize, rotation, rotations, space, ssao, strokecolor, strokewidth, transform_marker, transformation, transparency, visible
+- `barplot`: alpha, bar_labels, clip_planes, color, color_over_background, color_over_bar, colormap, colorrange, colorscale, cycle, depth_shift, direction, dodge, dodge_gap, fillto, flip_labels_at, fxaa, gap, highclip, inspectable, inspector_label, label_align, label_color, label_font, label_formatter, label_offset, label_position, label_rotation, label_size, lowclip, model, n_dodge, name, nan_color, offset, overdraw, rasterize, space, ssao, stack, strokecolor, strokewidth, transformation, transparency, visible, width
+- `hist`: alpha, bar_labels, bins, clip_planes, color, colormap, colorrange, colorscale, cycle, depth_shift, direction, dodge, dodge_gap, fillto, flip_labels_at, fxaa, gap, highclip, inspectable, inspector_label, label_align, label_color, label_font, label_formatter, label_offset, label_position, label_rotation, label_size, lowclip, model, n_dodge, name, nan_color, normalization, offset, over_background_color, over_bar_color, overdraw, rasterize, scale_to, space, ssao, stack, strokecolor, strokewidth, transformation, transparency, visible, weights
+- `heatmap`: alpha, background_visible, clip_planes, colormap, colorrange, colorscale, depth_shift, fxaa, highclip, inspectable, inspector_label, interpolate, lowclip, model, name, nan_color, overdraw, rasterize, space, ssao, transformation, transparency, visible
+- `text`: align, alpha, clip_planes, color, colormap, colorrange, colorscale, depth_shift, font, fonts, fontsize, fxaa, glowcolor, glowwidth, highclip, inspectable, inspector_label, justification, lineheight, lowclip, markerspace, model, name, nan_color, offset, overdraw, position, rasterize, rotation, space, ssao, strokecolor, strokewidth, text, text_handler, textsize, transform_marker, transformation, transparency, visible, word_wrap_width
+- `errorbars`: alpha, clip_planes, color, colormap, colorrange, colorscale, cycle, depth_shift, direction, fxaa, highclip, inspectable, inspector_label, linecap, linestyle, linewidth, lowclip, model, name, nan_color, overdraw, rasterize, space, ssao, transformation, transparency, visible, whiskerwidth
+- `surface`: alpha, backlight, clip_planes, color, colormap, colorrange, colorscale, depth_shift, diffuse, fxaa, highclip, inspectable, inspector_label, interpolate, invert_normals, lowclip, matcap, material, model, name, nan_color, overdraw, rasterize, shading, shininess, space, specular, ssao, strokecolor, strokeedges, strokewidth, transformation, transparency, uv_transform, visible
+- `Legend`: alignmode, alpha, backgroundcolor, bgcolor, colgap, framecolor, framevisible, framewidth, gridshalign, gridsvalign, groupgap, halign, heatmapcolorrange, heatmaplimits, heatmapvalues, height, imagecolorrange, imagelimits, imagevalues, joinstyle, label, labelcolor, labelfont, labelhalign, labeljustification, labelsize, labelvalign, linecap, linecolor, linecolormap, linecolorrange, linepoints, linestyle, linewidth, margin, marker, markercolor, markercolormap, markercolorrange, markerpoints, markersize, markerstrokecolor, markerstrokewidth, mesh, meshcolor, meshcolormap, meshcolorrange, meshscattercolor, meshscattercolormap, meshscattercolorrange, meshscattermarker, meshscatterpoints, meshscatterrotation, meshscattersize, nbanks, orientation, padding, patchcolor, patchlabelgap, patchsize, patchstrokecolor, patchstrokewidth, polycolor, polycolormap, polycolorrange, polypoints, polystrokecolor, polystrokewidth, rowgap, surfacecolormap, surfacecolorrange, surfacedata, surfacevalues, tellheight, tellwidth, titlecolor, titlefont, titlegap, titlehalign, titleposition, titlesize, titlevalign, titlevisible, valign, width
+- `Colorbar`: alignmode, alpha, bottomspinecolor, bottomspinevisible, colormap, colorrange, dim_conversion, flip_vertical_label, flipaxis, halign, height, highclip, label, label_suffix, labelcolor, labelfont, labelpadding, labelrotation, labelsize, labelvisible, leftspinecolor, leftspinevisible, limits, lowclip, margin, minortickalign, minortickcolor, minorticks, minorticksize, minorticksvisible, minortickwidth, nsteps, rightspinecolor, rightspinevisible, scale, size, spinewidth, tellheight, tellwidth, tickalign, tickcolor, tickformat, ticklabelalign, ticklabelcolor, ticklabelfont, ticklabelpad, ticklabelrotation, ticklabelsize, ticklabelspace, ticklabelsvisible, ticks, ticksize, ticksvisible, tickwidth, topspinecolor, topspinevisible, unit_in_label, unit_in_ticklabel, valign, values, vertical, width
+- `Slider`: alignmode, color_active, color_active_dimmed, color_inactive, halign, height, horizontal, linewidth, range, snap, startvalue, tellheight, tellwidth, update_while_dragging, valign, value, width
