@@ -63,7 +63,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: SimonDanisch/MantleToolbox.jl
-          ref: a2d6232e27aad23146aa35fce8c7b37558b33277
+          ref: 7da82de38a295d4469774ee8d695682bda19fe3b
           path: mantle-toolbox
           persist-credentials: false
       - uses: julia-actions/setup-julia@v2
@@ -114,14 +114,14 @@ jobs:
           ls -l site/bonitobook
       - name: Export Makie Lab
         env:
-          WEIGHTS_BASE: https://huggingface.co/SimSimDanDan/qwen3.5-2b-makie-lab/resolve/3d9235d97e82231e9a26bb5325ad659f229a1b77
-          GRAPH_ARCHIVE_URL: https://huggingface.co/SimSimDanDan/qwen3.5-2b-makie-lab/resolve/66d5b8274261fbc5b0d5635cb77a179a8ad51449/browser-assets-prefill.tar.gz
+          WEIGHTS_BASE: https://huggingface.co/SimSimDanDan/qwen3.5-4b-makie-lab/resolve/eacde665733fd2f942b9f295b093b9b78d4efa2c
+          GRAPH_ARCHIVE_URL: https://huggingface.co/SimSimDanDan/qwen3.5-4b-makie-lab/resolve/eacde665733fd2f942b9f295b093b9b78d4efa2c/browser-assets.tar.gz
           EXECUTOR_URL: https://raw.githubusercontent.com/SimonDanisch/Mantle.jl/382b5ca94ed657c379c9060ca6f0edef317e0dee/ext/MantleWebGPUExt/executor.js
         run: |
           model_assets="$RUNNER_TEMP/makie-lab-assets"
           mkdir -p "$model_assets"
           curl --retry 3 -fsSL "$GRAPH_ARCHIVE_URL" -o "$model_assets/browser-assets.tar.gz"
-          echo "cbdcdab4a2ff6b7fcbcb4189049856e606f4e322fcfd25899235118b834c5a0b  $model_assets/browser-assets.tar.gz" | sha256sum -c
+          echo "8f64db3ff691ab9e09fce229c4aeb6c9076cf21de81b2a4efb7208f4c34d0f20  $model_assets/browser-assets.tar.gz" | sha256sum -c
           tar -xzf "$model_assets/browser-assets.tar.gz" -C "$model_assets"
           curl --retry 3 -fsSL "$EXECUTOR_URL" -o "$model_assets/mantle-executor.js"
           julia --project=examples/bonitobook examples/makie-lab/page.jl \

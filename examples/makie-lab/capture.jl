@@ -82,7 +82,7 @@ Write `qwen.json` (64-lane subgroups), one graph per other subgroup width with
 `weights_url`. `answer_tokens` is the context left after the system prompt.
 """
 function capture(root, checkpoint, system_prompt; subgroups=(64, 32, 128), answer_tokens=2048,
-                 heap_size=1 << 30, heaps=3, weights_url="./", native_device="radeon")
+                 heap_size=1 << 30, heaps=4, weights_url="./", native_device="radeon")
     Q = Qwen35Experiment
     mkpath(joinpath(root, "store"))
     native = Q.loadmodel(checkpoint; quantize=:q4k, device=Mantle.Device(native_device))
