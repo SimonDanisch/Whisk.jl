@@ -282,6 +282,7 @@ fig
 
 - `slider.value` is the observable of a `Slider`; `lift(f -> sin.(f .* x), slider.value)` does the same as `@lift`
 - labelled sliders: `sg = SliderGrid(fig[2, 1], (label = "frequency", range = 0.1:0.1:5, startvalue = 1))`, then `sg.sliders[1].value`
+- update a plot's data: plot an `Observable` and set it later: `ys = Observable(sin.(x))`, `lines!(ax, x, ys)`, then `ys[] = cos.(x)`. Calling `lines!` again adds a second line instead.
 - set an observable: `obs[] = new_value`; after changing it in place (`obs[] .= 0` or `push!(obs[], 1)`) call `notify(obs)`
 - run code on change: `on(obs) do value ... end`
 

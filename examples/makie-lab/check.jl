@@ -187,17 +187,27 @@ function lookup(error::FieldError, mod, line)
     return isempty(nearest) ? text : text * " Similar attributes: $(quoted(nearest))."
 end
 
+# Attributes every block has place it in the layout (`width`, `halign`, …). A plot setting
+# with such a name does not belong to the axis.
+layout_attributes() = intersect((attribute_list(type) for type in (Makie.Axis, Makie.Label, Makie.Box, Makie.Colorbar))...)
+
+# How answers call the owner of an attribute: the plot function, or the block.
+attribute_owner(type::Type{<:Makie.AbstractPlot}) = "$(Makie.plotfunc(type))!"
+attribute_owner(type::Type{<:Makie.Block}) = string(nameof(type))
+
 function lookup(error::Makie.InvalidAttributeError, mod, line)
+    owner = attribute_owner(error.type)
+    axis_settings = error.type <: Makie.AbstractPlot ? setdiff(attribute_list(Makie.Axis), layout_attributes()) : String[]
     hints = String[]
     for attribute in string.(error.attributes)
-        error.type <: Makie.AbstractPlot && attribute in attribute_list(Makie.Axis) &&
-            push!(hints, "`$attribute` is an attribute of `Axis`, not of the plot: write `Axis(fig[1, 1]; $attribute = …)`.")
+        attribute in axis_settings &&
+            push!(hints, "`$attribute` is an attribute of `Axis`, not of `$owner`: write `Axis(fig[1, 1]; $attribute = …)`.")
         nearest = nearest_attributes(error.type, attribute)
-        isempty(nearest) || push!(hints, "Similar attributes of `$(nameof(error.type))`: $(quoted(nearest)).")
-        functions = filter(makie_name, similar_names(mod, attribute))
-        isempty(functions) || push!(hints, "Similar functions: $(quoted(functions)).")
+        isempty(nearest) || push!(hints, "Similar attributes of `$owner`: $(quoted(nearest)).")
     end
-    return isempty(hints) ? documented(line) : join(hints, "\n")
+    isempty(hints) || return join(hints, "\n")
+    return "`$owner` has no attribute $(quoted(string.(error.attributes))). Its attributes are: " *
+        join(sort(attribute_list(error.type)), ", ") * "."
 end
 
 function lookup(error::ArgumentError, mod, line)
@@ -222,7 +232,7 @@ function check_failure(error, code, mod, line=0)
     feedback = "I ran your code in the WGLMakie notebook. It failed" *
         (isempty(failing) ? "" : " at `$failing`") * ":\n```\n$message\n```\n" *
         (isempty(hint) ? "" : hint * "\n") *
-        "Write the corrected answer: one sentence, then one complete julia code block that ends with `fig`."
+        "Answer the original question again for the reader, who has not seen this error: one sentence that answers it, then one complete julia code block with corrected code that ends with `fig`."
     return (; ok=false, summary=first(split(message, '\n')), feedback)
 end
 
@@ -244,5 +254,5 @@ function check_answer(source)
     end
     value isa Makie.FigureLike && return (; ok=true, summary="", feedback="")
     return (; ok=false, summary="The code ran, but its last value is not a figure.",
-        feedback="The code ran, but the last value of the code block is a `$(typeof(value))`. Write the corrected answer: one sentence, then one complete julia code block whose last line is the figure, `fig`.")
+        feedback="The code ran, but the last value of the code block is a `$(typeof(value))`. Answer the original question again for the reader, who has not seen this message: one sentence that answers it, then one complete julia code block whose last line is the figure, `fig`.")
 end

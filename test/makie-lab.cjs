@@ -106,6 +106,12 @@ run(async (page) => {
         "ax = Axis(fig[1, 1])", "histogram!(ax, randn(100))", "fig", "```"].join("\n"));
     check(failing.ok === false && failing.feedback.includes("`hist!`"),
         "a failing answer comes back with the error and a similar Makie function");
+    // `width` is also a layout attribute of every block: no advice to move it to the axis.
+    const attribute = await askCheck(["```julia", "using WGLMakie", "fig = Figure()", "ax = Axis(fig[1, 1])",
+        "band!(ax, 1:3, [1, 2, 3], [2, 3, 4]; width = 2)", "fig", "```"].join("\n"));
+    check(attribute.ok === false && attribute.feedback.includes("`band!`") &&
+        attribute.feedback.includes("strokewidth") && !attribute.feedback.includes("Axis(fig"),
+        "an invalid plot attribute comes back with the plot's similar attributes");
     const passing = await askCheck(["```julia", "using GLMakie", "fig = Figure()",
         "hist!(Axis(fig[1, 1]), randn(100))", "fig", "```"].join("\n"));
     check(passing.ok === true, "an answer whose code draws a figure passes the check");
