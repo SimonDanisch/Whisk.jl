@@ -389,7 +389,7 @@ The page of `app` in the export of a site, which is where `Bonito.export_static`
 for each of its pages: [`Whisk.write_page`](@ref), with the module in the site's folder
 and the program that serves the app of the page's route.
 """
-function Bonito.page_html(io::IO, session::Session{SiteConnection}, app::App; options...)
+function Bonito.page_html(io::IO, session::Session{<:SiteConnection}, app::App; options...)
     assets = session.asset_server
     connection = session.connection
     route = connection.routes[page_place(assets.current_dir, assets.folder)]
