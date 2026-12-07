@@ -2,7 +2,8 @@
 #
 #     julia --project=examples/bonitobook -e 'using Pkg; Pkg.instantiate()'
 #
-# Whisk and its packages come from this checkout; BonitoBook is not registered yet.
+# Whisk and its packages come from this checkout; BonitoBook is not registered yet, and
+# Bonito's page connection is not released yet.
 
 [deps]
 Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
@@ -13,7 +14,8 @@ Whisk = "5b8e3c11-c6c3-4a7d-9b5d-6f1d2c8e7a01"
 WhiskHost = "552f67b8-82bb-458d-9da7-509f644d7092"
 
 [sources]
-BonitoBook = {url = "https://github.com/SimonDanisch/BonitoBook.jl", rev = "sd/llm-improvements"}
+Bonito = {url = "https://github.com/SimonDanisch/Bonito.jl", rev = "sd/whisk-page"}
+BonitoBook ={url = "https://github.com/SimonDanisch/BonitoBook.jl", rev = "sd/llm-improvements"}
 BookPage = {path = "BookPage"}
 Whisk = {path = "../.."}
 WhiskHost = {path = "../../lib/WhiskHost"}
