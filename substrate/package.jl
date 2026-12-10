@@ -16,10 +16,10 @@ using Pkg.Artifacts: create_artifact, archive_artifact, bind_artifact!
 using Whisk
 
 """
-    package_runtime(output; build, version = VERSION, repository) -> archive
+    package_runtime(output; build, version = VERSION, repository, artifacts_toml) -> archive
 
 Write the runtime for the Julia release of `version` (built by `build64.sh`) as
-`output/whisk-runtime-<release>.tar.gz` and bind it in Whisk's `Artifacts.toml` to the
+`output/whisk-runtime-<release>.tar.gz` and bind it in `artifacts_toml` to the
 asset of that name in the release `runtime-<release>-<build>` of `repository`.
 
 `build` counts the runtimes published for one Julia release: a runtime changes when a
@@ -27,7 +27,8 @@ library is added to it or the platform layer is fixed, and a published archive i
 never replaced.
 """
 function package_runtime(output::AbstractString; build::Integer, version::VersionNumber = VERSION,
-                         repository::AbstractString = "https://github.com/SimonDanisch/Whisk.jl")
+                         repository::AbstractString = "https://github.com/SimonDanisch/Whisk.jl",
+                         artifacts_toml::AbstractString = joinpath(pkgdir(Whisk), "Artifacts.toml"))
     release = VersionNumber(version.major, version.minor, version.patch)
     built = joinpath(@__DIR__, "dist", string(release))
     isdir(built) || error("there is no runtime for Julia $release in $built: build64.sh writes it")
@@ -45,23 +46,24 @@ function package_runtime(output::AbstractString; build::Integer, version::Versio
     archive = joinpath(mkpath(output), "whisk-runtime-$release.tar.gz")
     sha256 = archive_artifact(tree, archive)
     url = "$repository/releases/download/runtime-$release-$build/$(basename(archive))"
-    bind_artifact!(joinpath(pkgdir(Whisk), "Artifacts.toml"), Whisk.artifact_name(release), tree;
+    bind_artifact!(artifacts_toml, Whisk.artifact_name(release), tree;
                    download_info = [(url, sha256)], lazy = true, force = true)
     return archive
 end
 
 """
-    package_compiler(output; build, version = VERSION, repository) -> archive
+    package_compiler(output; build, version = VERSION, repository, artifacts_toml) -> archive
 
 Write the compiler for the Julia release of `version` (Julia's code generator and LLVM
 as one object, built by `build-llvm.sh`) as `output/whisk-compiler-<release>.tar.gz`
-and bind it in Whisk's `Artifacts.toml` to the asset of that name in the release
+and bind it in `artifacts_toml` to the asset of that name in the release
 `compiler-<release>-<build>` of `repository`. It is an artifact of its own because it
 is several times the size of the runtime, and only modules that compile at run time
 need it.
 """
 function package_compiler(output::AbstractString; build::Integer, version::VersionNumber = VERSION,
-                          repository::AbstractString = "https://github.com/SimonDanisch/Whisk.jl")
+                          repository::AbstractString = "https://github.com/SimonDanisch/Whisk.jl",
+                          artifacts_toml::AbstractString = joinpath(pkgdir(Whisk), "Artifacts.toml"))
     release = VersionNumber(version.major, version.minor, version.patch)
     object = joinpath(@__DIR__, "dist", string(release), "compiler", "compiler.o")
     isfile(object) || error("there is no compiler for Julia $release in $(dirname(object)): build-llvm.sh writes it")
@@ -77,7 +79,7 @@ function package_compiler(output::AbstractString; build::Integer, version::Versi
     archive = joinpath(mkpath(output), "whisk-compiler-$release.tar.gz")
     sha256 = archive_artifact(tree, archive)
     url = "$repository/releases/download/compiler-$release-$build/$(basename(archive))"
-    bind_artifact!(joinpath(pkgdir(Whisk), "Artifacts.toml"), Whisk.compiler_artifact_name(release), tree;
+    bind_artifact!(artifacts_toml, Whisk.compiler_artifact_name(release), tree;
                    download_info = [(url, sha256)], lazy = true, force = true)
     return archive
 end

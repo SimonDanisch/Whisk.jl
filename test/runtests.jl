@@ -65,6 +65,24 @@ try
             @test symbols["memchr"] == Whisk.WasmSignature([:i64, :i32, :i64], [:i64])
             @test symbols["cblas_ddot64_"] == Whisk.WasmSignature(fill(:i64, 5), [:f64])
             @test symbols["jl_options"] === nothing
+            @test symbols["whisk_js_function"] == Whisk.WasmSignature([:i64, :i64], [:i32])
+            @test symbols["whisk_js_call"] == Whisk.WasmSignature([:i32, :i64, :i64], [:f64])
+        end
+
+        @testset "calling a host JavaScript function" begin
+            directory = mktempdir(scratch)
+            source = joinpath(directory, "host-functions.jl")
+            write(source, """
+                Base.@ccallable function call_javascript()::Float64
+                    name = "double"
+                    index = ccall(:whisk_js_function, Int32, (Cstring, Csize_t), name, sizeof(name))
+                    argument = Ref(21.0)
+                    return ccall(:whisk_js_call, Float64, (Int32, Ref{Float64}, Csize_t), index, argument, 1)
+                end
+                """)
+            wasm = Whisk.build(source, directory; exports = ["call_javascript"])
+            script = joinpath(@__DIR__, "host-functions.mjs")
+            @test success(`$(Whisk.node()) $script $wasm`)
         end
 
         # The environment a module is published with names what the module can load and

@@ -10,17 +10,6 @@
 const settings = document.getElementById('whisk-boot').dataset;
 const address = (path) => new URL(path, window.location.href).href;
 const PAGE = 'P'.charCodeAt(0);
-// A large message of Bonito comes in pieces: first `S` with their number, then each
-// piece as a message of its own. `pieces` has how many are still to come, and those
-// that came.
-const PIECES = 'S'.charCodeAt(0);
-const pieces = { left: 0, parts: [] };
-const joined = (parts) => {
-  const whole = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-  parts.reduce((at, part) => (whole.set(part, at), at + part.length), 0);
-  return whole;
-};
-
 // what the connection's JavaScript of the app's page talks to; `early` holds Bonito
 // messages that arrive before that JavaScript has run
 let julia;
@@ -137,11 +126,16 @@ async function start() {
     progress.remove();
     return;
   }
-  const { JuliaWorker, parts } = await import(address(settings.loader));
+  const { JuliaWorker, JuliaPage, parts } = await import(address(settings.loader));
   // The module and its files are served compressed and in parts (Whisk.publish). With a
   // snapshot they are those of a module that has loaded the app's packages already,
-  // and this one continues from there.
-  julia = new JuliaWorker(parts(address(settings.wasm)), {
+  // and this one continues from there. Julia runs in a worker or on this page's thread
+  // (`runner` of Whisk.export_site, as `settings.thread`).
+  const Julia = settings.thread === 'page' ? JuliaPage : JuliaWorker;
+  // On the page's thread Julia builds the page's DOM itself, with Bonito's DOM functions.
+  const functions = settings.functions ? (await import(address(settings.functions))).functions : undefined;
+  julia = new Julia(parts(address(settings.wasm)), {
+    functions,
     files: parts(address(settings.files)),
     snapshot: settings.memory && { memory: parts(address(settings.memory)), made: address(settings.made) },
     progress(received, total) {
@@ -151,12 +145,7 @@ async function start() {
         : 'Starting Julia…', received < total ? { received, total } : {});
     },
     onmessage(message) {
-      if (pieces.left > 0) {
-        pieces.parts.push(message);
-        if (--pieces.left === 0) window.whisk.receive(joined(pieces.parts.splice(0)));
-      } else if (message[0] === PIECES) {
-        pieces.left = new DataView(message.buffer, message.byteOffset + 1, 4).getUint32(0, true);
-      } else if (message[0] === PAGE) {
+      if (message[0] === PAGE) {
         window.whisk.startup = seconds();
         const scrolled = scrollPlaces();
         // the page the app rendered replaces this document; `window.whisk` stays

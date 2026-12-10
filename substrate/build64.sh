@@ -15,7 +15,7 @@
 #
 # Environment: OPT (default -O2), ASSERTS=1 keeps Julia's runtime assertions (bring-up).
 # Every file is attempted; failing files are listed at the end (logs next to the objects).
-set -uo pipefail
+set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/env.sh"
 GEN="$WORK/gen"
@@ -109,10 +109,11 @@ compile_one() {
 }
 export -f compile_one; export OUT TOOL_LIBPATH WHISK_CLANG STAMP HERE GEN
 
-xargs -P "$(nproc)" -L1 bash -c 'compile_one "$0" "$1"' < "$JOBS" | sort > "$OUT/failed.txt"
-nfail=$(wc -l < "$OUT/failed.txt")
+if ! xargs -P "$(nproc)" -L1 bash -c 'compile_one "$0" "$1"' < "$JOBS" | sort > "$OUT/failed.txt"; then
+  cat "$OUT/failed.txt"
+  exit 1
+fi
 echo "substrate objects: $(ls "$OUT"/*.o 2>/dev/null | wc -l) of $(wc -l < "$JOBS") in $OUT"
-if [ "$nfail" -gt 0 ]; then cat "$OUT/failed.txt"; exit 1; fi
 
 # Assemble what linking a Whisk module needs into one directory: the runtime archive
 # and the libraries. This directory is the complete, host-independent product of the

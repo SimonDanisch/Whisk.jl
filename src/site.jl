@@ -15,6 +15,11 @@ Use `files` to bundle pairs of host paths and absolute paths in the browser's
 filesystem. Use `packages` to name packages the source loads dynamically. The
 other options are `bootstrap`, `builddir`, `project`, `jobs`, `part_size`,
 `snapshot`, and `compiler`. Defaults include a snapshot and the Julia compiler.
+
+Pass `precompile_workload = warmup!` to `Bonito.export_static` to run a named
+function from the app source after the default widget workload. The function
+receives the live recording session. Whisk records the Julia methods it uses
+and includes their precompiles in the module.
 """
 struct WASMSession{Options<:NamedTuple}
     source::Union{Nothing,String}
@@ -27,7 +32,8 @@ WASMSession(; source::Union{Nothing,AbstractString} = nothing, options...) =
 
 """
     export_site(script, folder; compiler = false, snapshot = true, jobs = 3,
-                part_size = 20 * 2^20, builddir = nothing, project = Base.active_project())
+                part_size = 20 * 2^20, builddir = nothing, project = Base.active_project(),
+                runner = Bonito.WebWorker())
 
 Write the Bonito apps of `script` to `folder` as a site with Julia in its pages: no server,
 and still Julia behind every page. The Julia side of the apps, their observables and what
@@ -72,8 +78,13 @@ pages that load them themselves.
 `compiler = true` puts Julia's compiler into the module: code that the build did not see is
 then compiled in the page, where it is interpreted otherwise.
 
-`builddir` keeps what later builds reuse (by default a directory of the first depot, one per
-project): the first build of a project compiles every package the apps load to WebAssembly,
+`runner` is where a page runs its Julia (a `Bonito.WasmRunner`): in a Web Worker
+(`Bonito.WebWorker()`), which keeps the page answering while Julia computes, or on the
+page's own thread (`Bonito.MainThread()`), where Julia builds the page's DOM itself with
+nothing between them, and the page waits while Julia computes.
+
+`builddir` holds a cache for each app source (by default in the first depot, under the
+project's cache directory). The first build compiles every package the apps load to WebAssembly,
 which takes minutes; later ones only what changed. `jobs` is how many packages are compiled
 at a time, `part_size` the size of the parts in bytes.
 """
@@ -101,7 +112,7 @@ struct ModuleFiles
 end
 
 """
-    write_page(io, app, assets, files::ModuleFiles, program; options...)
+    write_page(io, app, assets, files::ModuleFiles, program; runner = Bonito.WebWorker(), options...)
 
 Write the page of the Bonito app `app` for a site whose module is in the folder of
 `assets`, a `Bonito.AssetFolder` whose current directory is the page's, as `files` say.
@@ -110,8 +121,8 @@ The page is what Bonito exports without a connection, since that is what it is u
 Julia runs: a still copy of the app, figures included. Added to it is the script that
 starts Julia from the module, runs `program` in it, and lets the page that the program
 renders replace the copy. `program` is Julia code that serves the app to the page hosting
-the module (`Bonito.serve_page(app, Bonito.PageHost(WhiskHost.post, WhiskHost.messages,
-WhiskHost.object_url))`) for as long as the page is open.
+the module (`Bonito.serve(app, Bonito.WasmHost(WhiskHost); runner)`) for as long as the page is open, in
+a Web Worker or on the page's own thread (`runner`, see [`export_site`](@ref)).
 
 [`export_site`](@ref) writes its pages with this. A module that is built in another way
 gets its page here as well (examples/bonitobook). With Bonito loaded.

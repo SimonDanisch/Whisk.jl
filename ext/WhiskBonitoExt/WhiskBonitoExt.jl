@@ -8,7 +8,7 @@ which reads it at top level; a second one, `WhiskAppCompiled`, holds what the ap
 seen to compile when Bonito served them natively to a page that is not there
 (`Bonito.serve_workload`), and is what a page loads. Both are written to the build
 directory and are part of an environment there: the project's own, with these two and
-WhiskHost added, and Bonito's preference `page_connection` set, so that every package is
+WhiskHost added, and Bonito's preference `wasm` set, so that every package is
 compiled for sessions whose frontend is the page that hosts the module.
 """
 module WhiskBonitoExt
@@ -34,26 +34,10 @@ function standard_libraries()
     return libraries
 end
 
-"The packages that `using` and `import` at the top level of the Julia file `script` name."
-function named_packages(script::AbstractString)
-    names = Set{String}()
-    for statement in Meta.parseall(read(script, String); filename = script).args
-        Meta.isexpr(statement, (:using, :import)) || continue
-        for name in statement.args
-            # `using A`, `using A.B`, `using A: b`, `import A as B`
-            Meta.isexpr(name, :(:)) && (name = name.args[1])
-            Meta.isexpr(name, :as) && (name = name.args[1])
-            Meta.isexpr(name, :.) && name.args[1] !== :. && push!(names, string(name.args[1]))
-        end
-    end
-    return names
-end
-
 """
-    program_packages(builddir, script, project, packages) -> [name => directory, ...]
+    program_packages(builddir, source, project, packages) -> [name => directory, ...]
 
-Write the two packages that make the program of the pages of `script`, a file of the
-project `project`.
+Write the packages that load the staged app source and its recorded precompiles.
 
 `WhiskApp` reads the script at its top level, into a module of its own. A script may load any package of its
 project, the project itself if that is a package, and the standard libraries; the
@@ -61,7 +45,7 @@ package depends on those of them that are among `packages`, the names of what th
 loaded. (All of them would do as well, but every dependency is compiled for the module,
 used or not.) `WhiskAppCompiled` gets `src/recorded.jl` from [`record_workloads`](@ref).
 """
-function program_packages(builddir::AbstractString, script::AbstractString, project::AbstractString,
+function program_packages(builddir::AbstractString, source::AbstractString, project::AbstractString,
                           packages::Set{String})
     settings = TOML.parsefile(project)
     available = merge(standard_libraries(), get(settings, "deps", Dict{String,Any}()))
@@ -70,12 +54,14 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
     # Whisk builds modules and is no part of one
     dependencies = filter(((name, _),) -> name in packages && name != "Whisk", available)
     dependencies["Bonito"] = available["Bonito"]
+    host = TOML.parsefile(joinpath(pkgdir(Whisk), "lib", "WhiskHost", "Project.toml"))["uuid"]
+    "WhiskHost" in packages && (dependencies["WhiskHost"] = host)
     app = joinpath(builddir, "WhiskApp")
     write_changed(joinpath(app, "Project.toml"), sprint(io -> TOML.print(io, Dict{String,Any}(
         "name" => "WhiskApp", "uuid" => "6f0c2a1e-93b7-4e58-a5d4-1c7e2b9f4a60", "version" => "0.1.0",
         "deps" => dependencies))))
     write_changed(joinpath(app, "src", "WhiskApp.jl"), """
-        # Written by `Whisk.export_site` from $script: that file as the program of a site.
+        # The staged source of the exported site.
         module WhiskApp
 
         import Bonito
@@ -84,7 +70,8 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
         module Script end
 
         "The site of the script, its last value: an `App`, or `Routes`."
-        const SITE = Base.include(Script, $(repr(script)))
+        const RESULT = Base.include(Script, joinpath(@__DIR__, "app", $(repr(basename(source)))))
+        const SITE = isdefined(Script, :__whisk_exported_app__) ? Script.__whisk_exported_app__ : RESULT
 
         "The app at `route` of the site (a key of its `Routes`)."
         app(route::String) = app(SITE, route)
@@ -97,13 +84,12 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
         end # module WhiskApp
         """)
     compiled = joinpath(builddir, "WhiskAppCompiled")
-    host = TOML.parsefile(joinpath(pkgdir(Whisk), "lib", "WhiskHost", "Project.toml"))["uuid"]
     write_changed(joinpath(compiled, "Project.toml"), sprint(io -> TOML.print(io, Dict{String,Any}(
         "name" => "WhiskAppCompiled", "uuid" => "2b8d5c7f-4a16-4f0e-b3c9-8e1d6a2f7b05", "version" => "0.1.0",
         "deps" => Dict{String,Any}("WhiskApp" => "6f0c2a1e-93b7-4e58-a5d4-1c7e2b9f4a60",
                                    "WhiskHost" => host, "Bonito" => available["Bonito"])))))
     write_changed(joinpath(compiled, "src", "WhiskAppCompiled.jl"), """
-        # Written by `Whisk.export_site` from $script: what a page loads. Its image holds the
+        # The page entry point. Its image holds the
         # methods Julia compiled when Bonito served the apps natively.
         module WhiskAppCompiled
 
@@ -115,9 +101,12 @@ function program_packages(builddir::AbstractString, script::AbstractString, proj
 
         WhiskHost.compile_recorded(Loaded, joinpath(@__DIR__, "recorded.jl"))
 
-        "Serve the app at `route` of the site to the page that hosts this module, until the page is closed."
-        serve(route::String) =
-            Bonito.serve_page(WhiskApp.app(route), Bonito.PageHost(WhiskHost.post, WhiskHost.messages, WhiskHost.object_url))
+        # Serve the app at `route` of the site to the page that hosts this module, until the page
+        # is closed, Julia running where `runner` says (`Bonito.WasmRunner`). On the page's own
+        # thread its session builds the page's DOM itself, with the page's functions
+        # (`WhiskHost.JSFunction`).
+        serve(route::String, runner::Bonito.WasmRunner = Bonito.WebWorker()) =
+            Bonito.serve(WhiskApp.app(route), Bonito.WasmHost(WhiskHost); runner)
 
         end # module WhiskAppCompiled
         """)
@@ -139,15 +128,15 @@ end
 
 """
 The preferences of the environment a page is built in: those of the project, with Bonito's
-`page_connection` set. Every package is then compiled for sessions whose frontend is the
-page that hosts the module (`Bonito.PageConnection`): a session made in the module is one
+`wasm` set. Every package is then compiled for sessions whose frontend is the
+page that hosts the module (`Bonito.WasmConnection`): a session made in the module is one
 of its page, and what a package's precompile workload compiles for a session is what the
 page runs.
 """
-function page_preferences(project::AbstractString)
+function wasm_preferences(project::AbstractString)
     preferences = Whisk.project_preferences(project)
     bonito = get!(Dict{String,Any}, preferences, "Bonito")
-    bonito["page_connection"] = true
+    bonito["wasm"] = true
     return preferences
 end
 
@@ -156,7 +145,7 @@ end
 
 The environment the page is built in: that of `project`, with the same versions of
 everything, the `packages` of the page's program and WhiskHost added, and the preferences
-of [`page_preferences`](@ref). It is written to the build directory, where paths relative
+of [`wasm_preferences`](@ref). It is written to the build directory, where paths relative
 to the project have to be absolute, and Pkg resolves it, which adds the new packages to
 the manifest. Nothing is done while the project, its manifest, its preferences and the
 packages' own project files are what they were.
@@ -178,7 +167,7 @@ function program_environment(builddir::AbstractString, project::AbstractString, 
         sources[name] = Dict{String,Any}("path" => directory)
     end
     project_text = sprint(io -> TOML.print(io, Dict{String,Any}("deps" => dependencies, "sources" => sources)))
-    preferences_text = sprint(io -> TOML.print(io, page_preferences(project)))
+    preferences_text = sprint(io -> TOML.print(io, wasm_preferences(project)))
     manifest = Base.project_file_manifest_path(project)
     manifest === nothing && error("the project $project has no manifest: instantiate it before exporting a site")
     manifest_text = sprint(io -> TOML.print(io, absolute_paths(TOML.parsefile(manifest), dirname(manifest))))
@@ -225,14 +214,15 @@ function still_compiled(environment::AbstractString, package::AbstractString)
 end
 
 """
-    record_workloads(builddir, environment, compiled) -> recorded
+    record_workloads(builddir, environment, compiled, runner; precompile_workload = nothing) -> recorded
 
 Serve the apps natively, each to a page that is not there, with Bonito's precompile
 workload (`Bonito.serve_workload`: the packages play their part of the page, and every
-widget is operated as a reader operates it), and write the methods Julia compiled on the
+widget is operated as a reader operates it), as a page whose Julia runs as `runner` says
+(`Bonito.WasmRunner`) serves them, and write the methods Julia compiled on the
 way to `src/recorded.jl` of the package directory `compiled`, whose image they become part
 of. The process runs in the page's environment, where Bonito's sessions are those of a
-page (`page_preferences`), and loads the apps' package but not that one: what its image
+page (`wasm_preferences`), and loads the apps' package but not that one: what its image
 already holds would not be compiled again, and so not be recorded.
 
 What was recorded stays as it is while the apps are what they were, which is the case as
@@ -241,11 +231,10 @@ long as their package still has the compiled form the last recording left
 what Julia compiles depends on how far the apps' tasks got. A file that differs has the
 package compiled again, and with it the module linked and published again.
 """
-function record_workloads(builddir::AbstractString, environment::AbstractString, compiled::AbstractString)
-    workload = write_changed(joinpath(builddir, "workload.jl"), "using WhiskApp, Bonito\n")
-    # a statement at top level: inside a function the compiler would make one piece of
-    # code of it and of what it calls, which no other caller could use
-    statement = "for app in WhiskApp.apps(); Bonito.serve_workload(app); end"
+function record_workloads(builddir::AbstractString, environment::AbstractString, compiled::AbstractString,
+                          runner::Bonito.WasmRunner; precompile_workload = nothing)
+    workload = write_changed(joinpath(builddir, "workload.jl"), "using WhiskApp, Bonito, WhiskHost\n")
+    statement = workload_statement(runner, precompile_workload)
     recorded = joinpath(compiled, "src", "recorded.jl")
     # what the recording was made with, next to the apps themselves
     made_with = statement * "\n" * read(joinpath(pkgdir(Whisk), "src", "buildscript", "compiled.jl"), String)
@@ -261,6 +250,21 @@ function record_workloads(builddir::AbstractString, environment::AbstractString,
     write(stamp, made_with)
     return recorded
 end
+
+function workload_statement(runner, precompile_workload)
+    hook = isnothing(precompile_workload) ? "nothing" : "getproperty(WhiskApp.Script, $(repr(precompile_workload)))"
+    return "for app in WhiskApp.apps(); Bonito.serve_workload(app, " *
+           runner_code(runner, "Bonito") * ", WhiskHost.JSFunction; precompile_workload = $hook); end"
+end
+
+"How the program of a page writes `runner`, a `Bonito.WasmRunner`, with `bonito` the name of Bonito there."
+runner_code(runner::Bonito.WasmRunner, bonito::AbstractString) = "$bonito.$(nameof(typeof(runner)))()"
+
+"What the page's `boot.js` is told about where Julia runs (`settings.thread`), and the functions it gives it."
+page_thread(::Bonito.WebWorker, assets::Bonito.AssetFolder) = (; dataThread = "worker")
+# on the page's own thread the page gives Julia Bonito's DOM functions
+page_thread(::Bonito.MainThread, assets::Bonito.AssetFolder) =
+    (; dataThread = "page", dataFunctions = Bonito.url(assets, Bonito.WasmDOMLib))
 
 """
 The texture atlases Makie keeps in its scratch space, as files of the module: glyphs
@@ -284,10 +288,11 @@ Build the module of the site's program in `environment` and write it to the fold
 with the loader: from a snapshot of the module that has loaded the program, or not.
 """
 function build_module(site::AbstractString, builddir::AbstractString, environment::AbstractString;
-                      jobs::Integer, part_size::Integer, compiler::Bool, snapshot::Bool)
+                      jobs::Integer, part_size::Integer, compiler::Bool, snapshot::Bool, files)
     wasm = timed("the module is built") do
         Whisk.build(Whisk.kernel(), builddir; exports = ["whisk_eval", "malloc", "free"],
-                    trim = :no, jobs, packages = ["WhiskAppCompiled"], files = makie_atlases(Whisk.build_depot(builddir)),
+                    trim = :no, jobs, packages = ["WhiskAppCompiled"],
+                    files = [files; makie_atlases(Whisk.build_depot(builddir))],
                     project = environment, compiler)
     end
     return publish_site_module(wasm, site; part_size, snapshot, initial = "using WhiskAppCompiled")
@@ -320,54 +325,28 @@ end
 
 # --- the pages ----------------------------------------------------------------------------
 
-"The place of the page in the folder `directory` of a site in `folder`: the path between them, `\".\"` for the front page."
-page_place(directory::AbstractString, folder::AbstractString) =
-    join(splitpath(relpath(abspath(directory), abspath(folder))), '/')
-
-"The place of the page that Bonito's export writes for `route` of a site in `folder`."
-route_place(route::AbstractString, folder::AbstractString) =
-    page_place(joinpath(folder, startswith(route, "/") ? route[2:end] : route), folder)
-
-"""
-    SiteConnection(files, routes, program)
-
-What `Bonito.export_static` writes the pages of a site with (`Bonito.page_html` of its
-sessions): the module in the site's folder (`files`), and the route each place of the site
-serves (`routes`, place => route).
-"""
-struct SiteConnection{F} <: Bonito.FrontendConnection
-    files::ModuleFiles
-    routes::Dict{String,String}
-    program::F
-end
-
-# Nobody is at the other end while a site is written: its pages get their Julia, and with
-# it a `Bonito.PageConnection`, when they are opened.
-Base.isopen(::SiteConnection) = false
-Base.close(::SiteConnection) = nothing
-Base.write(::SiteConnection, ::AbstractVector{UInt8}) =
-    error("the page of a site has no Julia to talk to until it has started its own")
-
 """
 The script that starts Julia in a page (`boot.js`), with what it needs to know: where the
 loader and the `files` of the module are, seen from the page, and the `program` it runs in
-the module.
+the module, where it runs as `runner` says.
 """
-function boot_script(files::ModuleFiles, assets::Bonito.AssetFolder, program::AbstractString)
+function boot_script(files::ModuleFiles, assets::Bonito.AssetFolder, program::AbstractString, runner::Bonito.WasmRunner)
     # from the page's folder to that of the site, where the module is
     up = join(splitpath(relpath(abspath(assets.folder), abspath(assets.current_dir))), '/') * "/"
     snapshot = files.snapshot
     from = snapshot === nothing ? (;) : (; dataMemory = up * snapshot.memory, dataMade = up * snapshot.made)
     return DOM.script(read(joinpath(@__DIR__, "boot.js"), String); type = "module", id = "whisk-boot",
                       dataLoader = up * "whisk.mjs", dataWasm = up * files.wasm, dataFiles = up * files.files,
-                      dataProgram = String(program), from...)
+                      dataProgram = String(program), from..., page_thread(runner, assets)...)
 end
 
-function Whisk.write_page(io::IO, app::App, assets::Bonito.AssetFolder, files::ModuleFiles, program::AbstractString; options...)
+function Whisk.write_page(io::IO, app::App, assets::Bonito.AssetFolder, files::ModuleFiles, program::AbstractString;
+                          runner::Bonito.WasmRunner = Bonito.WebWorker(), options...)
     # (a session of its own, with the connection that says there is none: WGLMakie draws
     # a figure into a page without Julia for `Bonito.NoConnection`)
     still = Session(Bonito.NoConnection(); asset_server = assets)
     still.title = app.title
+    Bonito.set_metadata!(still, :wasm_export_preview, true)
     try
         dom = Bonito.session_dom(still, app; html_document = true, options...)
         head, _, _ = Bonito.find_head_body(dom)
@@ -376,24 +355,12 @@ function Whisk.write_page(io::IO, app::App, assets::Bonito.AssetFolder, files::M
         # be read (its character set has to come early in the file).
         parts = Bonito.Hyperscript.children(head)
         said = findlast(part -> part isa Bonito.Hyperscript.Node && Bonito.Hyperscript.tag(part) in ("meta", "title"), parts)
-        insert!(parts, something(said, 0) + 1, boot_script(files, assets, program))
+        insert!(parts, something(said, 0) + 1, boot_script(files, assets, program, runner))
         Bonito.print_as_page(io, dom)
     finally
         close(still)
     end
     return nothing
-end
-
-"""
-The page of `app` in the export of a site, which is where `Bonito.export_static` arrives
-for each of its pages: [`Whisk.write_page`](@ref), with the module in the site's folder
-and the program that serves the app of the page's route.
-"""
-function Bonito.page_html(io::IO, session::Session{<:SiteConnection}, app::App; options...)
-    assets = session.asset_server
-    connection = session.connection
-    route = connection.routes[page_place(assets.current_dir, assets.folder)]
-    return Whisk.write_page(io, app, assets, connection.files, connection.program(route); options...)
 end
 
 # --- the build ----------------------------------------------------------------------------
@@ -404,35 +371,11 @@ site_routes(site::Routes) = site
 site_routes(site) = error("the last value of a site's script is an `App` or `Routes`, not a $(typeof(site))")
 
 function Whisk.export_bonito_site(script::AbstractString, folder::AbstractString;
-                                  project::AbstractString = Base.active_project(),
-                                  builddir::AbstractString = Whisk.builddir(project), jobs::Integer = 3,
-                                  part_size::Integer = 20 * 2^20, compiler::Bool = false, snapshot::Bool = true,
-                                  bootstrap::Union{Nothing,AbstractString} = nothing)
-    builddir = mkpath(abspath(builddir))
-    site = mkpath(folder)
-    # the script, natively: its apps make the still copies of the pages, and what it loads
-    # is what its program depends on
-    before = Set(keys(Base.loaded_modules))
+                                  compiler::Bool = false, jobs::Integer = 3, options...)
     scope = Module(:WhiskSite)
     Core.eval(scope, :(include(file) = Base.include(@__MODULE__, file)))
     routes = site_routes(timed(() -> Base.include(scope, script), "the script is read"))
-    if bootstrap !== nothing || !Sys.islinux() || Sys.ARCH !== :x86_64
-        return export_wasm_app(site, routes, script; project, builddir, jobs, part_size, compiler, snapshot, bootstrap)
-    end
-    loaded = union!(named_packages(script), String[id.name for id in setdiff(keys(Base.loaded_modules), before)])
-    packages = program_packages(builddir, script, project, loaded)
-    environment = program_environment(builddir, project, packages)
-    # first: serving the apps also makes Makie write its atlases, where it has none yet
-    record_workloads(builddir, environment, last(last(packages)))
-    files = build_module(site, builddir, environment; jobs, part_size, compiler, snapshot)
-    pages = Dict(route_place(route, site) => route for route in keys(routes.routes))
-    # Each reader continuing from the same snapshot needs their own random numbers.
-    load = files.snapshot === nothing ? "using WhiskAppCompiled" : "import Random; Random.seed!()"
-    program(route) = "$load; WhiskAppCompiled.serve($(repr(route)))"
-    # (the script's packages were loaded after this function was called)
-    timed(() -> Base.invokelatest(Bonito.export_static, site, routes; connection = SiteConnection(files, pages, program)),
-          "the pages are written")
-    return files
+    return export_wasm_app(folder, routes, script; compiler, jobs, options...)
 end
 
 include("wasm_export.jl")

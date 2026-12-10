@@ -1,12 +1,10 @@
 using Bonito
+using BonitoBook
 using WGLMakie
-
-if isdefined(Bonito, :PageHost)
-    using WhiskHost
-end
+using WhiskHost
 
 # The page runs check.jl before this file.
-const LabBooks = BookPage.BonitoBook
+const LabBooks = BonitoBook
 
 # Answers are data. Preserve Markdown structure and code while neutralizing raw HTML
 # and unsafe link destinations before the ordinary BonitoBook Markdown runner uses it.
@@ -101,11 +99,7 @@ function serve_makie_lab(path)
             """)
         return page
     end
-    if isdefined(Bonito, :PageHost)
-        Bonito.serve_page(app, Bonito.PageHost(WhiskHost.post, WhiskHost.messages, WhiskHost.object_url))
-    else
-        BookPage.serve_page(app)
-    end
+    Bonito.serve(app, Bonito.WasmHost(WhiskHost))
 end
 
 serve_makie_lab("/book/makie-lab.md")

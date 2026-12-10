@@ -1,0 +1,56 @@
+name: BonitoBook portability
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }} (${{ matrix.exporter }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            exporter: native
+          - os: ubuntu-24.04
+            exporter: portable
+          - os: ubuntu-24.04-arm
+            exporter: portable
+          - os: macos-15
+            exporter: portable
+          - os: macos-15-intel
+            exporter: portable
+          - os: windows-2025
+            exporter: portable
+    env:
+      WHISK_TEST_EXPORTER: ${{ matrix.exporter }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12.7'
+      - uses: julia-actions/cache@v2
+      - name: Install the example dependencies
+        shell: bash
+        run: julia --project=examples/bonitobook -e 'using Pkg; Pkg.instantiate()'
+      - name: Export the BonitoBook and WGLMakie notebook
+        shell: bash
+        run: |
+          julia --project=examples/bonitobook --threads=auto -e '
+            include("examples/bonitobook/build.jl")
+            bootstrap = ENV["WHISK_TEST_EXPORTER"] == "portable" ? Whisk.portable_bootstrap().directory : nothing
+            build_book_page("site/bonitobook"; bootstrap, compiler = true, jobs = 2)'
+      - name: Exercise the notebook in Electron
+        shell: bash
+        run: |
+          julia --project=examples/bonitobook -e '
+            using Whisk
+            electron = Whisk.Electron_jll.electron_path
+            flags = Sys.islinux() ? ["--no-sandbox", "--ozone-platform=x11"] : String[]
+            command = `$electron $flags examples/bonitobook/check.cjs site/bonitobook`
+            run(Sys.islinux() ? `xvfb-run -a $command` : command)'

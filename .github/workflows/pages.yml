@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       reuse_site_run:
-        description: 'Successful Pages run to reuse when rebuilding only Makie Lab'
+        description: 'Successful Pages run built with the current Wasm exporter to reuse when rebuilding only Makie Lab'
         type: string
         required: false
   push:
@@ -101,8 +101,7 @@ jobs:
           test -s site/app/index.html
           find site -path site/makie-lab -prune -o -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/retained-pages.sha256"
           rm -rf site/makie-lab
-      # In the directory the export below builds in: the two pages have the same base
-      # image, so they share the package images of everything but their own programs.
+      # Each export keeps its compiled images in the build cache for its app source.
       - name: Build the notebook's page
         if: ${{ !inputs.reuse_site_run }}
         run: |

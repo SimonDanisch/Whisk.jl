@@ -38,6 +38,14 @@ archive() {   # archive <lib.a> <objdir>
   echo "$1: $(ls "$2"/*.o | wc -l) objects"
 }
 
+wait_for_compiles() {
+  local pid failed=0
+  for pid in "$@"; do
+    wait "$pid" || failed=1
+  done
+  return "$failed"
+}
+
 # --- tools for builds that bring their own build system ---------------------------------
 # A compiler, an archiver and a linker under the names such build systems call them by.
 # The compiler links as well, which a `configure` script needs to find out what the C
@@ -93,6 +101,7 @@ nm -D --defined-only "$WHISK_JULIA_LIB"/libblastrampoline.so.5 | awk '$3 ~ /64_$
 
 # PCRE2: 8-bit code units, Unicode, no JIT (sljit has no wasm backend)
 build_pcre2() {
+  local pids=()
   P="$SRC/pcre2-$PCRE2_VERSION"
   if [ ! -d "$P" ]; then
     curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-$PCRE2_VERSION/pcre2-$PCRE2_VERSION.tar.bz2" | tar -xj -C "$SRC"
@@ -109,10 +118,12 @@ build_pcre2() {
     cc -DHAVE_CONFIG_H -DPCRE2_CODE_UNIT_WIDTH=8 -DSUPPORT_UNICODE -DPCRE2_STATIC \
        -DHAVE_MEMMOVE=1 -DHAVE_STDINT_H=1 -DHAVE_INTTYPES_H=1 \
        -I"$O" -I"$P/src" -c "$source" -o "$O/$f.o" &
+    pids+=("$!")
   done
   cc -DHAVE_CONFIG_H -DPCRE2_CODE_UNIT_WIDTH=8 -DSUPPORT_UNICODE -DPCRE2_STATIC \
      -I"$O" -I"$P/src" -c "$O/pcre2_chartables.c" -o "$O/pcre2_chartables.o" &
-  wait
+  pids+=("$!")
+  wait_for_compiles "${pids[@]}"
   archive "$LIB/libpcre2-8.a" "$O"
 }
 
@@ -132,6 +143,7 @@ build_utf8proc() {
 # libsuitesparseconfig; one archive here. Each source file is its `int` version, and
 # the `*_l*` files next to it compile the same code for 64-bit integers.
 build_suitesparse() {
+  local pids=()
   S="$SRC/SuiteSparse-$SUITESPARSE_VERSION"
   if [ ! -d "$S" ]; then
     curl -fsSL "https://github.com/DrTimothyAldenDavis/SuiteSparse/archive/refs/tags/v$SUITESPARSE_VERSION.tar.gz" | tar -xz -C "$SRC"
@@ -140,8 +152,9 @@ build_suitesparse() {
   for f in "$S"/SuiteSparse_config/SuiteSparse_config.c "$S"/{AMD,CAMD,COLAMD,CCOLAMD}/Source/*.c; do
     cc -I"$S/SuiteSparse_config" -I"$S"/AMD/Include -I"$S"/CAMD/Include -I"$S"/COLAMD/Include -I"$S"/CCOLAMD/Include \
        -c "$f" -o "$O/$(basename "${f%.c}").o" &
+    pids+=("$!")
   done
-  wait
+  wait_for_compiles "${pids[@]}"
   archive "$LIB/libsuitesparse.a" "$O"
 }
 
@@ -187,6 +200,7 @@ build_lapack() {
 # options (the bundled zlib for compressed fonts; no libpng, bzip2, HarfBuzz or
 # Brotli). The rasterizer uses setjmp, hence the wasm setjmp option.
 build_freetype() {
+  local pids=()
   FT_TAG="VER-${FREETYPE_VERSION//./-}"
   T="$SRC/freetype-$FT_TAG"
   if [ ! -d "$T" ]; then
@@ -200,8 +214,9 @@ build_freetype() {
            smooth/smooth svg/svg autofit/autofit cache/ftcache gzip/ftgzip lzw/ftlzw bzip2/ftbzip2 \
            gxvalid/gxvalid otvalid/otvalid psaux/psaux pshinter/pshinter psnames/psnames; do
     cc -mllvm -wasm-enable-sjlj -DFT2_BUILD_LIBRARY -I"$T/include" -c "$T/src/$f.c" -o "$O/$(basename "$f").o" &
+    pids+=("$!")
   done
-  wait
+  wait_for_compiles "${pids[@]}"
   archive "$LIB/libfreetype.a" "$O"
 }
 
@@ -356,6 +371,7 @@ build_earcut() {
 
 # zlib: compression (Zlib_jll), and what libpng reads and writes its images with.
 build_zlib() {
+  local pids=()
   Z="$SRC/zlib-$ZLIB_VERSION"
   if [ ! -d "$Z" ]; then
     curl -fsSL "https://github.com/madler/zlib/releases/download/v$ZLIB_VERSION/zlib-$ZLIB_VERSION.tar.gz" | tar -xz -C "$SRC"
@@ -363,8 +379,9 @@ build_zlib() {
   O="$SRC/zlib-obj"; rm -rf "$O"; mkdir -p "$O"
   for f in adler32 compress crc32 deflate gzclose gzlib gzread gzwrite infback inffast inflate inftrees trees uncompr zutil; do
     cc -DHAVE_UNISTD_H -c "$Z/$f.c" -o "$O/$f.o" &
+    pids+=("$!")
   done
-  wait
+  wait_for_compiles "${pids[@]}"
   archive "$LIB/libz.a" "$O"
   cp "$Z/zlib.h" "$Z/zconf.h" "$INC/"
   library_variadic "$LIB/libz.a" "$INC/zlib.h"
@@ -373,9 +390,10 @@ build_zlib() {
 # libpng: PNG images (libpng_jll), which PNGFiles reads and writes. Makie loads its icons
 # with it while it is precompiled. Its errors are longjmps; no SIMD of any processor.
 build_libpng() {
+  local pids=()
   P="$SRC/libpng-$LIBPNG_VERSION"
   if [ ! -d "$P" ]; then
-    curl -fsSL "https://download.sourceforge.net/libpng/libpng-$LIBPNG_VERSION.tar.gz" | tar -xz -C "$SRC"
+    curl -fsSL "https://github.com/pnggroup/libpng/archive/refs/tags/v$LIBPNG_VERSION.tar.gz" | tar -xz -C "$SRC"
   fi
   cp "$P/scripts/pnglibconf.h.prebuilt" "$P/pnglibconf.h"
   O="$SRC/libpng-obj"; rm -rf "$O"; mkdir -p "$O"
@@ -384,8 +402,9 @@ build_libpng() {
     cc -mllvm -wasm-enable-sjlj -DPNG_ARM_NEON_OPT=0 -DPNG_INTEL_SSE_OPT=0 -DPNG_POWERPC_VSX_OPT=0 \
        -DPNG_MIPS_MSA_OPT=0 -DPNG_LOONGARCH_LSX_OPT=0 -DPNG_RISCV_RVV_OPT=0 \
        -I"$P" -I"$INC" -c "$f" -o "$O/$(basename "${f%.c}").o" &
+    pids+=("$!")
   done
-  wait
+  wait_for_compiles "${pids[@]}"
   archive "$LIB/libpng16.a" "$O"
   cp "$P/png.h" "$P/pngconf.h" "$P/pnglibconf.h" "$INC/"
   # (png.h includes setjmp.h, which wants the lowering of setjmp named)
@@ -395,6 +414,7 @@ build_libpng() {
 # zstd: compression (Zstd_jll, which CodecZstd calls while it is loaded) and
 # decompression (from Julia 1.13 on a system image may be stored compressed).
 build_zstd() {
+  local pids=()
   Z="$SRC/zstd-$ZSTD_VERSION"
   if [ ! -d "$Z" ]; then
     curl -fsSL "https://github.com/facebook/zstd/releases/download/v$ZSTD_VERSION/zstd-$ZSTD_VERSION.tar.gz" | tar -xz -C "$SRC"
@@ -403,8 +423,9 @@ build_zstd() {
   for f in "$Z"/lib/common/*.c "$Z"/lib/compress/*.c "$Z"/lib/decompress/*.c; do
     # (its assembly is for x86-64)
     cc -DZSTD_DISABLE_ASM -c "$f" -o "$O/$(basename "${f%.c}").o" &
+    pids+=("$!")
   done
-  wait
+  wait_for_compiles "${pids[@]}"
   archive "$LIB/libzstd.a" "$O"
   cp "$Z/lib/zstd.h" "$Z/lib/zstd_errors.h" "$INC/"
 }

@@ -30,8 +30,9 @@ using Pkg
 Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl")
 ```
 
-Whisk needs Julia 1.12.7 or 1.13.4 on Linux x86-64 and nothing else: no C compiler, no
-Emscripten, no node. The wasm build of Julia's runtime is downloaded the first time a
+Whisk's native build uses Julia 1.12.7 or 1.13.4 on Linux x86-64. The
+[BonitoBook example](#example-a-notebook-with-plots) also has a portable build using
+Julia 1.12.7. The wasm build of Julia's runtime is downloaded the first time a
 module is built (5 MB), and the linker is the `lld` that comes with Julia. Where a module
 runs outside a browser, for a [snapshot](#starting-from-a-snapshot) or the tests, it runs
 in the Node of Electron, which comes with Whisk as a package (`Electron_jll`). A module runs
@@ -126,10 +127,10 @@ What a page loads by URL (scripts, style sheets, fonts) the program publishes wi
 `WhiskHost.object_url(bytes, mime)`, which returns a URL of the browser's.
 
 [Bonito](https://github.com/SimonDanisch/Bonito.jl) builds on both to run an app without
-a server. With its preference `page_connection` set, a session's frontend is the page
-that hosts the module (`Bonito.PageConnection`): Bonito's messages go over the message
+a server. With its preference `wasm` set, a session's frontend is the page
+that hosts the module (`Bonito.WasmConnection`): Bonito's messages go over the message
 channel in place of a websocket, and its assets are object URLs.
-`Bonito.serve_page(app, Bonito.PageHost(WhiskHost.post, WhiskHost.messages, WhiskHost.object_url))`
+`Bonito.serve(app, Bonito.WasmHost(WhiskHost))`
 is the program of such a module; see the next section for the build that makes a site
 of an app.
 
@@ -156,8 +157,7 @@ julia --project -e 'using Whisk; Whisk.export_site("app.jl", "site")'
 
 writes `site/`: a page for every route, the loader, and the module with the files it
 reads, compressed and in parts that any static host serves. The pages of a site share
-the module. The project needs Bonito and Whisk next to what the app uses; Bonito with its page
-connection, which is not released yet.
+the module. Add Whisk and Bonito 5.4 or newer to the app's project.
 [examples/makie-app](examples/makie-app) is this with a few more widgets
 (online at <https://simondanisch.github.io/Whisk.jl/app/>), and
 [examples/bonito](examples/bonito) an app without a figure.
@@ -169,23 +169,34 @@ using Bonito, Whisk
 
 app = App() do session
     slider = Slider(1:10)
-    DOM.div(slider, map(x -> "Squared: " * string(x^2), session, slider.value))
+    dom = DOM.div(slider, map(x -> "Squared: " * string(x^2), session, slider.value))
+    Bonito.record_states(session, dom)
 end
 
-Bonito.export_static("site", app; connection = WASMSession())
+Bonito.export_static("site", app; connection = Bonito.WasmConnection())
 ```
 
-`WASMSession("app.jl")` uses a separate source file returning an `App` or `Routes`.
+Save the example in a Julia source file. To point the exporter at a separate
+source file returning an `App` or `Routes`, use `Whisk.WASMSession("app.jl")`
+as the connection.
 The browser recreates the app from that source. Whisk bundles source files included
 by literal paths under the app directory. Supply other files opened by Julia with
-`WASMSession(; files = ["local.csv" => "/data/local.csv"])`. The callback code runs
+`Whisk.WASMSession(; files = ["local.csv" => "/data/local.csv"])`. The callback code runs
 with Whisk's runtime and its supported libraries.
 
-The portable exporter compiles package images in wasm and links them into the
-published module. It uses the same Julia 1.12 bootstrap on Linux, macOS and Windows.
-For a development build, pass `WASMSession(; bootstrap = "/path/to/bootstrap")` or
-set `WHISK_BOOTSTRAP_DIR`. The bootstrap is prepared from a Linux x86-64 kernel build
-with standard-library images using `Whisk.prepare_bootstrap`.
+For interactions beyond the widgets found by `record_states`, pass
+`precompile_workload = warmup!` to `export_static`. Define or import `warmup!`
+in the app's source. Whisk calls `warmup!(session)` after exercising the widgets
+and records the Julia methods it compiles.
+
+On Linux x86-64, Whisk builds package images with native Julia by default. The
+portable exporter uses the Julia 1.12 bootstrap to compile package images in
+WebAssembly and link them into the published module.
+To select a development bootstrap explicitly, pass
+`Whisk.WASMSession(; bootstrap = "/path/to/bootstrap")`. When Whisk selects
+the portable exporter by default, it also checks `WHISK_BOOTSTRAP_DIR`.
+Use `Whisk.prepare_bootstrap` to prepare a bootstrap from a Linux x86-64 kernel
+build with standard-library images.
 
 - **Everything interactive runs in the page.** Observables and the Julia code that
   reacts to them run in the module: when a slider moves, the page computes and draws
@@ -193,16 +204,12 @@ with standard-library images using `Whisk.prepare_bootstrap`.
 - **The script is the program.** It is read once more while the module is built, into
   a package of its own, so what it computes at top level is computed then and is part
   of the module. It should not do at top level what a build should not do.
-- **Nothing is recorded and nothing is listed.** Bonito's export without Julia
-  (`record_states`) stores what the page shows for every state of every widget. Here
-  the page computes: the build serves every app natively to a page that is not there,
-  with Bonito's own precompile workload (`Bonito.serve_workload`). It moves every
-  slider to a few places, chooses every option of a dropdown and presses the buttons,
-  and what a package puts into the page plays the page's part for it: WGLMakie shows
-  its figures and takes the mouse to them. Julia records what it compiles for that, and
-  the same methods are compiled into the module. What an app computes from several
-  widgets together needs no combination of their states: one run of the code compiles
-  it. An app that calls `record_states` works unchanged.
+- **Widget interactions guide precompilation.** During a Wasm export,
+  `record_states` finds the widgets in the DOM. The build moves sliders, selects
+  dropdown options and presses buttons. Packages can supply their own interactions,
+  such as WGLMakie drawing a figure and moving the pointer across it. Whisk compiles
+  the recorded methods into the module, and the browser computes each widget's
+  result when the reader interacts with it.
 - **The page starts where the build stopped.** Most of what such a page does before
   it shows anything is loading the app's packages, seconds with Makie, in every visit.
   The build does that once: it runs the module in node up to there and publishes the
@@ -222,7 +229,7 @@ with standard-library images using `Whisk.prepare_bootstrap`.
   [Compiling in the module](#compiling-in-the-module).
 
 A package whose app runs in a module has its interactions compiled by its own precompile
-workload, `Bonito.serve_workload(app)` in an environment where Bonito's `page_connection`
+workload, `Bonito.serve_workload(app)` in an environment where Bonito's `wasm`
 is set, and its module is built like the one of the notebook below. What a package puts
 into a page that only does its work when the page says so (a figure that Julia sends
 once the page has reported the size of its canvas) plays its part in such a workload
@@ -231,7 +238,7 @@ with `Bonito.register_page_player!`, as WGLMakie does.
 ### Figures of RayMakie
 
 This is work in progress, on development branches of the packages involved (Makie,
-Mantle, Lava and Hikari), and it is being moved to the page connection above: [examples/raymakie](examples/raymakie) does not build on this
+Mantle, Lava and Hikari), and it is being moved to Bonito's `WasmConnection` above: [examples/raymakie](examples/raymakie) does not build on this
 branch yet. The figure is drawn by Julia in the page, on the GPU of whoever opens it:
 RayMakie renders on a WebGPU device of the page (Mantle), its kernels are Julia
 functions that Lava compiles to WGSL. A kernel the build did not see is compiled in the
@@ -407,11 +414,19 @@ Face and the Julia runtime. The browser reuses the saved files on reload.
 The model has 32-, 64-, and 128-lane WebGPU graphs that share the same weights and
 cached documentation. The page measures the GPU's subgroup width at startup.
 
+Use Julia 1.12.7 for this example. From a checkout of Whisk, start Julia with
+`julia --project=examples/bonitobook` and run the following.
+
 ```julia
-# julia --project=examples/bonitobook, after `Pkg.instantiate()`
+using Pkg
+Pkg.instantiate()
 include("examples/bonitobook/build.jl")
 build_book_page("site"; compiler = true)   # then serve the directory with any static file server
 ```
+
+The [BonitoBook portability workflow](.github/workflows/bonitobook-portability.yml)
+exercises this build and runs the notebook in Electron on Linux, macOS and Windows.
+It also tests the portable build on Linux x86-64.
 
 The online page is built from this repository by the workflow
 [pages.yml](.github/workflows/pages.yml).
@@ -429,9 +444,11 @@ The online page is built from this repository by the workflow
 | all cells of the notebook, four plots among them | 2.1 s |
 | a plot follows a slider | 50 ms |
 
-The page's Julia program is the package `BookPage`. Its notebooks are run natively
-when the page is built (`workload.jl`), and the 1500 methods Julia compiles for them
-are compiled into the package's image; without that, running all cells takes 17 s.
+The demo is a Bonito `App` from [app.jl](examples/bonitobook/app.jl). Its build
+calls `Bonito.export_static` with a Wasm connection and the optional workload
+from [workload.jl](examples/bonitobook/workload.jl). During export, Whisk
+records the Julia methods used by the default widget interactions and then
+by the extra notebook workload, including cell reruns and completions.
 
 Until Julia runs, the page is the notebook as a still copy, results and figures
 included: the build runs its cells natively and writes what Bonito exports without a
@@ -502,11 +519,10 @@ Whisk builds modules with Julia 1.12.7 and 1.13.4 on Linux x86-64, and the tests
 
 - **Julia releases.** A system image only runs on the runtime of the Julia release that
   wrote it, so there is one prebuilt runtime per release: for 1.12.7 and for 1.13.4.
-- **Other hosts.** An image carries numbers of the operating system it was compiled on
-  (the flags of `open`, error codes), and the runtime is built to speak them. The
-  prebuilt runtime speaks Linux's. macOS needs a runtime of its own and has not been
-  run; on Windows, Base itself is too different (paths, wide strings), so there the
-  way is WSL.
+- **Portable Bonito exports.** The portable exporter compiles the package images
+  inside a Linux WebAssembly runtime, using the bootstrap for Julia 1.12.7. Host
+  support for the BonitoBook example is tracked by the
+  [portability workflow](.github/workflows/bonitobook-portability.yml).
 
 Not available in a module yet:
 
@@ -594,6 +610,23 @@ only), a complete libc++, and Julia's code generator against them, about eight m
 in all. [substrate/compiler](substrate/compiler) is what takes the place of a linker
 there: LLVM writes an object, and that is made a wasm module which the page's loader
 instantiates.
+
+### Release archives
+
+[Whisk CI](.github/workflows/ci.yml) builds and tests the runtime and compiler for
+Julia 1.12.7 and 1.13.4. It caches the build outputs by source and toolchain.
+To prepare release assets, run the workflow with an unused `artifact_build` number.
+Each matrix job uploads the runtime and compiler archives plus an `Artifacts.toml`
+fragment with the exact tree hashes and download checksums. The Julia 1.12.7 job
+also builds the portable bootstrap and runs an expression in it before packaging.
+
+Upload each archive at the tag named in its download URL, then merge the generated
+entries into Whisk's `Artifacts.toml`. From a checkout with the runtime and compiler
+built, the same packaging step can run locally.
+
+```sh
+julia --project=. substrate/package-release.jl release 11
+```
 
 ## License
 

@@ -1,5 +1,5 @@
 // Check a page of an exported Bonito app (`Bonito.export_static` with a
-// `WhiskConnection`) in a browser engine, as a reader would find it:
+// `Bonito.WasmConnection`) in a browser engine, as a reader would find it:
 //
 //     electron --ozone-platform=x11 test/app-page.cjs <directory or URL of the page>
 //

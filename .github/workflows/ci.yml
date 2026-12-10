@@ -5,29 +5,77 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      artifact_build:
+        description: 'Unused release build number to package artifacts (leave blank for tests only)'
+        type: string
+        required: false
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.artifact_build || 'test' }}
   cancel-in-progress: true
 
 jobs:
   test:
-    name: Julia ${{ matrix.julia }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    name: Julia ${{ matrix.julia }} on Linux x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        # A wasm runtime exists per Julia release (Artifacts.toml), and an image carries
-        # the numbers of the operating system it was compiled on.
-        julia: ['1.12.7', '1.13.4']
-        os: [ubuntu-latest]
+        include:
+          - julia: '1.12.7'
+            llvm: '18.1.7+5'
+          - julia: '1.13.4'
+            llvm: '20.1.8+2'
+    env:
+      JULIA_RELEASE: ${{ matrix.julia }}
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
         with:
           version: ${{ matrix.julia }}
       - uses: julia-actions/cache@v2
+        with:
+          delete-old-caches: 'false'
+      - name: Restore runtime and compiler
+        id: substrate
+        uses: actions/cache@v4
+        with:
+          path: substrate/dist/${{ matrix.julia }}
+          key: whisk-substrate-ubuntu-24.04-x64-${{ matrix.julia }}-${{ matrix.llvm }}-${{ hashFiles('substrate/**', 'src/**', 'Project.toml', '.github/workflows/ci.yml') }}
+      - name: Install the matching LLVM toolchain
+        if: steps.substrate.outputs.cache-hit != 'true'
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: '0'
+          WHISK_TOOLCHAIN_VERSION: ${{ matrix.llvm }}
+        run: |
+          julia --project=. -e '
+            using Pkg
+            version = VersionNumber(ENV["WHISK_TOOLCHAIN_VERSION"])
+            Pkg.add([Pkg.PackageSpec(; name, version) for name in ("Clang_jll", "LLVM_jll")])'
+          julia --project=. substrate/toolchain.jl
+      - name: Build the runtime and JIT compiler from source
+        if: steps.substrate.outputs.cache-hit != 'true'
+        run: |
+          substrate/build-wasi-libc64.sh
+          substrate/build-compiler-rt.sh
+          substrate/fetch-julia-src.sh
+          substrate/build-deps.sh
+          julia --project=. substrate/unify-lapack.jl
+          substrate/build64.sh
+          substrate/build-llvm.sh
+          rm -rf "substrate/work/$JULIA_RELEASE"
+          # The test and packaging steps use Whisk's release dependencies.
+          git restore -- Project.toml
+          rm -f Manifest.toml
+      - name: Check that the local runtime and compiler are available
+        run: |
+          test -s "substrate/dist/$JULIA_RELEASE/libwhiskrt.a"
+          test -s "substrate/dist/$JULIA_RELEASE/compiler/compiler.o"
       - uses: julia-actions/julia-buildpkg@v1
       # as a user runs them: the tests compare a module's results with native Julia's,
       # so native code is compiled with Julia's defaults
@@ -35,3 +83,16 @@ jobs:
         with:
           coverage: false
           check_bounds: auto
+      - name: Package the tested runtime, compiler, and bootstrap
+        if: github.event_name == 'workflow_dispatch' && inputs.artifact_build != ''
+        env:
+          WHISK_ARTIFACT_BUILD: ${{ inputs.artifact_build }}
+        run: julia --project=. substrate/package-release.jl release "$WHISK_ARTIFACT_BUILD"
+      - name: Upload the release archives and artifact pins
+        if: github.event_name == 'workflow_dispatch' && inputs.artifact_build != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisk-julia-${{ matrix.julia }}-build-${{ inputs.artifact_build }}
+          path: release/
+          if-no-files-found: error
+          compression-level: 0

@@ -119,8 +119,10 @@ end
 function export_notebook(target, whisk_site, example)
     # Keep the loader shipped with the snapshot so that the host ABI matches.
     exported = read(joinpath(whisk_site, "index.html"), String)
-    boot = match(r"<script\b(?=[^>]*\bid=\"whisk-boot\")([^>]*)>", exported)
+    boot = match(r"<script\b(?=[^>]*\bid=\"whisk-boot\")([^>]*)>(.*?)</script>"s, exported)
     boot === nothing && error("Expected a Whisk BonitoBook static export at $whisk_site")
+    occursin(r"\bdata-program=\"[^\"]*WhiskAppCompiled\.serve\(", boot[1]) ||
+        error("Rebuild the BonitoBook snapshot at $whisk_site with the current Wasm exporter before exporting Makie Lab")
     mkpath(target)
     settings = map(("loader", "wasm", "files", "memory", "made")) do name
         attribute = match(Regex("data-" * name * "=\"([^\"]+)\""), boot[1])
@@ -129,8 +131,7 @@ function export_notebook(target, whisk_site, example)
         isfile(filename) || error("Missing Whisk asset $filename")
         Symbol("data-" * name) => join(splitpath(relpath(filename, target)), '/')
     end
-    cp(joinpath(@__DIR__, "..", "..", "ext", "WhiskBonitoExt", "boot.js"),
-        joinpath(target, "whisk-boot.mjs"); force=true)
+    write(joinpath(target, "whisk-boot.mjs"), boot[2])
     cp(joinpath(@__DIR__, "notebook-bridge.js"), joinpath(target, "notebook-bridge.js"); force=true)
     Bonito.export_static(joinpath(target, "index.html"), notebook_app("./whisk-boot.mjs", settings, example);
         asset_server=Bonito.AssetFolder(target, target))

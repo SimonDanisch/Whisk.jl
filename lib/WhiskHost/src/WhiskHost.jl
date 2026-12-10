@@ -66,8 +66,9 @@ end
 
 # The listener only runs in a module, so a warm-up run in ordinary Julia never reaches
 # it. A trimmed image keeps what is reachable from its entry points; this makes the
-# listener one.
+# listener one. A package image has it compiled, else every page would interpret it.
 Base.Experimental.entrypoint(listen, ())
+precompile(listen, ())
 
 """
     messages() -> Channel{Vector{UInt8}}
@@ -136,6 +137,52 @@ deliver(message::Union{Vector{UInt8},String}) = (put!(INBOX, Vector{UInt8}(messa
 
 "In ordinary Julia: the messages the program posted, as a channel."
 posted() = OUTBOX
+
+"""
+    JSFunction(name)
+
+The JavaScript function `name` that the page gave the module (the option `functions` of
+the loader's `instantiate`), to be called like a Julia function: `f(args...)` passes each
+number as a JavaScript number and each string as two, the address and the length of its
+UTF-8 bytes, which the function reads with `this.text(address, length)`; a vector likewise
+as its address and length (`this.array(Int32Array, address, length)`). It returns the
+function's result as a `Float64`. Nothing is copied or serialized on the way, and the
+call returns when the function has.
+
+Only a module on the page's own thread reaches the page's document this way; one in a
+worker gets the worker's functions. In ordinary Julia there is no page: a `JSFunction` does
+nothing and returns 0, so that code written for the page runs natively as well (the
+workload of a build, which compiles that code into the module).
+"""
+struct JSFunction
+    index::Int32
+end
+
+function JSFunction(name::String)
+    in_module() || return JSFunction(Int32(-1))
+    index = GC.@preserve name ccall(:whisk_js_function, Int32, (Ptr{UInt8}, Csize_t), pointer(name), sizeof(name))
+    index >= 0 || error("the page gave the module no JavaScript function `$name`")
+    return JSFunction(index)
+end
+
+"The numbers the arguments of a `JSFunction` call are passed as, in order: a vector as its
+address and its length, which the function views with `this.array(Int32Array, address, length)`."
+js_numbers(x::Real) = (Float64(x),)
+js_numbers(x::String) = (Float64(UInt(pointer(x))), Float64(sizeof(x)))
+js_numbers(x::DenseVector) = (Float64(UInt(pointer(x))), Float64(length(x)))
+js_numbers(x, y, rest...) = (js_numbers(x)..., js_numbers(y, rest...)...)
+
+function (f::JSFunction)()
+    f.index < 0 && return 0.0   # (ordinary Julia: no page)
+    return ccall(:whisk_js_call, Float64, (Int32, Ptr{Float64}, Csize_t), f.index, C_NULL, 0)
+end
+
+function (f::JSFunction)(args::Union{Real,String,DenseVector}...)
+    f.index < 0 && return 0.0   # (ordinary Julia: no page)
+    numbers = Ref(js_numbers(args...))
+    return GC.@preserve args numbers ccall(:whisk_js_call, Float64, (Int32, Ptr{Float64}, Csize_t),
+                                           f.index, numbers, length(numbers[]))
+end
 
 """
     compile_recorded(loaded, file) -> (compiled, unreadable)

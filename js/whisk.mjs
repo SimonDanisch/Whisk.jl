@@ -621,6 +621,12 @@ const CAN_SUSPEND = typeof WebAssembly.Suspending === 'function';
 const TASK_FINISHED = Symbol('Julia task finished');
 
 /**
+ * Thrown through the wasm stacks of all suspended executions when the module is stopped
+ * (`stop` of `instantiate`); the pending `julia.async` call rejects with it.
+ */
+export const STOPPED = Symbol('Julia stopped');
+
+/**
  * The imports of the module `whisk`: what the runtime asks of its host beyond WASI
  * (substrate/src/whisk_host.h), namely waiting for events and switching between Julia
  * tasks.
@@ -630,8 +636,10 @@ const TASK_FINISHED = Symbol('Julia task finished');
  * suspends its wasm stack while a promise returned here is pending. `host` is the state
  * shared with `instantiate`:
  *   call       the pending `julia.async` call ({ reject }), or null
- *   suspended  name of a suspended execution → the function that continues it
+ *   suspended  name of a suspended execution → { resolve, reject } of the promise it
+ *              waits for: `resolve` continues it, `reject(reason)` throws `reason` in it
  *   wake       ends the current wait early, or null
+ *   halt       ends the current wait by throwing its argument in it, or null
  *   start      begins a new execution (set once the module is instantiated)
  *   exports    the module's exports (set once the module is instantiated)
  *   onmessage  receives the messages Julia posts to the host
@@ -650,13 +658,15 @@ function hostImports(host) {
   // the host has an event for it).
   function wait(timeout) {
     if (host.call) {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         const timer = timeout >= 0 ? setTimeout(() => host.wake(), timeout) : undefined;
-        host.wake = () => {
+        const end = (settle) => (reason) => {
           clearTimeout(timer);
-          host.wake = null;
-          resolve();
+          host.wake = host.halt = null;
+          settle(reason);
         };
+        host.wake = end(resolve);
+        host.halt = end(reject);
       });
     }
     // A plain call cannot give control back to the host, so it sleeps right here,
@@ -677,15 +687,16 @@ function hostImports(host) {
   function switchTo(self, target, entry, stackPointer) {
     if (!host.call)
       throw new Error('Julia switched to another task, which is only possible in a call made through julia.async');
-    const continued = self === 0n ? undefined : new Promise((resolve) => host.suspended.set(self, resolve));
+    const continued = self === 0n ? undefined :
+      new Promise((resolve, reject) => host.suspended.set(self, { resolve, reject }));
     // The other execution continues in a microtask of its own, after this one has
     // stopped. Starting it from here would nest it inside this call.
     if (entry !== 0n) {
       queueMicrotask(() => host.start(entry, stackPointer));
     } else {
-      const resume = host.suspended.get(target);
+      const { resolve } = host.suspended.get(target);
       host.suspended.delete(target);
-      resume();
+      resolve();
     }
     if (self === 0n) throw TASK_FINISHED;
     return continued;
@@ -786,6 +797,59 @@ function hostImports(host) {
     return BigInt(address.length);
   }
 
+  // Julia calls the page's JavaScript functions (substrate/src/whisk_js.c), those given
+  // to `instantiate` as `functions`: it asks for one by name once and then calls it by
+  // its number. A function gets the numbers Julia passed as its arguments and returns a
+  // number (`undefined` counts as 0). Text crosses as an address and a length, which the
+  // function reads with `this.text(address, length)`; `this.array(Int32Array, address,
+  // length)` views the module's memory without copying. A call allocates nothing: the
+  // views of the memory are made again only when it has grown.
+  const called = [];
+  let numbers = new Float64Array(0), bytes = new Uint8Array(0);
+  function views() {
+    const { buffer } = host.exports.memory;
+    if (numbers.buffer !== buffer) {
+      numbers = new Float64Array(buffer);
+      bytes = new Uint8Array(buffer);
+    }
+  }
+  const reader = {
+    // (short ASCII text, which most text of a page is, without a TextDecoder)
+    text(address, length) {
+      views();
+      if (length <= 32) {
+        let text = '';
+        for (let i = address; i < address + length; i++) {
+          const byte = bytes[i];
+          if (byte > 127) return decoder.decode(bytes.subarray(address, address + length));
+          text += String.fromCharCode(byte);
+        }
+        return text;
+      }
+      return decoder.decode(bytes.subarray(address, address + length));
+    },
+    array: (type, address, length) => new type(host.exports.memory.buffer, address, length),
+  };
+  function hostFunction(name, length) {
+    const named = decoder.decode(new Uint8Array(host.exports.memory.buffer, Number(name), Number(length)));
+    const found = host.functions[named];
+    if (typeof found !== 'function') return -1;
+    called.push(found);
+    return called.length - 1;
+  }
+  function call(index, args, count) {
+    views();
+    const f = called[index], i = Number(args) / 8;
+    switch (Number(count)) {
+      case 0: return f.call(reader) ?? 0;
+      case 1: return f.call(reader, numbers[i]) ?? 0;
+      case 2: return f.call(reader, numbers[i], numbers[i + 1]) ?? 0;
+      case 3: return f.call(reader, numbers[i], numbers[i + 1], numbers[i + 2]) ?? 0;
+      case 4: return f.call(reader, numbers[i], numbers[i + 1], numbers[i + 2], numbers[i + 3]) ?? 0;
+      default: return f.apply(reader, numbers.subarray(i, i + Number(count))) ?? 0;
+    }
+  }
+
   // Julia compiled code at run time (a module with LLVM in it; substrate/compiler/
   // whisk_link.cpp). Each piece is a wasm module of its own that shares the memory, the
   // function table and the stack pointer of the Julia module. `reserve` makes room in the
@@ -816,6 +880,8 @@ function hostImports(host) {
       callback,
       post,
       url,
+      function: hostFunction,
+      call,
       reserve,
       load,
       switch() {
@@ -825,7 +891,7 @@ function hostImports(host) {
   }
   return {
     wait: new WebAssembly.Suspending(wait), switch: new WebAssembly.Suspending(switchTo),
-    trampoline, callback, post, url, reserve, load,
+    trampoline, callback, post, url, function: hostFunction, call, reserve, load,
   };
 }
 
@@ -1026,6 +1092,9 @@ function consoleOutput() {
  * @param {boolean} [options.remember=true]  keep what the host makes for the module
  *        (functions in its table, code Julia compiled at run time), which a snapshot
  *        makes again. A module that is never snapshotted can skip keeping these records.
+ * @param {Object<string, Function>} [options.functions]  JavaScript functions Julia may
+ *        call by name (`WhiskHost.js_function`, `WhiskHost.js_call`). Only a module on
+ *        the page's own thread reaches the page's document this way.
  * @returns {Promise<{instance: WebAssembly.Instance, exports: object, async: object,
  *        memory: WebAssembly.Memory, files: FileSystem, wake: Function}>}
  *   `exports` are the module's functions as plain calls: fastest, but such a call
@@ -1042,10 +1111,15 @@ function consoleOutput() {
  *   is not part of it (URLs it made, messages on their way), and a program that
  *   continues from a snapshot draws the same random numbers as every other one that
  *   does, until it seeds its generators again.
+ *   `stop()` ends the module's suspended executions: every Julia task that waits, and
+ *   the pending `async` call, which rejects with `STOPPED`. The module is not to be
+ *   called afterwards. A page that is gone has to do this: the engine keeps a suspended
+ *   wasm stack, and through it the module's memory and code, until the page's process
+ *   ends, which can take many more pages of the same site (`JuliaPage` does it).
  */
 export async function instantiate(wasm, options = {}) {
   const { output = consoleOutput(), files = new FileSystem(), environment = {}, env = {}, init = true,
-          onmessage = () => {}, remember = true } = options;
+          onmessage = () => {}, remember = true, functions = {} } = options;
   const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm);
   let memory;
   files.mkdir('/tmp');                 // Julia's tempdir(), which it expects to exist
@@ -1056,7 +1130,8 @@ export async function instantiate(wasm, options = {}) {
     if (imp.module === 'wasi_snapshot_preview1' && !(imp.name in wasi))
       wasi[imp.name] = () => ERRNO.NOSYS;
   }
-  const host = { call: null, suspended: new Map(), wake: null, start: null, exports: null, onmessage, made: [], remember };
+  const host = { call: null, suspended: new Map(), wake: null, halt: null, start: null, exports: null, onmessage, made: [],
+                 remember, functions };
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: wasi, whisk: hostImports(host), env,
   });
@@ -1066,10 +1141,10 @@ export async function instantiate(wasm, options = {}) {
   // (a module without Julia's runtime has no tasks to switch between)
   if (CAN_SUSPEND && exports.whisk_fiber_start) {
     const start = WebAssembly.promising(exports.whisk_fiber_start);
-    // A task's execution ends by being unwound (TASK_FINISHED). Anything else it
-    // throws is an error of the whole call: a trap, or Julia's exit().
+    // A task's execution ends by being unwound (TASK_FINISHED, or STOPPED for all of
+    // them). Anything else it throws is an error of the whole call: a trap, or Julia's exit().
     host.start = (entry, stackPointer) => start(entry, stackPointer).catch((error) => {
-      if (error !== TASK_FINISHED) host.call?.reject(error);
+      if (error !== TASK_FINISHED && error !== STOPPED) host.call?.reject(error);
     });
   }
   if (options.snapshot) {
@@ -1101,8 +1176,17 @@ export async function instantiate(wasm, options = {}) {
     exports.whisk_message_deliver(data);
     host.wake?.();
   };
+  // The engine keeps the stack of a suspended execution for as long as its thread
+  // lives, whether anything could still continue it or not, and with it the module's
+  // memory and code. Stopping unwinds them all.
+  const stop = () => {
+    const suspended = [...host.suspended.values()];
+    host.suspended.clear();
+    for (const { reject } of suspended) reject(STOPPED);
+    host.halt?.(STOPPED);
+  };
   return { instance, exports, async: CAN_SUSPEND ? asyncExports(exports, host) : undefined, memory, files, wake, post,
-           snapshot };
+           snapshot, stop };
 }
 
 // Put `bytes` at the start of `memory`: the bytes themselves, or a function that
@@ -1517,6 +1601,98 @@ function inflaters(count) {
   };
 }
 
+// Load the module that a `JuliaWorker` or a `JuliaPage` was made with (`data`: `wasm`,
+// `files`, `snapshot`, `init`, `environment`; each source as bytes, a URL or `parts(url)`),
+// telling `report(received, total)` how much of it has arrived, at most ten times a
+// second and at its end. `options` are those of `instantiate`.
+async function loadModule(data, report, options) {
+  // what is downloaded, as a URL or in parts; anything else is the bytes themselves
+  const remote = (source) => typeof source === 'string' || typeof source?.parts === 'string';
+  const progress = { received: 0, total: 0, told: 0 };
+  progress.report = () => {
+    const now = performance.now();
+    if (now - progress.told < 100 && progress.received < progress.total) return;
+    progress.told = now;
+    report(progress.received, progress.total);
+  };
+  // The memory of a snapshot is the largest download, and is asked for at once like
+  // the others. It is read when the module exists, straight into its memory.
+  const memory = data.snapshot && beginDownload(data.snapshot.memory, progress);
+  const [module, archive, made] = await Promise.all([
+    remote(data.wasm) ? downloaded(data.wasm, 'application/wasm', progress, (response) => WebAssembly.compileStreaming(response)) : data.wasm,
+    remote(data.files) ? downloaded(data.files, 'application/x-tar', progress, (response) => response.arrayBuffer()) : data.files,
+    data.snapshot && persistently(async (signal) => (await requested(data.snapshot.made, { cache: 'no-cache', signal })).json(),
+                                  progress, data.snapshot.made),
+  ]);
+  const files = new FileSystem();
+  if (archive) files.unpack(new Uint8Array(archive));
+  const snapshot = made && { memory, size: made.size, made: made.made };
+  return instantiate(module, { ...options, init: data.init, files, environment: data.environment, snapshot });
+}
+
+// Call the module's function as `JuliaWorker.call` describes it (`data`: `name`, `args`,
+// `read`): `{ value, transfer }`, with what a copy of the result is to be moved in.
+async function callModule(julia, data) {
+  const encoder = new TextEncoder();
+  const strings = [];
+  const args = data.args.flatMap((arg) => {
+    if (typeof arg !== 'string') return [arg];
+    const bytes = encoder.encode(arg);
+    const address = julia.exports.malloc(BigInt(bytes.length));
+    new Uint8Array(julia.memory.buffer, Number(address), bytes.length).set(bytes);
+    strings.push(address);
+    return [address, BigInt(bytes.length)];
+  });
+  const value = await (julia.async ?? julia.exports)[data.name](...args);
+  for (const address of strings) julia.exports.free(address);
+  if (!data.read) return { value };
+  if (data.read === 'string') {
+    const memory = new Uint8Array(julia.memory.buffer);
+    const start = Number(value);
+    return { value: new TextDecoder().decode(memory.slice(start, memory.indexOf(0, start))) };
+  }
+  const copy = new globalThis[data.read.array](julia.memory.buffer, Number(value), data.read.length).slice();
+  return { value: copy, transfer: [copy.buffer] };
+}
+
+/**
+ * A Whisk module running on the page's own thread, with the interface of `JuliaWorker`
+ * (`ready`, `call`, `post`). Its Julia can call the page's JavaScript functions, the
+ * document's included (`options.functions`, see `instantiate`), with nothing between
+ * them; while Julia computes, the page waits for it.
+ *
+ * @param {BufferSource|string|object} wasm  as for `JuliaWorker`
+ * @param {object} [options]  those of `JuliaWorker`, and `functions`
+ */
+export class JuliaPage {
+  constructor(wasm, options = {}) {
+    this.queue = Promise.resolve();
+    const data = { wasm, init: options.init ?? true, files: options.files, snapshot: options.snapshot,
+                   environment: options.environment };
+    /** Resolves when the Julia runtime has started; rejects if it could not. */
+    this.ready = loadModule(data, options.progress ?? (() => {}),
+                            { output: options.output, onmessage: options.onmessage, functions: options.functions })
+      .then((julia) => { this.julia = julia; return true; });
+    // A page that is closed or left for good stops its Julia (`stop` of `instantiate`);
+    // one that the browser keeps to come back to (`persisted`) goes on where it was.
+    addEventListener('pagehide', (event) => { if (!event.persisted) this.julia?.stop(); });
+  }
+
+  /** As `JuliaWorker.call`: calls run one after the other in the order they were made. */
+  call(name, args = [], result = undefined) {
+    const read = result && (result === 'string' ? result : { array: result.array.name, length: result.length });
+    const run = this.queue.then(() => this.ready).then(() => callModule(this.julia, { name, args, read }))
+      .then(({ value }) => value);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** As `JuliaWorker.post`. */
+  post(bytes) {
+    this.julia.post(bytes);
+  }
+}
+
 /**
  * A Whisk module running in a Web Worker, so that the calling thread stays responsive.
  *
@@ -1651,58 +1827,18 @@ export class JuliaWorker {
 /** The worker side of `JuliaWorker`: instantiate the module, then answer calls. */
 export function serve() {
   let julia;
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
   // one call at a time, in the order the requests arrived
   let queue = Promise.resolve();
   const answer = async (data) => {
     if ('wasm' in data) {
-      // what is downloaded, as a URL or in parts; anything else is the bytes themselves
-      const remote = (source) => typeof source === 'string' || typeof source?.parts === 'string';
       // the page hears about the download at most ten times a second, and at its end
-      const progress = { received: 0, total: 0, told: 0 };
-      progress.report = () => {
-        const now = performance.now();
-        if (now - progress.told < 100 && progress.received < progress.total) return;
-        progress.told = now;
-        self.postMessage({ progress: { received: progress.received, total: progress.total } });
-      };
-      // The memory of a snapshot is the largest download, and is asked for at once like
-      // the others. It is read when the module exists, straight into its memory.
-      const memory = data.snapshot && beginDownload(data.snapshot.memory, progress);
-      const [module, archive, made] = await Promise.all([
-        remote(data.wasm) ? downloaded(data.wasm, 'application/wasm', progress, (response) => WebAssembly.compileStreaming(response)) : data.wasm,
-        remote(data.files) ? downloaded(data.files, 'application/x-tar', progress, (response) => response.arrayBuffer()) : data.files,
-        data.snapshot && persistently(async (signal) => (await requested(data.snapshot.made, { cache: 'no-cache', signal })).json(),
-                                      progress, data.snapshot.made),
-      ]);
-      const files = new FileSystem();
-      if (archive) files.unpack(new Uint8Array(archive));
+      const report = (received, total) => self.postMessage({ progress: { received, total } });
       const output = data.forwardOutput ? (fd, text) => self.postMessage({ output: { fd, text } }) : undefined;
       const onmessage = (message) => self.postMessage({ message }, [message.buffer]);
-      const snapshot = made && { memory, size: made.size, made: made.made };
-      julia = await instantiate(module, { init: data.init, files, environment: data.environment, output, onmessage, snapshot });
+      julia = await loadModule(data, report, { output, onmessage });
       return { value: true };
     }
-    const strings = [];
-    const args = data.args.flatMap((arg) => {
-      if (typeof arg !== 'string') return [arg];
-      const bytes = encoder.encode(arg);
-      const address = julia.exports.malloc(BigInt(bytes.length));
-      new Uint8Array(julia.memory.buffer, Number(address), bytes.length).set(bytes);
-      strings.push(address);
-      return [address, BigInt(bytes.length)];
-    });
-    const value = await (julia.async ?? julia.exports)[data.name](...args);
-    for (const address of strings) julia.exports.free(address);
-    if (!data.read) return { value };
-    if (data.read === 'string') {
-      const memory = new Uint8Array(julia.memory.buffer);
-      const start = Number(value);
-      return { value: decoder.decode(memory.slice(start, memory.indexOf(0, start))) };
-    }
-    const copy = new globalThis[data.read.array](julia.memory.buffer, Number(value), data.read.length).slice();
-    return { value: copy, transfer: [copy.buffer] };
+    return callModule(julia, data);
   };
   self.onmessage = ({ data }) => {
     if ('post' in data) {

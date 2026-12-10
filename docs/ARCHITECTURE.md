@@ -267,21 +267,23 @@ level in the recorded notebook.
 `export_site(script, folder)` makes a static site of a plain Bonito app file: the Julia
 side of the apps runs in the page. Whisk itself does not depend on Bonito; the build is
 its Bonito extension, and Bonito comes from the script's project. The page side is
-Bonito's: with its preference `page_connection` set, a session's frontend is the page that
-hosts the module (`Bonito.PageConnection`), its messages go over the module's message
-channel, and its assets are object URLs (`Bonito.serve_page`, `Bonito.PageHost`).
+Bonito's: with its preference `wasm` set, a session's frontend is the page that
+hosts the module (`Bonito.WasmConnection`), its messages go over the module's message
+channel, and its assets are object URLs (`Bonito.serve`, `Bonito.WasmHost`).
 
-1. **The script is read natively.** Its last value is an `App` or `Routes`; the packages
-   it loads are what the site's program depends on.
-2. **Two packages are written** to the build directory: `WhiskApp` reads the script at
-   its top level, into a module of its own, and `WhiskAppCompiled` loads it and serves an
+1. **The script is staged.** It returns an `App` or `Routes`. A script can also call
+   `export_static` with that value and a Wasm connection. Staging keeps the app, its
+   literal includes, files declared with `include_dependency`, and its package imports.
+2. **Two packages are written** to the build directory. `WhiskApp` reads the staged script
+   in its own module. `WhiskAppCompiled` loads it and serves an
    app to the page (`serve(route)`). They are built in an environment that is the
-   project's with these two and WhiskHost added, and with `page_connection` set, so every
+   project's with these two and WhiskHost added, and with `wasm` set, so every
    package is compiled for sessions whose frontend is a page.
 3. **What the apps compile is recorded.** A process of that environment serves every app
    to a page that is not there, with Bonito's own precompile workload
-   (`Bonito.serve_workload`): every widget is operated, and what a package puts into the
-   page plays its part (WGLMakie shows its figures). The methods Julia compiles on the
+   (`Bonito.serve_workload`). The recorder exercises the widgets and runs package
+   workloads such as WGLMakie's figure setup. It then calls the optional named
+   `precompile_workload(session)` from the app source. The methods Julia compiles on the
    way (`observe_compilation`) become `precompile` statements in `WhiskAppCompiled`, and
    so part of its image. A recording is kept while `WhiskApp` still has the compiled form
    it left.
@@ -289,11 +291,9 @@ channel, and its assets are object URLs (`Bonito.serve_page`, `Bonito.PageHost`)
    and run once up to `using WhiskAppCompiled` (`snapshot`, in Electron's Node). Its
    memory, file system and the functions its host made are published; a page continues
    from there instead of loading the packages.
-5. **The pages are written** by `Bonito.export_static`, with a connection
-   (`SiteConnection`) whose `Bonito.page_html` is `Whisk.write_page`: Bonito's export
-   without a connection (the app as a still copy, figures included), with the script that
-   starts the module (`boot.js`) as the first script of the page. It shows the copy paled
-   and the progress of the download, and the app that Julia renders takes its place.
+5. **The pages are written** by `Whisk.write_page`. It renders a still copy of the app,
+   figures included, and adds `boot.js` to start the module. The app that Julia renders
+   takes the still copy's place.
 
 Each step says how long it took, and one whose inputs have not changed is not repeated.
 
