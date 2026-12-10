@@ -7,8 +7,7 @@ name: Demo site
 # Only `main` is published: a pull request builds the site and keeps it as an artifact
 # of the run (`github-pages`), to download and look at.
 
-# The site is rebuilt for every change of what it is made of: the examples, Whisk itself
-# with its loader and its packages, and the runtime it links (Artifacts.toml).
+# Deployment is manual until the example can resolve the released Bonito and BonitoBook packages.
 on:
   workflow_dispatch:
     inputs:
@@ -16,21 +15,6 @@ on:
         description: 'Successful Pages run built with the current Wasm exporter to reuse when rebuilding only Makie Lab'
         type: string
         required: false
-  push:
-    branches: [main]
-    paths:
-      - 'examples/bonitobook/**'
-      - 'examples/makie-app/**'
-      - 'examples/makie-lab/**'
-      - 'lib/**'
-      - 'src/**'
-      - 'ext/**'
-      - 'js/**'
-      - 'test/*.cjs'
-      - 'test/firefox.mjs'
-      - 'Project.toml'
-      - 'Artifacts.toml'
-      - '.github/workflows/pages.yml'
   pull_request:
     paths:
       - 'examples/bonitobook/**'
