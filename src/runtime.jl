@@ -88,42 +88,40 @@ function compiler_object(runtime::Runtime)
 end
 
 """
-The functions of a compiler that code in a module finds by name: LLVM's C interface with
-LLVM.jl's additions to it (`LLVM...`), that of Julia's own JIT (`JLJIT...`), and the
-C++ function LLVM.jl reads the version of Julia's LLVM from
-(substrate/compiler/whisk_llvmjl.cpp).
+The symbols of a compiler that code in a module finds by name: LLVM's C interface,
+Julia's own JIT, and the symbols LLVM.jl uses to identify the LLVM version and ABI.
 """
-is_compiler_interface(name::AbstractString) =
-    occursin(r"^(LLVM|JLJIT)[A-Z]", name) || name == "_ZN4llvm16LTOCodeGenerator16getVersionStringEv"
+const LLVM_DISABLE_ABI_CHECKS = "_ZN4llvm24DisableABIBreakingChecksE"
 
-"The functions of the compiler `object` that are found by name, with their signatures."
+is_compiler_interface(name::AbstractString) =
+    occursin(r"^(LLVM|JLJIT)[A-Z]", name) || name == "_ZN4llvm16LTOCodeGenerator16getVersionStringEv" ||
+    name == LLVM_DISABLE_ABI_CHECKS
+
+"The compiler symbols found by name, with their signatures or `nothing` for data."
 function compiler_interface(object::AbstractString)
-    functions = Dict{String,WasmSignature}()
-    for (name, signature) in object_symbols(read(object)).defined
-        signature === nothing || !is_compiler_interface(name) || (functions[name] = signature)
-    end
-    return functions
+    defined = object_symbols(read(object)).defined
+    return Dict(name => signature for (name, signature) in defined
+                if is_compiler_interface(name) && (signature !== nothing || name == LLVM_DISABLE_ABI_CHECKS))
 end
 
 """
     index_compiler(object) -> path
 
-Write the index of the compiler `object` next to it: one line `name signature` for
-every function of [`compiler_interface`](@ref).
+Write one line per compiler interface symbol. Data symbols use `data` as their type.
 """
 function index_compiler(object::AbstractString)
-    functions = compiler_interface(object)
+    symbols = compiler_interface(object)
     index = symbol_index(dirname(object))
     open(index, "w") do io
-        for name in sort!(collect(keys(functions)))
-            println(io, name, ' ', functions[name])
+        for name in sort!(collect(keys(symbols)))
+            println(io, name, ' ', something(symbols[name], "data"))
         end
     end
     return index
 end
 
 """
-    compiler_symbols(runtime) -> Dict{String,WasmSignature}
+    compiler_symbols(runtime) -> Dict{String,Union{Nothing,WasmSignature}}
 
 What a module with the compiler of `runtime` has to offer by name in addition to the
 runtime ([`compiler_interface`](@ref)): LLVM.jl in such a module looks its functions up
@@ -135,12 +133,18 @@ function compiler_symbols(runtime::Runtime)
     index = symbol_index(dirname(object))
     is_built_here(runtime) && !(isfile(index) && mtime(index) >= mtime(object)) && index_compiler(object)
     isfile(index) || return compiler_interface(object)
-    functions = Dict{String,WasmSignature}()
+    symbols = Dict{String,Union{Nothing,WasmSignature}}()
     for line in eachline(index)
         name, signature = split(line, ' ')
-        functions[name] = parse(WasmSignature, signature)
+        symbols[name] = signature == "data" ? nothing : parse(WasmSignature, signature)
     end
-    return functions
+    # Older published indexes contain functions only. LLVMExtra_jll needs the
+    # ABI marker to choose the correct wrapper for a compiler without assertions.
+    if !haskey(symbols, LLVM_DISABLE_ABI_CHECKS)
+        defined = object_symbols(read(object)).defined
+        haskey(defined, LLVM_DISABLE_ABI_CHECKS) && (symbols[LLVM_DISABLE_ABI_CHECKS] = nothing)
+    end
+    return symbols
 end
 
 "Whether `runtime` is one built in this checkout (`substrate/dist/<release>`), not a downloaded one."

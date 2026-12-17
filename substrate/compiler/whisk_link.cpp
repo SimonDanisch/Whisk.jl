@@ -23,6 +23,7 @@
 // table, from a slot that only has to be reserved when the caller is loaded. Calls of
 // the runtime stay direct.
 #include "whisk_link.h"
+#include "passes.h"
 
 #include <llvm/ADT/DenseSet.h>
 #include <llvm/ADT/StringMap.h>
@@ -679,6 +680,10 @@ static void freeze_float16(Module &M)
 
 void whisk_prepare_module(Module &M)
 {
+    // Like the ahead-of-time build, lower host pointers after Julia's GC passes.
+    // Host helpers for GPU packages can still contain casts between address spaces.
+    ModuleAnalysisManager analyses;
+    RemoveAddrspacesPass().run(M, analyses);
 #if LLVM_VERSION_MAJOR < 19
     freeze_float16(M);
 #endif

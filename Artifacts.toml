@@ -22,6 +22,14 @@ lazy = true
     sha256 = "a76c2ba09c830e4f0fdaa0b298b5cf1fde1127df0bbfe7d4a0651267a1005901"
     url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/compiler-1.13.4-12/whisk-compiler-1.13.4.tar.gz"
 
+["compiler-1.13.5"]
+git-tree-sha1 = "302e0f6ed89a69f0289adc5ea6324ecd31aa2a53"
+lazy = true
+
+    [["compiler-1.13.5".download]]
+    sha256 = "144436dddaa54bdef9f90087fb695b9f266a3fcd889fb6b2940455f34b5843e8"
+    url = "https://github.com/SimonDanisch/Whisk.jl/releases/download/compiler-1.13.5-13/whisk-compiler-1.13.5.tar.gz"
+
 ["runtime-1.12.7"]
 git-tree-sha1 = "0d6adc32feea6fe5c333f9b25bcbdf7e10a8a272"
 lazy = true
