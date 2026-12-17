@@ -1034,20 +1034,21 @@ diff -ruN julia-src.orig/src/runtime_intrinsics.c julia-src/src/runtime_intrinsi
 diff -ruN julia-src.orig/src/threading.c julia-src/src/threading.c
 --- a/src/threading.c
 +++ b/src/threading.c
-@@ -454,7 +454,13 @@
- JL_DLLEXPORT jl_gcframe_t **jl_autoinit_and_adopt_thread(void)
- {
-     if (!jl_is_initialized()) {
+@@ -17,6 +17,14 @@
+ #include "ittapi/ittnotify.h"
+ #endif
+
 +#if defined(__wasm__)
-+        // wasm has no return addresses; the system image is part of the one module
-+        // there is, whatever the address
-+        void *retaddr = NULL;
-+#else
-         void *retaddr = __builtin_extract_return_addr(__builtin_return_address(0));
++// wasm has no return addresses. They are asked for to find the library of a caller
++// (jl_autoinit_and_adopt_thread), and the system image is part of the one module there
++// is, whatever the address. Defined here rather than at the call, whose code differs
++// between the 1.13 releases.
++#define __builtin_return_address(level) NULL
 +#endif
-         void *handle = jl_find_dynamic_library_by_addr(retaddr, 0, 0);
-         if (handle == NULL) {
-             fprintf(stderr, "error: runtime auto-initialization failed due to bad sysimage lookup\n"
++
+ // Ref https://www.uclibc.org/docs/tls.pdf
+ // For variant 1 JL_ELF_TLS_INIT_SIZE is the size of the thread control block (TCB)
+ // For variant 2 JL_ELF_TLS_INIT_SIZE is 0
 diff -ruN julia-src.orig/src/toplevel.c julia-src/src/toplevel.c
 --- a/src/toplevel.c
 +++ b/src/toplevel.c

@@ -30,7 +30,7 @@ using Pkg
 Pkg.add(url = "https://github.com/SimonDanisch/Whisk.jl")
 ```
 
-Whisk's native build uses Julia 1.12.7 or 1.13.4 on Linux x86-64. The
+Whisk's native build uses Julia 1.12.7, 1.13.4 or 1.13.5 on Linux x86-64. The
 [BonitoBook example](#example-a-notebook-with-plots) also has a portable build using
 Julia 1.12.7. The wasm build of Julia's runtime is downloaded the first time a
 module is built (5 MB), and the linker is the `lld` that comes with Julia. Where a module
@@ -515,10 +515,12 @@ slider): while a call is running it keeps only the newest request.
 
 ## Status
 
-Whisk builds modules with Julia 1.12.7 and 1.13.4 on Linux x86-64, and the tests run there.
+Whisk builds modules with Julia 1.12.7, 1.13.4 and 1.13.5 on Linux x86-64, and the tests run there.
 
 - **Julia releases.** A system image only runs on the runtime of the Julia release that
-  wrote it, so there is one prebuilt runtime per release: for 1.12.7 and for 1.13.4.
+  wrote it, so there is one prebuilt runtime per release: for 1.12.7, 1.13.4 and 1.13.5.
+  A module that compiles at run time also needs the compiler of its release, which is
+  prebuilt for 1.12.7 and 1.13.4.
 - **Portable Bonito exports.** The portable exporter compiles the package images
   inside a Linux WebAssembly runtime, using the bootstrap for Julia 1.12.7. Host
   support for the BonitoBook example is tracked by the

@@ -57,10 +57,14 @@ end
 function patch!()
     # the world in which `create_expr_cache` still is Base's own method
     original_world = Base.get_world_counter()
+    # The methods below replace Base's own only with its exact signature. The streams a
+    # compile writes to are `IO` up to Julia 1.13.4 and `Base.Redirectable` from 1.13.5 on,
+    # where `precompilepkgs` passes the raw end of a pipe.
+    stream = fieldtype(which(Base.compilecache, Tuple{Base.PkgId, String, IO, IO, Bool}).sig, 4)
     # (with the keyword arguments it has from Julia 1.13 on, which its caller passes)
     @eval Base function create_expr_cache(pkg::PkgId, input::String, output::String, output_o::Union{Nothing,String},
                                           concrete_deps::Vector{Pair{PkgId,UInt128}}, flags::Cmd, cacheflags::CacheFlags,
-                                          internal_stderr::IO, internal_stdout::IO, loadable_exts::Union{Vector{PkgId},Nothing};
+                                          internal_stderr::$stream, internal_stdout::$stream, loadable_exts::Union{Vector{PkgId},Nothing};
                                           keywords...)
         return invoke_in_world($original_world, create_expr_cache, pkg, input, output, output_o, concrete_deps,
                                $with_bitcode(flags, pkg, output_o), cacheflags, internal_stderr, internal_stdout,
@@ -68,7 +72,7 @@ function patch!()
     end
     # the world in which `create_expr_cache` is the method above and `compilecache` still Base's own
     patched_world = Base.get_world_counter()
-    @eval Base function compilecache(pkg::PkgId, path::String, internal_stderr::IO, internal_stdout::IO,
+    @eval Base function compilecache(pkg::PkgId, path::String, internal_stderr::$stream, internal_stdout::$stream,
                                      keep_loaded_modules::Bool; keywords...)
         result = invoke_in_world($patched_world, compilecache, pkg, path, internal_stderr, internal_stdout,
                                  keep_loaded_modules; keywords...)
