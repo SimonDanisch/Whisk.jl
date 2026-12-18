@@ -59,9 +59,9 @@ jobs:
               Pkg.PackageSpec(url = "https://github.com/SimonDanisch/Bonito.jl", rev = "5696996f9d9816faceb19557c96041eeae229352"),
               Pkg.PackageSpec(name = "WGLMakie", version = v"0.13.17"),
               Pkg.PackageSpec(url = "https://github.com/gbaraldi/WasmBuilder.jl", rev = "0664dafc791c74b1f4cca4f72df86e6bd43503d9"),
-              Pkg.PackageSpec(url = "https://github.com/gbaraldi/IRStructurizer.jl", rev = "57e156d4a812c14786e75f6c5b636ad6bdebdc1c"),
+              Pkg.PackageSpec(name = "IRStructurizer", version = v"0.8.1"),
               Pkg.PackageSpec(url = "https://github.com/JuliaWASM/WasmCodegen.jl", rev = "11757379da926406c22a9fe5c6b78c2e097b9190"),
-              Pkg.PackageSpec(url = "https://github.com/GroupTherapyOrg/WasmTarget.jl", rev = "a509b5f8b10ab46b47fe38296e807c762cba893c"),
+              Pkg.PackageSpec(name = "WasmTarget", version = v"0.5.3"),
             ])
             Pkg.develop(path = "Whisk")
             Pkg.precompile()'
