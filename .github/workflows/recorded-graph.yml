@@ -1,0 +1,81 @@
+name: Bonito Wasm demo
+
+on:
+  push:
+    branches: [main, sd/lorenz-wasm-demo]
+  pull_request:
+    paths:
+      - '.github/workflows/recorded-graph.yml'
+      - 'examples/wasm-benchmark/recorded-graph/**'
+      - 'ext/**'
+      - 'src/**'
+      - 'Project.toml'
+      - 'Artifacts.toml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recorded-graph-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Lorenz explorer / ${{ matrix.backend }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [whisk, trimmed, wasmcodegen, wasmtarget]
+    env:
+      JULIA_NUM_THREADS: '4'
+      DEMO: Whisk/examples/wasm-benchmark/recorded-graph
+      BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Whisk
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12.7'
+      - uses: julia-actions/cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright@1.66.1
+          npx playwright install --with-deps chromium
+      - name: Install the pinned demo dependencies
+        env:
+          JULIA_PKG_PRECOMPILE_AUTO: '0'
+        run: |
+          julia --project=. -e '
+            using Pkg
+            Pkg.add([
+              Pkg.PackageSpec(url = "https://github.com/SimonDanisch/Bonito.jl", rev = "5696996f9d9816faceb19557c96041eeae229352"),
+              Pkg.PackageSpec(name = "WGLMakie", version = v"0.13.17"),
+              Pkg.PackageSpec(url = "https://github.com/gbaraldi/WasmBuilder.jl", rev = "0664dafc791c74b1f4cca4f72df86e6bd43503d9"),
+              Pkg.PackageSpec(url = "https://github.com/gbaraldi/IRStructurizer.jl", rev = "57e156d4a812c14786e75f6c5b636ad6bdebdc1c"),
+              Pkg.PackageSpec(url = "https://github.com/JuliaWASM/WasmCodegen.jl", rev = "11757379da926406c22a9fe5c6b78c2e097b9190"),
+              Pkg.PackageSpec(url = "https://github.com/GroupTherapyOrg/WasmTarget.jl", rev = "a509b5f8b10ab46b47fe38296e807c762cba893c"),
+            ])
+            Pkg.develop(path = "Whisk")
+            Pkg.precompile()'
+      - name: Export the Lorenz explorer
+        run: julia --project=. "$DEMO/build.jl" "$BACKEND" site
+      - name: Drive the controls on desktop and mobile
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory site >"$RUNNER_TEMP/lorenz-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --retry 5 --retry-connrefused --retry-delay 1 -fsS -o /dev/null http://127.0.0.1:8765/
+          node "$DEMO/check-chromium.cjs" http://127.0.0.1:8765/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lorenz-${{ matrix.backend }}
+          path: site
+          if-no-files-found: error

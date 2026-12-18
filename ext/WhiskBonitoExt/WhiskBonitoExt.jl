@@ -379,5 +379,6 @@ function Whisk.export_bonito_site(script::AbstractString, folder::AbstractString
 end
 
 include("wasm_export.jl")
+include("recorded_graph.jl")
 
 end # module WhiskBonitoExt

@@ -5,7 +5,27 @@
 const BONITO = Base.PkgId(Base.UUID("824d6782-a2ef-11e9-3a09-e5662e0c26f8"), "Bonito")
 
 """
-    WASMSession([source]; options...)
+    Compiler(; trimmed = false)
+
+Select Whisk as the backend for `WASMSession`. Set `trimmed = true` to compile
+the app's declared widget graph into a trimmed Julia image.
+"""
+struct Compiler{Trimmed} end
+
+Compiler(; trimmed::Bool = false) = Compiler{trimmed}()
+
+"""
+    WasmTargetCompiler(; optimize = false)
+
+Select WasmTarget for the recorded widget graph. Load WasmTarget to enable
+this adapter. `optimize` is passed to `WasmTarget.compile_multi`.
+"""
+Base.@kwdef struct WasmTargetCompiler
+    optimize::Union{Bool,Symbol} = false
+end
+
+"""
+    WASMSession([source]; backend = Whisk.Compiler(), options...)
 
 Build a static Bonito site that runs its Julia callbacks in the browser:
 `Bonito.export_static(folder, app; connection = Whisk.WASMSession())`.
@@ -15,6 +35,15 @@ Use `files` to bundle pairs of host paths and absolute paths in the browser's
 filesystem. Use `packages` to name packages the source loads dynamically. The
 other options are `bootstrap`, `builddir`, `project`, `jobs`, `part_size`,
 `snapshot`, and `compiler`. Defaults include a snapshot and the Julia compiler.
+
+Choose `Whisk.Compiler(trimmed = true)`, `WasmCodegen.Config()`, or
+`Whisk.WasmTargetCompiler()` to compile the widget graph of a single app.
+Use `Bonito.record_states(session, dom; outputs)` to declare the compiled
+outputs. The graph supports acyclic `map` dependencies, `Int32` widget inputs,
+and `Int32` or `Vector{Float32}` outputs. The WasmCodegen backend requires
+WasmCodegen in the app project. The trimmed backend uses named callbacks in a
+standalone model module so the compiled graph can leave the UI packages out.
+The default `Whisk.Compiler()` runs the full app.
 
 Pass `precompile_workload = warmup!` to `Bonito.export_static` to run a named
 function from the app source after the default widget workload. The function
@@ -29,6 +58,10 @@ end
 WASMSession(source::AbstractString; options...) = WASMSession(abspath(source), (; options...))
 WASMSession(; source::Union{Nothing,AbstractString} = nothing, options...) =
     WASMSession(isnothing(source) ? nothing : abspath(source), (; options...))
+
+function compile_recorded(backend, program, source, output; options...)
+    throw(ArgumentError("unsupported compiler $(typeof(backend)); load the package for the selected compiler"))
+end
 
 """
     export_site(script, folder; compiler = false, snapshot = true, jobs = 3,
