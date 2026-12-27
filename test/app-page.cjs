@@ -33,14 +33,21 @@ async function operate(page, selector, index) {
 
 run(async (page) => {
   // The page is the app from the start: what Bonito exports without a connection, with
-  // what is said about loading below it. Julia takes seconds to arrive.
-  const copy = await page.waitFor(`(() => {
-    if (!window.whisk || window.whisk.startup || !document.getElementById('whisk-loading')) return false;
+  // what is said about loading below it. Julia takes seconds to arrive. An app that
+  // could not be rendered when the page was built is not a copy of it: Bonito shows
+  // the error with its backtrace instead.
+  const shown = `(() => {
+    if (!window.whisk || window.whisk.startup || !document.getElementById('whisk-loading')) return null;
     const app = document.querySelector('[data-jscall-id=root]');
-    return app !== null && (app.innerText.trim().length > 0 || app.querySelector('canvas') !== null);
-  })() || ${STOPPED}`, 60, 0.1);
-  check(copy && !(await page.evaluate(`Boolean(window.whisk.startup) || ${STOPPED}`)),
-        `the page shows the app as a still copy while Julia loads (after ${page.seconds()} s)`);
+    if (app === null || (app.innerText.trim().length === 0 && app.querySelector('canvas') === null)) return null;
+    return { error: app.querySelector('pre.backtrace')?.innerText.split('\\n', 1)[0].slice(0, 160) ?? null };
+  })()`;
+  let still = null;
+  const copy = await page.waitFor(async () => (still = await page.evaluate(shown)) !== null || page.evaluate(STOPPED), 60, 0.1);
+  const error = still === null ? null : still.error;
+  check(copy && error === null && !(await page.evaluate(`Boolean(window.whisk.startup) || ${STOPPED}`)),
+        `the page shows the app as a still copy while Julia loads (after ${page.seconds()} s)` +
+        (error === null ? '' : `: it shows the error "${error}"`));
 
   const started = await page.waitFor(`window.whisk && window.whisk.startup || ${STOPPED}`, 900);
   if (!check(started && !(await page.evaluate(STOPPED)), `Julia started and sent the page (after ${page.seconds()} s)`)) return;
