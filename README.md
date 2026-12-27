@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/SimonDanisch/Whisk.jl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SimonDanisch/Whisk.jl/actions/workflows/ci.yml)
 
+[Try the browser demos](https://simondanisch.github.io/Whisk.jl/).
+
 Whisk compiles Julia programs to WebAssembly modules that run Julia's own runtime:
 the real garbage collector, type system, dispatch and exceptions, compiled from Julia's
 C sources. A module is one `.wasm` file that boots in a few tens of milliseconds in a
@@ -403,8 +405,8 @@ runs when the page opens: a Julia set that follows two sliders, an animated surf
 reaction-diffusion simulation, LAPACK, and timings taken in your browser. The page has
 the compiler in it (`compiler = true`): what a reader writes in a cell is compiled
 there. It is online at <https://simondanisch.github.io/Whisk.jl/bonitobook/> (272 MB;
-Chrome or Edge 137 or newer), built and published by [pages.yml](.github/workflows/pages.yml)
-on every push to `main` that changes what the page is made of.
+Chrome or Edge 137 or newer). The [Pages workflow](.github/workflows/pages.yml)
+builds the demo on pull requests and publishes it when run from `main`.
 
 [Makie Lab](https://simondanisch.github.io/Whisk.jl/makie-lab/) uses the same
 BonitoBook runtime. Ask about the Makie documentation to get a notebook with
@@ -413,6 +415,8 @@ start when the page loads. The first visit downloads model weights from Hugging
 Face and the Julia runtime. The browser reuses the saved files on reload.
 The model has 32-, 64-, and 128-lane WebGPU graphs that share the same weights and
 cached documentation. The page measures the GPU's subgroup width at startup.
+The [MantleToolbox WebGPU gallery](https://simondanisch.github.io/MantleToolbox.jl/)
+has more Mantle demos.
 
 Use Julia 1.12.7 for this example. From a checkout of Whisk, start Julia with
 `julia --project=examples/bonitobook` and run the following.
@@ -502,6 +506,8 @@ slider): while a call is running it keeps only the newest request.
 
 ## Example: an LP solver in the browser
 
+[Open the Tulip energy dashboard](https://simondanisch.github.io/Whisk.jl/hems/).
+
 [examples/hems](examples/hems) optimizes a week of home energy use with
 [Tulip.jl](https://github.com/ds4dm/Tulip.jl), unmodified, on every slider move.
 `examples/hems/page.jl` builds the page as one HTML file.
@@ -512,6 +518,13 @@ slider): while a call is running it keeps only the newest request.
 | start | | 28 ms |
 | module size | | 9.7 MB (1.4 MB gzip) |
 | build | | about 30 s |
+
+## Example: the Lorenz attractor
+
+The [source](examples/wasm-benchmark/recorded-graph) uses the same Bonito widgets
+and Julia solver in both the [trimmed Whisk build](https://simondanisch.github.io/Whisk.jl/lorenz-trimmed/)
+and the [WasmCodegen build](https://simondanisch.github.io/Whisk.jl/lorenz-wasmcodegen/).
+Change the parameters to update all three WGLMakie plots, or rotate the orbit with the view-angle slider.
 
 ## Status
 

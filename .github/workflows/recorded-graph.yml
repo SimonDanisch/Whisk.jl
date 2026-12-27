@@ -12,12 +12,18 @@ on:
       - 'Project.toml'
       - 'Artifacts.toml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      backends:
+        description: JSON list of the backends to export
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: recorded-graph-${{ github.ref }}
+  group: ${{ github.workflow }}-recorded-graph-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -28,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [whisk, trimmed, wasmcodegen, wasmtarget]
+        backend: ${{ fromJSON(inputs.backends || '["whisk", "trimmed", "wasmcodegen", "wasmtarget"]') }}
     env:
       JULIA_NUM_THREADS: '4'
       DEMO: Whisk/examples/wasm-benchmark/recorded-graph
@@ -49,14 +55,15 @@ jobs:
         run: |
           npm install --no-save --no-package-lock playwright@1.66.1
           npx playwright install --with-deps chromium
-      - name: Install the pinned demo dependencies
+      - name: Install the demo dependencies
         env:
           JULIA_PKG_PRECOMPILE_AUTO: '0'
         run: |
+          # Bonito is its development branch until 5.4.0 is registered.
           julia --project=. -e '
             using Pkg
             Pkg.add([
-              Pkg.PackageSpec(url = "https://github.com/SimonDanisch/Bonito.jl", rev = "5696996f9d9816faceb19557c96041eeae229352"),
+              Pkg.PackageSpec(url = "https://github.com/SimonDanisch/Bonito.jl", rev = "master"),
               Pkg.PackageSpec(name = "WGLMakie", version = v"0.13.17"),
               Pkg.PackageSpec(url = "https://github.com/gbaraldi/WasmBuilder.jl", rev = "0664dafc791c74b1f4cca4f72df86e6bd43503d9"),
               Pkg.PackageSpec(name = "IRStructurizer", version = v"0.8.1"),

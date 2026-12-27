@@ -60,6 +60,7 @@ end
 function control(spec)
     # the page's script finds the slider and the value display by their element type
     slider = DOM.input(type = "range", min = first(spec.range), max = last(spec.range), value = spec.default,
+                       ariaLabel = spec.label,
                        style = "flex:1 1 auto;min-width:0;accent-color:#3b82f6")
     value = DOM.b(string(spec.default))
     row = DOM.div(
@@ -124,7 +125,8 @@ function hems_page(wasm::Vector{UInt8})
         warning = DOM.div("⚠ this configuration did not converge; showing the last valid result";
             style = "display:none;color:#f0c040;background:#3a2f12;border:1px solid #f0c04044;" *
                     "border-radius:8px;padding:5px 12px;margin-top:9px;font-size:12px;font-weight:600")
-        status = DOM.span("starting Julia…"; style = "color:$(THEME.muted);font-size:12px")
+        status = DOM.span("starting Julia…"; id = "hems-status", role = "status",
+                          style = "color:$(THEME.muted);font-size:12px")
 
         driver = js"""
         (async () => {
