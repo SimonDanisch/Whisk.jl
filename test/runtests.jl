@@ -262,6 +262,18 @@ try
             @test run_exports(wasm, ["gc_list:1000"]; lazy = true) == ["1000"]
         end
 
+        @testset "packages are precompiled before the image" begin
+            project = mktempdir(scratch)
+            mkpath(joinpath(project, "Cached", "src"))
+            write(joinpath(project, "Cached", "Project.toml"), "name = \"Cached\"\nuuid = \"4a1f3c52-7f0e-4c0f-9d63-0d5b8f1c2e71\"\nversion = \"0.1.0\"\n")
+            write(joinpath(project, "Cached", "src", "Cached.jl"), "module Cached\nconst PRECOMPILED = Base.JLOptions().incremental == 1\nend\n")
+            write(joinpath(project, "Project.toml"), "[deps]\nCached = \"4a1f3c52-7f0e-4c0f-9d63-0d5b8f1c2e71\"\n")
+            write(joinpath(project, "Manifest.toml"), "manifest_format = \"2.0\"\n\n[[deps.Cached]]\npath = \"Cached\"\nuuid = \"4a1f3c52-7f0e-4c0f-9d63-0d5b8f1c2e71\"\nversion = \"0.1.0\"\n")
+            write(joinpath(project, "program.jl"), "using Cached\nBase.@ccallable was_precompiled()::Int64 = Cached.PRECOMPILED\n")
+            wasm = Whisk.build(joinpath(project, "program.jl"), mktempdir(scratch); exports = ["was_precompiled"], warmup = "was_precompiled()", project)
+            @test run_exports(wasm, ["was_precompiled"]) == ["1"]
+        end
+
         # as the README's first example: a program and a build directory named relative
         # to the working directory, with a warm-up (which another process runs)
         @testset "relative paths" begin

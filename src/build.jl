@@ -147,6 +147,7 @@ function base_image(userfile::AbstractString, outdir::AbstractString, objdir::Ab
     if !(native && isfile(image_stamp) && isfile(archive) && isfile(native_objects(outdir)) &&
          read(image_stamp, String) == image_inputs(userfile, outdir, runtime; warmup, trim))
         rm(image_stamp; force = true)
+        fill_package_caches(project)
         roots = isempty(warmup) ? "" :
                 trim === :no ? observe_compilation(userfile, outdir, warmup; project) :
                 observe_dispatch(userfile, outdir, warmup; trim, project)

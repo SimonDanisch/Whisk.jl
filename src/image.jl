@@ -32,6 +32,23 @@ function juliac_arguments(userfile::AbstractString)
 end
 
 """
+    fill_package_caches(project)
+
+Precompile the packages of `project`. A process that writes an image does not create a
+missing package cache but loads the package from source, which also runs whatever the
+package does only while it is precompiled.
+"""
+function fill_package_caches(project::Union{Nothing,AbstractString})
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    sysimage = unsafe_string(Base.JLOptions().image_file)
+    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage`
+    project === nothing || (cmd = `$cmd --project=$project`)
+    # a package that fails here may be one the program does not use
+    run(ignorestatus(`$cmd -e "Base.Precompilation.precompilepkgs()"`))
+    return
+end
+
+"""
     observe_dispatch(userfile, outdir, warmup; trim = :unsafe, project = Base.active_project()) -> roots
 
 Run the program in `userfile` on the code `warmup` and return the path of a file of
