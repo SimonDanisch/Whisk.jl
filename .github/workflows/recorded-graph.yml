@@ -60,11 +60,10 @@ jobs:
         env:
           JULIA_PKG_PRECOMPILE_AUTO: '0'
         run: |
-          # Bonito is its development branch until 5.4.0 is registered.
           julia --project=. -e '
             using Pkg
             Pkg.add([
-              Pkg.PackageSpec(url = "https://github.com/SimonDanisch/Bonito.jl", rev = "master"),
+              Pkg.PackageSpec(name = "Bonito", version = v"5.4.0"),
               Pkg.PackageSpec(name = "WGLMakie", version = v"0.13.17"),
               Pkg.PackageSpec(url = "https://github.com/gbaraldi/WasmBuilder.jl", rev = "0664dafc791c74b1f4cca4f72df86e6bd43503d9"),
               Pkg.PackageSpec(name = "IRStructurizer", version = v"0.8.1"),

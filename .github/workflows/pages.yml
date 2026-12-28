@@ -5,7 +5,7 @@ name: Demo site
 # Only `main` is published: a pull request builds the site and keeps it as an artifact
 # of the run (`github-pages`), to download and look at.
 
-# Deployment is manual until the examples use the registered Bonito and BonitoBook packages.
+# Deployment is manual until the examples use the registered BonitoBook package.
 on:
   workflow_dispatch:
     inputs:
@@ -72,11 +72,11 @@ jobs:
         env:
           JULIA_PKG_PRECOMPILE_AUTO: '0'
         run: |
-          # Bonito and BonitoBook are their development branches until the releases are registered.
+          # BonitoBook is its development branch until its release is registered.
           julia --project=examples/bonitobook -e '
             using Pkg
             Pkg.add([
-              Pkg.PackageSpec(url = "https://github.com/SimonDanisch/Bonito.jl", rev = "master"),
+              Pkg.PackageSpec(name = "Bonito", version = v"5.4.0"),
               Pkg.PackageSpec(url = "https://github.com/SimonDanisch/BonitoBook.jl", rev = "main"),
               Pkg.PackageSpec(name = "WGLMakie", version = v"0.13.17"),
               Pkg.PackageSpec(name = "Tulip", version = v"0.9.9"),
