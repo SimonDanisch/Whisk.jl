@@ -79,7 +79,7 @@ function observe_dispatch(userfile::AbstractString, outdir::AbstractString, warm
     cmd = `$julia --startup-file=no --history-file=no --optimize=0 --sysimage=$sysimage`
     project === nothing || (cmd = `$cmd --project=$project`)
     program = joinpath(@__DIR__, "buildscript", "observe.jl")
-    patches = trim === :no ? String[] : juliac_trim_patches()
+    patches = trim === :no ? String[] : [juliac_trim_patches(); joinpath(@__DIR__, "buildscript", "output.jl")]
     cmd = `$cmd $program $(abspath(userfile)) $warmupfile $patches`
     # The observer writes the trace to its standard error, between whatever the program
     # itself prints there.

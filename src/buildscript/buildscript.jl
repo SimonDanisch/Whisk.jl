@@ -50,5 +50,6 @@ end
 # against: it adapts itself when it starts, and it can emit their bitcode.
 let untrimmed = Base.JLOptions().trim == 0
     WhiskPlatform.adapt!(WHISK_ARGUMENTS.runtime_symbols, untrimmed)
+    untrimmed || include(joinpath(@__DIR__, "output.jl"))
     untrimmed && WhiskBitcode.patch!()
 end
