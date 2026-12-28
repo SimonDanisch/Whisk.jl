@@ -3,6 +3,7 @@
 # what it computes with the same code run natively.
 
 using Test, Whisk
+using LLVM: LLVM, @dispose
 using SHA: sha256
 import TOML
 
@@ -74,6 +75,30 @@ try
                                                  reinterpret(UInt8, UInt64[3]); zeros(UInt8, padding); [0x02, 0x03, 0x04]]
             @test Whisk.realign_image(image(24, 88), 128, 64) == [image(24, 24); zeros(UInt8, 64)]
             @test Whisk.realign_image(image(80, 32), 128, 64) == image(80, 32)
+        end
+
+        @testset "C callbacks of closures" begin
+            object = @dispose ctx = LLVM.Context() begin
+                mod = parse(LLVM.Module, """
+                    declare void @llvm.init.trampoline(ptr, ptr, ptr)
+                    declare ptr @llvm.adjust.trampoline(ptr)
+                    declare void @llvm.clear_cache(ptr, ptr)
+                    define void @callback(ptr %argument, ptr nest %closure) {
+                      ret void
+                    }
+                    define ptr @create(ptr %memory, ptr %closure) {
+                      call void @llvm.init.trampoline(ptr %memory, ptr @callback, ptr %closure)
+                      call void @llvm.clear_cache(ptr %memory, ptr %memory)
+                      %function = call ptr @llvm.adjust.trampoline(ptr %memory)
+                      ret ptr %function
+                    }""")
+                @test Whisk.refuse_trampolines!(mod) == 3
+                @test occursin("call void @ijl_error", string(mod.functions["create"]))
+                target = Whisk.WasmTarget()
+                mod.triple = target.triple
+                convert(Vector{UInt8}, LLVM.emit(Whisk.machine(target), mod, LLVM.API.LLVMObjectFile))
+            end
+            @test object[1:4] == b"\0asm"
         end
 
         @testset "calling a host JavaScript function" begin

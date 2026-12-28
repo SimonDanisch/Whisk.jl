@@ -87,6 +87,7 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
     image.loader_symbols || realign_image_data!(mod)
     relocate_thread_state!(mod)
     strip_host_attributes!(mod)
+    refuse_trampolines!(mod)
     retarget_multiversioning!(mod, target)
     drop_host_cpu_hints!(mod)
     declare_runtime_functions!(mod, runtime)
