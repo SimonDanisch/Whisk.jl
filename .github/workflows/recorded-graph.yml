@@ -30,7 +30,8 @@ jobs:
   browser:
     name: Lorenz explorer / ${{ matrix.backend }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # (the full Whisk build takes 36 minutes when the packages install quickly)
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
