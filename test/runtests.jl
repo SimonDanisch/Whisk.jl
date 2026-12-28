@@ -262,6 +262,21 @@ try
             @test run_exports(wasm, ["gc_list:1000"]; lazy = true) == ["1000"]
         end
 
+        @testset "printing before and after trimming's patches" begin
+            file = joinpath(@__DIR__, "apps", "printing.jl")
+            wasm = Whisk.build(file, mktempdir(scratch); exports = ["printed_length"], warmup = "printed_length()")
+            @test run_exports(wasm, ["printed_length"]) == ["19"]
+        end
+
+        @testset "reading recorded signatures" begin
+            roots = native_module(joinpath(@__DIR__, "..", "src", "buildscript", "roots.jl"))
+            statement(type) = "precompile(Tuple{typeof(Base.sin), Base.Val{$type}})\n"
+            read_back(type) = only(first(Base.invokelatest(roots.WhiskRoots.traced_signatures, statement(type) * "other output\n")))
+            @test read_back("Char(0x2d000000)") == Tuple{typeof(sin), Val{'-'}}
+            @test read_back("Core.Char(0xc3a40000)") == Tuple{typeof(sin), Val{'ä'}}
+            @test read_back(":var\"H:MM\nyyyy\"") == Tuple{typeof(sin), Val{Symbol("H:MM\nyyyy")}}
+        end
+
         @testset "packages are precompiled before the image" begin
             project = mktempdir(scratch)
             mkpath(joinpath(project, "Cached", "src"))

@@ -26,12 +26,19 @@ splice!(ARGS, 1:3)
 include(joinpath(@__DIR__, "roots.jl"))
 include(joinpath(@__DIR__, "platform.jl"))
 include(joinpath(@__DIR__, "bitcode.jl"))
+Base.JLOptions().trim == 0 || include(joinpath(@__DIR__, "limits.jl"))
 let sources = String[]
     record = (_, path) -> (push!(sources, path); nothing)
     push!(Base.include_callbacks, record)
     include(ENV["WHISK_JULIAC_BUILDSCRIPT"])
     filter!(callback -> callback !== record, Base.include_callbacks)
     write(WHISK_ARGUMENTS.sources, join(unique!(sources), '\n'))
+end
+# juliac's script replaces `invokelatest` by a plain call, so that the compiler can follow
+# it. The warm-up ran with the original one: what it dispatched to is recorded, and a call
+# through the replacement would first need a method instance of the replacement itself.
+if VERSION >= v"1.13-" && !isempty(WHISK_ARGUMENTS.roots) && Base.JLOptions().trim != 0
+    @eval Base const invokelatest = Core.invokelatest
 end
 if !isempty(WHISK_ARGUMENTS.roots)
     # a trimmed image keeps what is reachable from its entry points; any other image

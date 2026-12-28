@@ -119,7 +119,7 @@ their initializer handling asks about are part of the runtime (buildscript/platf
 function image_inputs(userfile::AbstractString, outdir::AbstractString, runtime::Runtime;
                       warmup::AbstractString, trim::Symbol)
     scripts = (read(joinpath(@__DIR__, "buildscript", name), String)
-               for name in ("buildscript.jl", "roots.jl", "platform.jl", "bitcode.jl", "compiled.jl", "observe.jl"))
+               for name in ("buildscript.jl", "roots.jl", "platform.jl", "bitcode.jl", "compiled.jl", "observe.jl", "limits.jl"))
     libraries = join((haskey(runtime.symbols, symbol) for symbol in ("__gmpz_init", "mpfr_init2")), ' ')
     listing = image_sources(outdir)
     sources = isfile(listing) ? readlines(listing) : String[]
