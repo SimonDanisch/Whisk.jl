@@ -84,6 +84,8 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
                    target::WasmTarget; optlevel::Integer = 3, image::ImageSymbols = ImageSymbols())
     mod.triple = target.triple
     mod.datalayout = julia_datalayout(tm)
+    image.loader_symbols || realign_image_data!(mod)
+    relocate_thread_state!(mod)
     strip_host_attributes!(mod)
     retarget_multiversioning!(mod, target)
     drop_host_cpu_hints!(mod)
@@ -104,6 +106,7 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
     # what the GC lowering roots has to be a pointer or null
     define_tracked_pointers!(mod)
     run_passes!(mod, tm, before_ptls)
+    relocate_pools!(mod)
     lower_ptls!(mod)
     run_passes!(mod, tm, after_ptls)
 
@@ -119,6 +122,128 @@ function retarget!(mod::LLVM.Module, tm::LLVM.TargetMachine, bindings::CcallBind
     widen_invoke_wrappers!(mod)
     privatize_image_symbols!(mod, image)
     verify(mod)
+    return mod
+end
+
+"""
+Julia's `JL_CACHE_BYTE_ALIGNMENT` (julia_atomics.h) in the wasm runtime and in the Julia
+that compiles. It is part of the layout of system images and of the thread state.
+"""
+const RUNTIME_CACHE_ALIGNMENT = 64
+const HOST_CACHE_ALIGNMENT = Sys.isapple() && Sys.ARCH === :aarch64 ? 128 : 64
+
+"""
+    realign_image(bytes, from, to) -> Vector{UInt8}
+
+The system image `bytes` with its constant data aligned to `to` in place of `from`.
+
+An image starts with the size of its objects and the objects, then comes the size of
+the constant data and, after padding, that data. The reader computes the padding with
+the alignment it was compiled with, so it has to be the runtime's. What follows is
+moved by a multiple of 8 bytes, which its own alignment allows. The length stays.
+"""
+function realign_image(bytes::Vector{UInt8}, from::Integer, to::Integer)
+    from >= to || throw(ArgumentError("cannot align an image to more than it was written with"))
+    word = sizeof(UInt64)
+    objects_size = Int(only(reinterpret(UInt64, bytes[1:word])))
+    sizes_end = word + objects_size + word
+    surplus = cld(sizes_end, from) * from - cld(sizes_end, to) * to
+    return [bytes[1:sizes_end]; bytes[sizes_end+surplus+1:end]; zeros(UInt8, surplus)]
+end
+
+"""
+    relocate_pools!(mod)
+
+Give allocations the runtime's offsets of the GC's memory pools.
+
+Julia's GC lowering passes `jl_gc_small_alloc` the offset of a pool in the thread state
+of the host (`jl_gc_classify_pools`). The pools are in its first member with cache line
+alignment (`gc_tls` in julia_threads.h), and what precedes that fits into one line.
+"""
+function relocate_pools!(mod::LLVM.Module)
+    surplus = HOST_CACHE_ALIGNMENT - RUNTIME_CACHE_ALIGNMENT
+    surplus == 0 && return mod
+    for name in ("ijl_gc_small_alloc", "jl_gc_small_alloc")
+        haskey(LLVM.functions(mod), name) || continue
+        for use in collect(LLVM.uses(LLVM.functions(mod)[name]))
+            call = LLVM.user(use)
+            offset = LLVM.operands(call)[2]::LLVM.ConstantInt
+            LLVM.operands(call)[2] = ConstantInt(LLVM.value_type(offset), convert(Int, offset) - surplus)
+        end
+    end
+    return mod
+end
+
+"""
+    gc_state_end(alignment) -> bytes
+
+The offset in Julia's thread state of what follows the GC's part (`gc_tls` in
+julia_threads.h), which holds two cache line aligned queues (gc-tls-stock.h).
+The same for Julia 1.12 and 1.13.
+"""
+function gc_state_end(alignment::Integer)
+    aligned(size) = cld(size, alignment) * alignment
+    pools_and_pages = 1504
+    queues = aligned(6 * alignment + 256)
+    counters_and_sweep_list = 288
+    return alignment + aligned(aligned(pools_and_pages) + queues + counters_and_sweep_list)
+end
+
+"""
+    relocate_thread_state!(mod)
+
+Give code that accesses the thread state directly the runtime's offsets.
+
+Julia's code generator writes some runtime calls out as such accesses (`jl_set_next_task`
+and `jl_sigatomic_begin` in ccall.cpp), with the offsets of the host. Those of the
+fields before the GC's part are the same everywhere.
+"""
+function relocate_thread_state!(mod::LLVM.Module)
+    host_end = gc_state_end(HOST_CACHE_ALIGNMENT)
+    surplus = host_end - gc_state_end(RUNTIME_CACHE_ALIGNMENT)
+    surplus == 0 && return mod
+    for f in mod.functions, block in f.blocks, instruction in block.instructions
+        is_thread_state_field(instruction) || continue
+        index = LLVM.operands(instruction)[2]
+        unit = gep_unit(instruction)
+        convert(Int, index) * unit >= host_end || continue
+        LLVM.operands(instruction)[2] = ConstantInt(LLVM.value_type(index), convert(Int, index) - surplus ÷ unit)
+    end
+    return mod
+end
+
+has_constant_index(value) = value isa LLVM.GetElementPtrInst && length(LLVM.operands(value)) == 2 &&
+    LLVM.operands(value)[2] isa LLVM.ConstantInt
+
+function gep_unit(gep::LLVM.GetElementPtrInst)
+    element = LLVM.LLVMType(LLVM.API.LLVMGetGEPSourceElementType(gep))
+    return element isa LLVM.PointerType ? sizeof(Ptr) : element isa LLVM.IntegerType ? LLVM.width(element) ÷ 8 :
+        error("unexpected element type $element in an access to the thread state")
+end
+
+"Whether `value` is the address of a field of the thread state, which code loads from the current task."
+function is_thread_state_field(value)
+    has_constant_index(value) || return false
+    state = first(LLVM.operands(value))
+    state isa LLVM.LoadInst || return false
+    location = first(LLVM.operands(state))
+    has_constant_index(location) || return false
+    task = first(LLVM.operands(location))
+    return has_constant_index(task) &&
+        convert(Int, LLVM.operands(location)[2]) == unsafe_load(cglobal(:jl_task_ptls_offset, Cint)) &&
+        convert(Int, LLVM.operands(task)[2]) == -unsafe_load(cglobal(:jl_task_gcstack_offset, Cint))
+end
+
+"Give the system image in `mod`, if it is the module that holds it, the layout the runtime reads."
+function realign_image_data!(mod::LLVM.Module; from::Integer = HOST_CACHE_ALIGNMENT, to::Integer = RUNTIME_CACHE_ALIGNMENT)
+    from == to && return mod
+    haskey(LLVM.globals(mod), "jl_system_image_data") || return mod
+    variable = LLVM.globals(mod)["jl_system_image_data"]
+    data = LLVM.initializer(variable)
+    data === nothing && return mod
+    len = Ref{Csize_t}()
+    bytes = copy(unsafe_wrap(Array, Ptr{UInt8}(LLVM.API.LLVMGetAsString(data, len)), len[]))
+    LLVM.initializer!(variable, ConstantDataArray(LLVM.Int8Type(), realign_image(bytes, from, to)))
     return mod
 end
 

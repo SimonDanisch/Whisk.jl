@@ -69,6 +69,13 @@ try
             @test symbols["whisk_js_call"] == Whisk.WasmSignature([:i32, :i64, :i64], [:f64])
         end
 
+        @testset "alignment of the image's constant data" begin
+            image(objects_size, padding) = UInt8[reinterpret(UInt8, UInt64[objects_size]); fill(0x01, objects_size);
+                                                 reinterpret(UInt8, UInt64[3]); zeros(UInt8, padding); [0x02, 0x03, 0x04]]
+            @test Whisk.realign_image(image(24, 88), 128, 64) == [image(24, 24); zeros(UInt8, 64)]
+            @test Whisk.realign_image(image(80, 32), 128, 64) == image(80, 32)
+        end
+
         @testset "calling a host JavaScript function" begin
             directory = mktempdir(scratch)
             source = joinpath(directory, "host-functions.jl")
