@@ -151,11 +151,6 @@ class Page {
   seconds() {
     return ((Date.now() - this.started) / 1000).toFixed(1);
   }
-
-  close() {
-    this.window.destroy();
-    this.server?.close();
-  }
 }
 
 // Open the page at `target`, the directory of a built page or a URL, in a new window.
@@ -214,7 +209,9 @@ function finish(page) {
   if (failed.length > 0) {
     console.log(`\nThe console of the page (its last lines):\n${page.log.slice(-40).map((line) => `  ${line.slice(0, 400)}`).join('\n')}`);
   }
-  page.close();
+  // (Electron closes the window as it exits. Destroyed here first, the process ended
+  // with a fatal error of V8 instead of this status, in a third of the runs on a busy
+  // machine: "Invoke in DisallowJavascriptExecutionScope", while the profile is removed)
   app.exit(failed.length > 0 ? 1 : 0);
 }
 
