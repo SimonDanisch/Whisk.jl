@@ -53,3 +53,16 @@ let untrimmed = Base.JLOptions().trim == 0
     untrimmed || include(joinpath(@__DIR__, "output.jl"))
     untrimmed && WhiskBitcode.patch!()
 end
+if Base.JLOptions().trim != 0 && isdefined(Base.Compiler, :_entrypoint_mis)
+    include(joinpath(@__DIR__, "skipped.jl"))
+    include(joinpath(@__DIR__, "foreign.jl"))
+    include(joinpath(@__DIR__, "unseen.jl"))
+    include(joinpath(@__DIR__, "generic.jl"))
+    WhiskForeign.load_symbols!(WHISK_ARGUMENTS.runtime_symbols)
+    WhiskSkipped.add_entrypoints!()
+    let generic = WhiskGeneric.add_entrypoints!()
+        WhiskSkipped.add_entrypoints!()
+        WhiskUnseen.report(WhiskSkipped.collected(Any[Base.Compiler._entrypoint_mis...]), Main)
+        WhiskGeneric.add_stubs!(generic)
+    end
+end

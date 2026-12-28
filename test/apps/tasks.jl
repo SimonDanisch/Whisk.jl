@@ -49,3 +49,12 @@ Base.@ccallable function tasks_error()::Int64
     end
     return 0
 end
+
+# a task that captures no variables, which nothing in the warm-up starts
+const FINISHED = Ref(0)
+Base.@ccallable function tasks_constant()::Int64
+    wait(@async FINISHED[] += 1)
+    return FINISHED[]
+end
+
+Base.@ccallable tasks_print()::Int64 = write(stderr, "printed by a test\n")
