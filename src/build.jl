@@ -43,7 +43,7 @@ function build(userfile::AbstractString, outdir::AbstractString;
                exports::AbstractVector{<:AbstractString} = String[], warmup::AbstractString = "",
                trim::Symbol = :unsafe, optlevel::Integer = 3, debuginfo::Bool = false,
                jobs::Integer = Threads.nthreads(), packages::AbstractVector{<:AbstractString} = String[],
-               files::AbstractVector = String[], compiler::Bool = false,
+               files::AbstractVector = String[], compiler::Bool = false, lookup::Union{Nothing,Regex} = nothing,
                max_memory::Union{Nothing,Integer} = nothing,
                project::Union{Nothing,AbstractString} = Base.active_project(),
                target::WasmTarget = WasmTarget(), runtime::Runtime = Runtime())
@@ -73,7 +73,7 @@ function build(userfile::AbstractString, outdir::AbstractString;
     # what loads the module, next to it
     write(joinpath(outdir, "whisk.mjs"), read(loader()))
     # an untrimmed image keeps the source of its methods, so what is not compiled can be interpreted
-    return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no, compiler, images, max_memory)
+    return link(objects, wasm, runtime; exports, debuginfo, interpreter = trim === :no, compiler, lookup, images, max_memory)
 end
 
 """

@@ -47,10 +47,11 @@ what that offers by name ([`compiler_symbols`](@ref)).
 Each function is declared with its actual wasm type (the runtime's symbol index records
 it): the linker rejects a reference whose type differs from the definition's.
 """
-function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget(); compiler::Bool = false)
+function symbol_table(runtime::Runtime, target::WasmTarget = WasmTarget(); compiler::Bool = false, only::Union{Nothing,Regex} = nothing)
     # where both define a name, the runtime's is the one the linker takes
     symbols = compiler ? merge(Dict{String,Union{Nothing,WasmSignature}}(compiler_symbols(runtime)), runtime.symbols) :
               runtime.symbols
+    only === nothing || (symbols = filter(entry -> occursin(only, first(entry)), symbols))
     @dispose ctx = Context() begin
         tm = machine(target)
         mod = LLVM.Module("whisk_symbols")

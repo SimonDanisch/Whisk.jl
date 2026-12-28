@@ -34,7 +34,7 @@ Set `max_memory` in bytes (a multiple of 64 KiB) to specify a maximum for the mo
 linear memory. A maximum lets a host expose the memory as a resizable ArrayBuffer.
 """
 function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
-              exports::AbstractVector{<:AbstractString} = String[], interpreter::Bool = false,
+              exports::AbstractVector{<:AbstractString} = String[], interpreter::Bool = false, lookup::Union{Nothing,Regex} = nothing,
               compiler::Bool = false, images::AbstractVector{<:AbstractPackageImage} = PackageImage[], debuginfo::Bool = false,
               stack_size::Integer = 8 << 20, max_memory::Union{Nothing,Integer} = nothing)
     compiler && !interpreter &&
@@ -48,6 +48,12 @@ function link(objects::Vector{String}, output::AbstractString, runtime::Runtime;
         symbols = joinpath(generated, "symbols.o")
         write(symbols, symbol_table(runtime; compiler))
         open_world = [inputs.interpreter, symbols, "--export-table", "--growable-table"]
+    end
+    if !interpreter && lookup !== nothing
+        # `ccall`s through a lazy library (JLLs, from Julia 1.13 on) are looked up by name when they run
+        symbols = joinpath(generated, "symbols.o")
+        write(symbols, symbol_table(runtime; only = lookup))
+        push!(open_world, symbols)
     end
     if compiler
         append!(open_world, [compiler_object(runtime), "--export=__stack_pointer", "--export=__c_longjmp"])
