@@ -3,6 +3,7 @@
 # what it computes with the same code run natively.
 
 using Test, Whisk
+using LLVM: LLVM, @dispose
 using SHA: sha256
 import TOML
 
@@ -67,6 +68,37 @@ try
             @test symbols["jl_options"] === nothing
             @test symbols["whisk_js_function"] == Whisk.WasmSignature([:i64, :i64], [:i32])
             @test symbols["whisk_js_call"] == Whisk.WasmSignature([:i32, :i64, :i64], [:f64])
+        end
+
+        @testset "alignment of the image's constant data" begin
+            image(objects_size, padding) = UInt8[reinterpret(UInt8, UInt64[objects_size]); fill(0x01, objects_size);
+                                                 reinterpret(UInt8, UInt64[3]); zeros(UInt8, padding); [0x02, 0x03, 0x04]]
+            @test Whisk.realign_image(image(24, 88), 128, 64) == [image(24, 24); zeros(UInt8, 64)]
+            @test Whisk.realign_image(image(80, 32), 128, 64) == image(80, 32)
+        end
+
+        @testset "C callbacks of closures" begin
+            object = @dispose ctx = LLVM.Context() begin
+                mod = parse(LLVM.Module, """
+                    declare void @llvm.init.trampoline(ptr, ptr, ptr)
+                    declare ptr @llvm.adjust.trampoline(ptr)
+                    declare void @llvm.clear_cache(ptr, ptr)
+                    define void @callback(ptr %argument, ptr nest %closure) {
+                      ret void
+                    }
+                    define ptr @create(ptr %memory, ptr %closure) {
+                      call void @llvm.init.trampoline(ptr %memory, ptr @callback, ptr %closure)
+                      call void @llvm.clear_cache(ptr %memory, ptr %memory)
+                      %function = call ptr @llvm.adjust.trampoline(ptr %memory)
+                      ret ptr %function
+                    }""")
+                @test Whisk.refuse_trampolines!(mod) == 3
+                @test occursin("call void @ijl_error", string(mod.functions["create"]))
+                target = Whisk.WasmTarget()
+                mod.triple = target.triple
+                convert(Vector{UInt8}, LLVM.emit(Whisk.machine(target), mod, LLVM.API.LLVMObjectFile))
+            end
+            @test object[1:4] == b"\0asm"
         end
 
         @testset "calling a host JavaScript function" begin
@@ -255,6 +287,96 @@ try
             @test run_exports(wasm, ["gc_list:1000"]; lazy = true) == ["1000"]
         end
 
+        @testset "printing before and after trimming's patches" begin
+            file = joinpath(@__DIR__, "apps", "printing.jl")
+            wasm = Whisk.build(file, mktempdir(scratch); exports = ["printed_length"], warmup = "printed_length()")
+            @test run_exports(wasm, ["printed_length"]) == ["19"]
+        end
+
+        @testset "argument types the warm-up did not reach" begin
+            file = joinpath(@__DIR__, "apps", "generic.jl")
+            wasm = Whisk.build(file, mktempdir(scratch); exports = ["any_types", "type_parameters", "keywords", "generated", "more_specific", "missing_method"], warmup = "any_types(1); type_parameters(1); keywords(1); generated(1); more_specific(1); missing_method(1)")
+            calls = [(name, n) for name in ("any_types", "type_parameters", "keywords", "generated", "more_specific") for n in 1:3]
+            native = native_module(file)
+            @test run_exports(wasm, ["$name:$n" for (name, n) in calls]) == [string(native_call(native, name, n)) for (name, n) in calls]
+            @test run_exports(wasm, ["missing_method:1", "missing_method:2"]) == ["0", "-1"]
+        end
+
+        @testset "reading recorded signatures" begin
+            roots = native_module(joinpath(@__DIR__, "..", "src", "buildscript", "roots.jl"))
+            statement(type) = "precompile(Tuple{typeof(Base.sin), Base.Val{$type}})\n"
+            read_back(type) = only(first(Base.invokelatest(roots.WhiskRoots.traced_signatures, statement(type) * "other output\n")))
+            @test read_back("Char(0x2d000000)") == Tuple{typeof(sin), Val{'-'}}
+            @test read_back("Core.Char(0xc3a40000)") == Tuple{typeof(sin), Val{'ä'}}
+            @test read_back(":var\"H:MM\nyyyy\"") == Tuple{typeof(sin), Val{Symbol("H:MM\nyyyy")}}
+        end
+
+        @testset "work of the warm-up that is not the program's" begin
+            userfile = joinpath(mktempdir(), "visits.jl")
+            write(userfile, """
+            @noinline visit(::Val{N}) where {N} = N
+            visit_any(values::Vector{Any}) = foreach(visit, values)
+            """)
+            warmup = """
+            WhiskObserver.unobserved(() -> foreach(_ -> visit_any(Any[Val(1), Val(2)]), 1:10))
+            visit_any(Any[Val(2), Val(3)])
+            """
+            roots = read(Whisk.observe_dispatch(userfile, mktempdir(), warmup; project = nothing), String)
+            @test [occursin("typeof(Main.visit), Base.Val{$n}}", roots) for n in 1:3] == [false, true, true]
+        end
+        @testset "C functions the module does not have" begin
+            scripts = Module(:Scripts)
+            foreach(name -> Base.include(scripts, joinpath(@__DIR__, "..", "src", "buildscript", name)), ("skipped.jl", "foreign.jl"))
+            program = Module(:Program)
+            Core.eval(program, :(calls_c() = (@ccall("libabsent".absent(1::Cint)::Cint), ccall(:present, Cint, ()))))
+            entry = Any[Base.invokelatest(Base.method_instance, program.calls_c, ())]
+            missing_functions = Base.invokelatest() do
+                push!(scripts.WhiskForeign.RUNTIME_SYMBOLS, "present")
+                scripts.WhiskForeign.missing_functions(scripts.WhiskSkipped.collected(entry))
+            end
+            @test missing_functions == Dict("absent" => Set(["Main.Program.calls_c"]))
+        end
+
+        @testset "packages are precompiled before the image" begin
+            project = mktempdir(scratch)
+            mkpath(joinpath(project, "Cached", "src"))
+            write(joinpath(project, "Cached", "Project.toml"), "name = \"Cached\"\nuuid = \"4a1f3c52-7f0e-4c0f-9d63-0d5b8f1c2e71\"\nversion = \"0.1.0\"\n")
+            write(joinpath(project, "Cached", "src", "Cached.jl"), "module Cached\nconst PRECOMPILED = Base.JLOptions().incremental == 1\nend\n")
+            write(joinpath(project, "Project.toml"), "[deps]\nCached = \"4a1f3c52-7f0e-4c0f-9d63-0d5b8f1c2e71\"\n")
+            write(joinpath(project, "Manifest.toml"), "manifest_format = \"2.0\"\n\n[[deps.Cached]]\npath = \"Cached\"\nuuid = \"4a1f3c52-7f0e-4c0f-9d63-0d5b8f1c2e71\"\nversion = \"0.1.0\"\n")
+            write(joinpath(project, "program.jl"), "using Cached\nBase.@ccallable was_precompiled()::Int64 = Cached.PRECOMPILED\n")
+            wasm = Whisk.build(joinpath(project, "program.jl"), mktempdir(scratch); exports = ["was_precompiled"], warmup = "was_precompiled()", project)
+            @test run_exports(wasm, ["was_precompiled"]) == ["1"]
+        end
+
+        @testset "calls the warm-up made none like" begin
+            scripts = Module(:Scripts)
+            foreach(name -> Base.include(scripts, joinpath(@__DIR__, "..", "src", "buildscript", name)), ("skipped.jl", "unseen.jl"))
+            library, program = Module(:Library), Module(:Program)
+            foreach(T -> Core.eval(library, :(@noinline area(x::$T) = x)), (Int, String, Symbol, Float64, Char)) # more methods than the compiler tries one by one
+            Core.eval(library, :(@noinline total(x::Base.RefValue{Any}) = area(x[])))
+            Core.eval(program, :(use_library(x) = $(library.total)(x)))
+            entry = Any[Base.invokelatest(Base.method_instance, program.use_library, (Base.RefValue{Any},))]
+            seen = [entry; Base.invokelatest(Base.method_instance, library.area, (Int,))]
+            unseen(entries) = Base.invokelatest(() -> last.(scripts.WhiskUnseen.unseen_calls(scripts.WhiskSkipped.collected(entries), program)))
+            @test unseen(entry) == [Tuple{typeof(library.area), Any}]
+            @test unseen(seen) == []
+        end
+
+        @testset "recursion with growing argument types" begin
+            wasm = Whisk.build(joinpath(@__DIR__, "apps", "growing.jl"), mktempdir(scratch); exports = ["path_length"], warmup = "path_length(1)")
+            @test run_exports(wasm, ["path_length:$n" for n in (0, 1, 7)]) == ["0", "1", "7"]
+        end
+
+        @testset "functions that call each other in a circle" begin
+            program = native_module(joinpath(@__DIR__, "apps", "circle.jl"))
+            compile_script = native_module(joinpath(@__DIR__, "..", "src", "buildscript", "skipped.jl"))
+            entry = Any[Base.invokelatest(Base.method_instance, program.circle_children, ())]
+            skipped = Base.invokelatest(compile_script.WhiskSkipped.skipped, entry)
+            @test [instance.def.name for instance in skipped] == [:map]
+            @test isempty(Base.invokelatest(compile_script.WhiskSkipped.skipped, [entry; collect(skipped)]))
+        end
+
         # as the README's first example: a program and a build directory named relative
         # to the working directory, with a warm-up (which another process runs)
         @testset "relative paths" begin
@@ -270,10 +392,10 @@ try
         # the host: both need calls that can be suspended (`julia.async`).
         @testset "tasks and the event loop" begin
             file = joinpath(@__DIR__, "apps", "tasks.jl")
-            calls = ["tasks_channel:1000", "tasks_many:300", "tasks_error", "tasks_channel:7", "tasks_sleep:40"]
+            calls = ["tasks_channel:1000", "tasks_many:300", "tasks_error", "tasks_channel:7", "tasks_constant", "tasks_print", "tasks_sleep:40"]
             names = unique(first.(split.(calls, ':')))
             wasm = Whisk.build(file, mktempdir(scratch); exports = names,
-                               warmup = "tasks_channel(10); tasks_many(3); tasks_sleep(5); tasks_error()")
+                               warmup = "tasks_channel(10); tasks_many(3); tasks_sleep(5); tasks_error(); tasks_print()")
             native = native_module(file)
             results = run_exports(wasm, calls; async = true)
             @testset "$call" for (call, result) in zip(calls[1:end-1], results)

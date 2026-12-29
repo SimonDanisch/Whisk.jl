@@ -102,7 +102,26 @@ function expire_dispatch_cache!()
     return expire!(@atomic cache.leafcache) + expire!(@atomic cache.cache)
 end
 
+"""
+    unobserved(f)
+
+Call `f` from a warm-up without tracing what it dispatches to: for work that belongs to
+the build and not to the program. What `f` leaves in the dispatch cache would hide the
+program's own calls of the same methods, so the cache is emptied again afterwards.
+"""
+function unobserved(f)
+    @ccall jl_force_trace_dispatch_disable()::Cvoid
+    try
+        return f()
+    finally
+        clear_dispatched!()
+        expire_dispatch_cache!()
+        @ccall jl_force_trace_dispatch_enable()::Cvoid
+    end
+end
+
 function main(userfile::String, warmupfile::String, patches::String...)
+    isempty(patches) || Base.include(Main, joinpath(@__DIR__, "limits.jl"))
     Base.include(Main, userfile)
     foreach(patch -> Base.include(Main, patch), patches)
     # The warm-up as one function, called through `Core.eval` so that nothing but the
@@ -110,7 +129,14 @@ function main(userfile::String, warmupfile::String, patches::String...)
     # machinery runs inside the observed stretch.
     workload = Base.include_string(Main, "() -> begin\n$(read(warmupfile, String))\nend", warmupfile)
     run = Expr(:call, workload)
+    # What a program does only once (filling a cache, loading a file) happens in this first
+    # run, so it is traced as well. The compiler works during it; `observe_dispatch` drops
+    # what is recognizably the compiler's.
+    clear_dispatched!()
+    expire_dispatch_cache!()
+    @ccall jl_force_trace_dispatch_enable()::Cvoid
     Core.eval(Main, run)
+    @ccall jl_force_trace_dispatch_disable()::Cvoid
     # once to compile these functions, which fills the cache again
     clear_dispatched!()
     expire_dispatch_cache!()

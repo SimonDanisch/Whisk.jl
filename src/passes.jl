@@ -109,6 +109,47 @@ function drop_host_cpu_hints!(mod::LLVM.Module)
 end
 
 """
+    refuse_trampolines!(mod) -> count
+
+Make a C callback of a closure (`@cfunction(\$f, ...)`) a Julia error when it is created.
+
+Julia passes the closure in a register of its own (the `nest` parameter), which a
+trampoline sets: a few instructions written to memory at run time. A wasm module cannot
+write code, and the backend refuses both. Julia does not compile them for ARM either,
+where creating one throws the same error, so only an image made on x86 has them.
+"""
+function refuse_trampolines!(mod::LLVM.Module)
+    for f in mod.functions
+        foreach(attributes -> delete!(attributes, :nest), f.parameter_attributes)
+        for block in f.blocks, instruction in block.instructions
+            instruction isa LLVM.CallBase && foreach(attributes -> delete!(attributes, :nest), instruction.argument_attributes)
+        end
+    end
+    count = 0
+    for name in ("llvm.init.trampoline", "llvm.adjust.trampoline", "llvm.clear_cache"), f in collect(mod.functions)
+        f.name == name || startswith(f.name, name * ".") || continue
+        for call in LLVM.CallInst[use.user for use in f.uses]
+            name == "llvm.init.trampoline" && throw_before!(mod, call, "cfunction: closures are not supported on this platform")
+            LLVM.value_type(call) isa LLVM.VoidType || replace_uses!(call, LLVM.null(LLVM.value_type(call)))
+            erase!(call)
+            count += 1
+        end
+        erase!(f)
+    end
+    return count
+end
+
+function throw_before!(mod::LLVM.Module, instruction::LLVM.Instruction, message::String)
+    type = LLVM.FunctionType(LLVM.VoidType(), [LLVM.PointerType(LLVM.Int8Type())])
+    jl_error = haskey(mod.functions, "ijl_error") ? mod.functions["ijl_error"] : LLVM.Function(mod, "ijl_error", type)
+    @dispose builder = IRBuilder() begin
+        position!(builder, LLVM.before(instruction))
+        call!(builder, type, jl_error, [globalstring_ptr!(builder, message)])
+    end
+    return
+end
+
+"""
     declare_runtime_functions!(mod, runtime) -> count
 
 Declare as a function what the image declares as data and the runtime defines as a

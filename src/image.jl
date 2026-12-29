@@ -31,6 +31,26 @@ function juliac_arguments(userfile::AbstractString)
     return ["--scripts-dir", juliac_scripts(), "--source", userfile, "--output-lib", "--compile-ccallable"]
 end
 
+# (a type can contain a symbol with line breaks, so a statement can span several lines)
+const RECORDED_STATEMENT = r"^precompile\(Tuple\{.*?\}\)$\n?"ms
+
+"""
+    fill_package_caches(project)
+
+Precompile the packages of `project`. A process that writes an image does not create a
+missing package cache but loads the package from source, which also runs whatever the
+package does only while it is precompiled.
+"""
+function fill_package_caches(project::Union{Nothing,AbstractString})
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    sysimage = unsafe_string(Base.JLOptions().image_file)
+    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage`
+    project === nothing || (cmd = `$cmd --project=$project`)
+    # a package that fails here may be one the program does not use
+    run(ignorestatus(`$cmd -e "Base.Precompilation.precompilepkgs()"`))
+    return
+end
+
 """
     observe_dispatch(userfile, outdir, warmup; trim = :unsafe, project = Base.active_project()) -> roots
 
@@ -56,20 +76,21 @@ function observe_dispatch(userfile::AbstractString, outdir::AbstractString, warm
     rm(roots; force = true)
     julia = joinpath(Sys.BINDIR, Base.julia_exename())
     sysimage = unsafe_string(Base.JLOptions().image_file)
-    cmd = `$julia --startup-file=no --history-file=no --sysimage=$sysimage`
+    cmd = `$julia --startup-file=no --history-file=no --optimize=0 --sysimage=$sysimage`
     project === nothing || (cmd = `$cmd --project=$project`)
     program = joinpath(@__DIR__, "buildscript", "observe.jl")
-    patches = trim === :no ? String[] : juliac_trim_patches()
+    patches = trim === :no ? String[] : [juliac_trim_patches(); joinpath(@__DIR__, "buildscript", "output.jl")]
     cmd = `$cmd $program $(abspath(userfile)) $warmupfile $patches`
     # The observer writes the trace to its standard error, between whatever the program
     # itself prints there.
     process = run(pipeline(ignorestatus(cmd); stderr = trace))
-    statements = String[]
-    for line in eachline(trace)
-        startswith(line, "precompile(") ? push!(statements, line) : println(stderr, line)
-    end
+    output = read(trace, String)
+    statements = String[found.match for found in eachmatch(RECORDED_STATEMENT, output)]
+    print(stderr, replace(output, RECORDED_STATEMENT => ""))
     success(process) || error("the warm-up run of $userfile failed (its messages are above)")
-    write(roots, join(statements, '\n'), '\n')
+    compilers = r"Compiler|CodeInfo|CodeInstance|MethodInstance|MethodMatch|JuliaSyntax|JuliaLowering|SSAValue|MethodLookup|InferenceResult|Core\.(PhiNode|PiNode|GotoNode|GotoIfNot|ReturnNode|Binding|Method\b|MethodTable|TypeMap)"
+    filter!(statement -> !occursin(compilers, statement), unique!(statements))
+    write(roots, join(statements))
     return roots
 end
 
