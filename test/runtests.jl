@@ -311,6 +311,19 @@ try
             @test read_back(":var\"H:MM\nyyyy\"") == Tuple{typeof(sin), Val{Symbol("H:MM\nyyyy")}}
         end
 
+        @testset "work of the warm-up that is not the program's" begin
+            userfile = joinpath(mktempdir(), "visits.jl")
+            write(userfile, """
+            @noinline visit(::Val{N}) where {N} = N
+            visit_any(values::Vector{Any}) = foreach(visit, values)
+            """)
+            warmup = """
+            WhiskObserver.unobserved(() -> foreach(_ -> visit_any(Any[Val(1), Val(2)]), 1:10))
+            visit_any(Any[Val(2), Val(3)])
+            """
+            roots = read(Whisk.observe_dispatch(userfile, mktempdir(), warmup; project = nothing), String)
+            @test [occursin("typeof(Main.visit), Base.Val{$n}}", roots) for n in 1:3] == [false, true, true]
+        end
         @testset "C functions the module does not have" begin
             scripts = Module(:Scripts)
             foreach(name -> Base.include(scripts, joinpath(@__DIR__, "..", "src", "buildscript", name)), ("skipped.jl", "foreign.jl"))
