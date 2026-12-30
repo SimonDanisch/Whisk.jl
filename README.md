@@ -528,7 +528,7 @@ Change the parameters to update all three WGLMakie plots, or rotate the orbit wi
 
 ## Status
 
-Whisk builds modules with Julia 1.12.7, 1.13.4 and 1.13.5 on Linux x86-64, and the tests run there.
+Whisk builds modules with Julia 1.12.7, 1.13.4 and 1.13.5 on Linux x86-64. The tests run there with 1.12.7 and 1.13.5.
 
 - **Julia releases.** A system image only runs on the runtime of the Julia release that
   wrote it, so there is one prebuilt runtime per release: for 1.12.7, 1.13.4 and 1.13.5.
@@ -627,7 +627,7 @@ instantiates.
 ### Release archives
 
 [Whisk CI](.github/workflows/ci.yml) builds and tests the runtime and compiler for
-Julia 1.12.7 and 1.13.4. It caches the build outputs by source and toolchain.
+Julia 1.12.7 and 1.13.5. It caches the build outputs by source and toolchain.
 To prepare release assets, run the workflow with an unused `artifact_build` number.
 Each matrix job uploads the runtime and compiler archives plus an `Artifacts.toml`
 fragment with the exact tree hashes and download checksums. The Julia 1.12.7 job
