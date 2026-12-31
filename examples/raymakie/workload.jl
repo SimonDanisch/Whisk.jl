@@ -3,7 +3,7 @@
 #
 # A figure of RayMakie is drawn on a WebGPU device of its page: nothing of it can be
 # done without one. So this file serves the notebook natively to a page in a browser
-# it starts and never shows (`WhiskBonito.PageHost`, `WhiskBonito.browser`), with the
+# it starts and never shows (`WhiskBonito.WasmHost`, `WhiskBonito.browser`), with the
 # session and connection the notebook has in a module. `build.jl` runs it and lets Julia
 # record every method it compiles on the way (`Whisk.observe_compilation`) and Lava every
 # GPU kernel (`WhiskBonito.record_kernels`); the page's program, the package RayBook,
@@ -29,7 +29,7 @@ Use the notebook the way its readers will, in the page of `host`: open it, run e
 cell, wait until its figures are drawn, take the mouse to them, and ask for the
 `completions` of what a reader might type.
 """
-function exercise_book(notebook::AbstractString, host::WhiskBonito.PageHost;
+function exercise_book(notebook::AbstractString, host::WhiskBonito.WasmHost;
                        completions = ("prin", "Makie.me", "Hikari.Gl", "figure.", "lines!(axis, xs; col"))
     book = BonitoBook.create_book(notebook)
     # as the page does it: the cells have run when it is rendered
@@ -59,7 +59,7 @@ a file, the shaders its device handed the page are written there (`Mantle.record
 the page is given them, where it would generate each one itself at every start.
 """
 function exercise_notebooks(notebooks = (joinpath(@__DIR__, "demo.md"),); shaders::Union{Nothing,AbstractString} = nothing)
-    host = WhiskBonito.PageHost()
+    host = WhiskBonito.WasmHost()
     browser = WhiskBonito.browser(WhiskBonito.page_url(host); width = 1100, height = 1400)
     try
         made = Mantle.recordshaders() do

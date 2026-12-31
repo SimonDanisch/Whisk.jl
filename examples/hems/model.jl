@@ -119,3 +119,25 @@ end
 # penalty, which is a modelling device, not a real charge). This is what the demo reports.
 hems_bill(x::Vector{Float64}) = (s=0.0; @inbounds for t in 1:T_H
         s += DT * (import_price(t)*x[gi(3,t)] - export_price(t)*x[gi(4,t)]); end; s)
+
+"""
+The week's electricity bill (€) without any optimization: the heat pump follows the
+heat demand, the EV charges at full power as soon as it is plugged in, and the grid
+covers the rest, at the same tariff as the optimized case.
+"""
+function baseline_bill(pvkwp::Float64, evkw::Float64, evtarget::Float64)
+    cost = 0.0
+    ev_remaining = evtarget
+    for t in 1:T_H
+        hod(t) == 18 && (ev_remaining = evtarget)        # plugged in again every evening
+        heat_pump = heat_base(t) / COP
+        ev = 0.0
+        if ev_home(t) > 0.0 && ev_remaining > 0.0
+            ev = min(evkw, ev_remaining / (DT * ETA_EV))
+            ev_remaining -= ev * DT * ETA_EV
+        end
+        grid = load_base(t) + heat_pump + ev - pvkwp * PV_SHAPE[t]
+        cost += DT * grid * (grid > 0.0 ? import_price(t) : export_price(t))
+    end
+    return cost
+end

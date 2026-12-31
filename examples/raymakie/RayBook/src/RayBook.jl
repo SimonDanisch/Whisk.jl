@@ -31,7 +31,7 @@ finds the figures and not a list of code to run.
 function serve_book(path::AbstractString)
     book = BonitoBook.create_book(path)
     BonitoBook.run_all!(book)
-    WhiskBonito.serve_page(App(() -> book; title = first(splitext(basename(path)))))
+    WhiskBonito.serve(App(() -> book; title = first(splitext(basename(path)))))
     return nothing
 end
 

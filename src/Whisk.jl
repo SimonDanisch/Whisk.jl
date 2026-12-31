@@ -60,6 +60,7 @@ include("files.jl")
 include("build.jl")
 include("hosting.jl")
 include("wasm_precompile.jl")
+include("recorded_runtime.jl")
 include("site.jl")
 
 export build, publish, WASMSession

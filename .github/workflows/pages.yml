@@ -1,13 +1,11 @@
 name: Demo site
 
-# Builds and publishes the BonitoBook notebook
-# (examples/bonitobook) as https://simondanisch.github.io/Whisk.jl/bonitobook/, and
-# the exported Bonito app (examples/makie-app) as https://simondanisch.github.io/Whisk.jl/app/.
-# Makie Lab shares the BonitoBook runtime and loads its model weights from Hugging Face.
+# Builds the demos linked from docs/index.html. Makie Lab shares the
+# BonitoBook runtime and loads its model weights from Hugging Face.
 # Only `main` is published: a pull request builds the site and keeps it as an artifact
 # of the run (`github-pages`), to download and look at.
 
-# Deployment is manual until the example can resolve the released Bonito and BonitoBook packages.
+# Deployment is manual until the examples use the registered BonitoBook package.
 on:
   workflow_dispatch:
     inputs:
@@ -18,8 +16,11 @@ on:
   pull_request:
     paths:
       - 'examples/bonitobook/**'
+      - 'examples/hems/**'
       - 'examples/makie-app/**'
       - 'examples/makie-lab/**'
+      - 'examples/wasm-benchmark/recorded-graph/**'
+      - 'docs/index.html'
       - 'lib/**'
       - 'src/**'
       - 'ext/**'
@@ -28,6 +29,7 @@ on:
       - 'test/firefox.mjs'
       - 'Project.toml'
       - 'Artifacts.toml'
+      - '.github/workflows/recorded-graph.yml'
       - '.github/workflows/pages.yml'
 
 permissions:
@@ -39,7 +41,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lorenz:
+    if: ${{ !inputs.reuse_site_run }}
+    uses: ./.github/workflows/recorded-graph.yml
+    with:
+      backends: '["trimmed", "wasmcodegen"]'
+
   build:
+    needs: lorenz
+    if: ${{ !cancelled() && (needs.lorenz.result == 'success' || (inputs.reuse_site_run && needs.lorenz.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -60,8 +70,17 @@ jobs:
           node-version: 26
       - name: Install the example's packages
         env:
-          JULIA_PKG_PRECOMPILE_AUTO: ${{ inputs.reuse_site_run && '0' || '1' }}
-        run: julia --project=examples/bonitobook -e 'using Pkg; Pkg.instantiate()'
+          JULIA_PKG_PRECOMPILE_AUTO: '0'
+        run: |
+          # BonitoBook is its development branch until its release is registered.
+          julia --project=examples/bonitobook -e '
+            using Pkg
+            Pkg.add([
+              Pkg.PackageSpec(name = "Bonito", version = v"5.4.0"),
+              Pkg.PackageSpec(url = "https://github.com/SimonDanisch/BonitoBook.jl", rev = "main"),
+              Pkg.PackageSpec(name = "WGLMakie", version = v"0.13.17"),
+              Pkg.PackageSpec(name = "Tulip", version = v"0.9.9"),
+            ])'
       - name: Download the previous Pages artifact
         if: inputs.reuse_site_run
         uses: actions/download-artifact@v4
@@ -83,6 +102,9 @@ jobs:
           test -s site/index.html
           test -s site/bonitobook/index.html
           test -s site/app/index.html
+          test -s site/hems/index.html
+          test -s site/lorenz-trimmed/index.html
+          test -s site/lorenz-wasmcodegen/index.html
           find site -path site/makie-lab -prune -o -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/retained-pages.sha256"
           rm -rf site/makie-lab
       # Each export keeps its compiled images in the build cache for its app source.
@@ -95,6 +117,19 @@ jobs:
             @time build_book_page("site/bonitobook"; builddir = Whisk.builddir(), compiler = true)'
           du -sh site/bonitobook
           ls -l site/bonitobook
+      - name: Export the HEMS Tulip dashboard
+        if: ${{ !inputs.reuse_site_run }}
+        run: |
+          mkdir -p site/hems
+          julia --project=examples/bonitobook --threads=4 -e '
+            include("examples/hems/page.jl")
+            write_page("site/hems/index.html")'
+      - name: Download the tested Lorenz builds
+        if: ${{ !inputs.reuse_site_run }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: lorenz-*
+          path: site
       - name: Export Makie Lab
         env:
           WEIGHTS_BASE: https://huggingface.co/SimSimDanDan/qwen3.5-4b-makie-lab/resolve/eacde665733fd2f942b9f295b093b9b78d4efa2c
@@ -122,12 +157,13 @@ jobs:
           ls -l site/app
           df -h . | tail -1
       # the address of the site itself leads to the page
-      - name: Redirect the site's root to the page
+      - name: Install the demo index
         if: ${{ !inputs.reuse_site_run }}
         run: |
-          printf '%s\n' '<!doctype html>' '<meta charset="utf-8">' '<title>Whisk</title>' \
-            '<meta http-equiv="refresh" content="0; url=bonitobook/">' \
-            '<a href="bonitobook/">Julia in your browser</a>' > site/index.html
+          cp docs/index.html site/index.html
+          for demo in hems lorenz-trimmed lorenz-wasmcodegen bonitobook app makie-lab; do
+            test -s "site/$demo/index.html"
+          done
       # The pages as a reader finds them, in a browser engine: a page that does not
       # start Julia, draw its figures and answer is not published.
       - name: Check the pages in a browser
@@ -143,6 +179,7 @@ jobs:
             sha256sum --check --quiet "$RUNNER_TEMP/retained-pages.sha256"
           else
             xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 examples/bonitobook/check.cjs site/bonitobook
+            xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 examples/hems/check.cjs site/hems
             xvfb-run -a "$electron" --no-sandbox --ozone-platform=x11 test/app-page.cjs site/app
             # Firefox failures are reported without failing the build.
             firefox --version
