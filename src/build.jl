@@ -1,8 +1,8 @@
 """
-    build(userfile, outdir; exports = String[], warmup = "", trim = :unsafe, optlevel = 3,
+    build(userfile, outdir; exports = String[], warmup = "", trim = :unsafe, fallback = false, optlevel = 3,
           debuginfo = false, jobs = Threads.nthreads(), packages = String[], files = String[],
-          compiler = false, max_memory = nothing, project = Base.active_project(), target = WasmTarget(),
-          runtime = Runtime()) -> wasm
+          compiler = false, lookup = nothing, max_memory = nothing, project = Base.active_project(),
+          target = WasmTarget(), runtime = Runtime()) -> wasm
 
 Compile the Julia program in `userfile` to `outdir/<name>.wasm`. The JavaScript that
 loads the module is written next to it (`outdir/whisk.mjs`, see [`loader`](@ref)).
@@ -16,7 +16,12 @@ dispatch is compiled into the module as well (see [`observe_dispatch`](@ref)); w
 it the module holds only what the compiler can prove reachable. For an untrimmed image
 (`trim = :no`), everything Julia compiles while running it is compiled into the module
 (see [`observe_compilation`](@ref)); whatever else runs there is interpreted.
-See [`emit_image`](@ref) for `trim` and `project`, and [`link`](@ref) for `debuginfo` and `max_memory`.
+See [`emit_image`](@ref) for `trim` and `project`, and [`link`](@ref) for `debuginfo`, `lookup` and `max_memory`.
+
+A trimmed module has code only for the argument types the compiler and the warm-up found:
+a call with others fails. With `fallback`, every method the module uses is also compiled
+for arguments of any type, and such a call runs that slower version instead. The module
+gets about three times as large.
 
 At most `jobs` modules of the image are compiled at the same time. A code shard of an
 untrimmed image (`trim = :no`) takes about 1.5 GB while it is compiled.
@@ -41,7 +46,7 @@ goes into a package, or is run from source in the module.
 """
 function build(userfile::AbstractString, outdir::AbstractString;
                exports::AbstractVector{<:AbstractString} = String[], warmup::AbstractString = "",
-               trim::Symbol = :unsafe, optlevel::Integer = 3, debuginfo::Bool = false,
+               trim::Symbol = :unsafe, fallback::Bool = false, optlevel::Integer = 3, debuginfo::Bool = false,
                jobs::Integer = Threads.nthreads(), packages::AbstractVector{<:AbstractString} = String[],
                files::AbstractVector = String[], compiler::Bool = false, lookup::Union{Nothing,Regex} = nothing,
                max_memory::Union{Nothing,Integer} = nothing,
@@ -55,7 +60,7 @@ function build(userfile::AbstractString, outdir::AbstractString;
     outdir = abspath(outdir)
     objdir = mkpath(joinpath(outdir, "obj"))
     objects = base_image(userfile, outdir, objdir, runtime, target;
-                         warmup, trim, optlevel, jobs, project, native = !isempty(packages))
+                         warmup, trim, fallback, optlevel, jobs, project, native = !isempty(packages))
     images = PackageImage[]
     if !isempty(packages)
         sysimage = joinpath(outdir, "sysimage." * Libc.Libdl.dlext)
@@ -114,10 +119,11 @@ loader() = joinpath(pkgdir(Whisk), "js", "whisk.mjs")
 Everything the image of `userfile` is made from, as one string: the program with the
 files it includes (as the last build in `outdir` listed them), the warm-up, the Julia
 version, the scripts that run in the compiling process, and whether the libraries
-their initializer handling asks about are part of the runtime (buildscript/platform.jl).
+their initializer handling asks about are part of the runtime (buildscript/platform.jl),
+and the options of the image.
 """
 function image_inputs(userfile::AbstractString, outdir::AbstractString, runtime::Runtime;
-                      warmup::AbstractString, trim::Symbol)
+                      warmup::AbstractString, trim::Symbol, fallback::Bool)
     scripts = (read(joinpath(@__DIR__, "buildscript", name), String)
                for name in ("buildscript.jl", "roots.jl", "platform.jl", "bitcode.jl", "compiled.jl", "observe.jl", "output.jl", "limits.jl", "skipped.jl", "foreign.jl", "unseen.jl", "generic.jl"))
     libraries = join((haskey(runtime.symbols, symbol) for symbol in ("__gmpz_init", "mpfr_init2")), ' ')
@@ -125,7 +131,7 @@ function image_inputs(userfile::AbstractString, outdir::AbstractString, runtime:
     sources = isfile(listing) ? readlines(listing) : String[]
     # a source file that is gone is a change as well
     contents = (isfile(path) ? read(path, String) : nothing for path in sources)
-    return string(hash((read(userfile, String), sources, contents..., warmup, trim, VERSION, libraries, scripts...)))
+    return string(hash((read(userfile, String), sources, contents..., warmup, trim, fallback, VERSION, libraries, scripts...)))
 end
 
 """
@@ -140,20 +146,20 @@ the program and the build scripts; the objects also on the runtime's symbols, wh
 decide how `ccall`s are bound.
 """
 function base_image(userfile::AbstractString, outdir::AbstractString, objdir::AbstractString, runtime::Runtime,
-                    target::WasmTarget; warmup::AbstractString, trim::Symbol, optlevel::Integer, jobs::Integer,
-                    project::Union{Nothing,AbstractString}, native::Bool)
+                    target::WasmTarget; warmup::AbstractString, trim::Symbol, fallback::Bool, optlevel::Integer,
+                    jobs::Integer, project::Union{Nothing,AbstractString}, native::Bool)
     archive = joinpath(outdir, "image.bc.a")
     image_stamp = joinpath(outdir, "image-built-from")
     if !(native && isfile(image_stamp) && isfile(archive) && isfile(native_objects(outdir)) &&
-         read(image_stamp, String) == image_inputs(userfile, outdir, runtime; warmup, trim))
+         read(image_stamp, String) == image_inputs(userfile, outdir, runtime; warmup, trim, fallback))
         rm(image_stamp; force = true)
         fill_package_caches(project)
         roots = isempty(warmup) ? "" :
                 trim === :no ? observe_compilation(userfile, outdir, warmup; project) :
                 observe_dispatch(userfile, outdir, warmup; trim, project)
-        emit_image(userfile, outdir, runtime; trim, roots, project, native)
+        emit_image(userfile, outdir, runtime; trim, roots, fallback, project, native)
         # the build has just listed the files the program includes
-        native && write(image_stamp, image_inputs(userfile, outdir, runtime; warmup, trim))
+        native && write(image_stamp, image_inputs(userfile, outdir, runtime; warmup, trim, fallback))
     end
 
     objects_source = string(mtime(archive), '\0', optlevel, '\0', compilation_inputs(runtime))

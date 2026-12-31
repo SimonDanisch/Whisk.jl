@@ -55,7 +55,7 @@ Make the methods that Julia's collection passes over entry points of the image.
 
 A recursion whose argument types grow with its depth, such as `path!((keys..., key))`, would
 go on forever. So of every method only the versions found first are added; the version for
-arguments of any type (generic.jl) takes the rest.
+arguments of any type takes the rest, in an image that has them (generic.jl).
 """
 function add_entrypoints!()
     entrypoints = Compiler._entrypoint_mis

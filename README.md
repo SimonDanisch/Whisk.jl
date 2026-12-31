@@ -80,6 +80,11 @@ Whisk.build("app.jl", "out"; exports = ["solve"], warmup = "solve(10, 4)")
 The warm-up code runs in a Julia process of its own, and every method it reaches by
 dynamic dispatch is compiled into the module.
 
+A call with argument types that neither the compiler nor the warm-up found fails. With
+`fallback = true`, every method the module uses is also compiled for arguments of any
+type, and such a call runs that slower version instead. The module gets about three times
+as large, so this is for programs whose warm-up cannot cover what their users do.
+
 ## Calling C
 
 A `ccall` is bound when the module is built, to the function of that name in the

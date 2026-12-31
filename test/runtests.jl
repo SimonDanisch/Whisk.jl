@@ -295,7 +295,7 @@ try
 
         @testset "argument types the warm-up did not reach" begin
             file = joinpath(@__DIR__, "apps", "generic.jl")
-            wasm = Whisk.build(file, mktempdir(scratch); exports = ["any_types", "type_parameters", "keywords", "generated", "more_specific", "missing_method"], warmup = "any_types(1); type_parameters(1); keywords(1); generated(1); more_specific(1); missing_method(1)")
+            wasm = Whisk.build(file, mktempdir(scratch); fallback = true, exports = ["any_types", "type_parameters", "keywords", "generated", "more_specific", "missing_method"], warmup = "any_types(1); type_parameters(1); keywords(1); generated(1); more_specific(1); missing_method(1)")
             calls = [(name, n) for name in ("any_types", "type_parameters", "keywords", "generated", "more_specific") for n in 1:3]
             native = native_module(file)
             @test run_exports(wasm, ["$name:$n" for (name, n) in calls]) == [string(native_call(native, name, n)) for (name, n) in calls]
@@ -364,7 +364,7 @@ try
         end
 
         @testset "recursion with growing argument types" begin
-            wasm = Whisk.build(joinpath(@__DIR__, "apps", "growing.jl"), mktempdir(scratch); exports = ["path_length"], warmup = "path_length(1)")
+            wasm = Whisk.build(joinpath(@__DIR__, "apps", "growing.jl"), mktempdir(scratch); fallback = true, exports = ["path_length"], warmup = "path_length(1)")
             @test run_exports(wasm, ["path_length:$n" for n in (0, 1, 7)]) == ["0", "1", "7"]
         end
 

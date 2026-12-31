@@ -129,7 +129,7 @@ native_objects(outdir::AbstractString) = joinpath(outdir, "image.o.a")
 image_sources(outdir::AbstractString) = joinpath(outdir, "image-sources")
 
 """
-    emit_image(userfile, outdir, runtime; trim = :unsafe, roots = "", native = false,
+    emit_image(userfile, outdir, runtime; trim = :unsafe, roots = "", fallback = false, native = false,
                project = Base.active_project()) -> archive
 
 Compile `userfile` ahead of time with the running Julia binary and return the path of
@@ -147,6 +147,9 @@ compile. For a trimmed image they are the targets of dynamic calls, which the co
 cannot find from the entry points ([`observe_dispatch`](@ref)); for an untrimmed one,
 whatever should run as compiled code ([`observe_compilation`](@ref)).
 
+With `fallback`, a trimmed image also holds a version for arguments of any type of every
+method it uses (`buildscript/generic.jl`), see [`build`](@ref).
+
 With `native` the image is also written as native object files
 ([`native_objects`](@ref)), to be linked into a system image for the host
 ([`link_sysimage`](@ref)).
@@ -156,9 +159,11 @@ such a call fails at run time unless its target was compiled anyway) or `:no`: t
 whole system image, with all method tables and the methods' source.
 """
 function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::Runtime;
-                    trim::Symbol = :unsafe, roots::AbstractString = "", native::Bool = false,
+                    trim::Symbol = :unsafe, roots::AbstractString = "", fallback::Bool = false, native::Bool = false,
                     project::Union{Nothing,AbstractString} = Base.active_project())
     trim in (:safe, :unsafe, :no) || throw(ArgumentError("trim must be :safe, :unsafe or :no, got $(repr(trim))"))
+    fallback && trim === :no &&
+        throw(ArgumentError("`fallback` is for a trimmed image: one with `trim = :no` interprets what it has no code for"))
     outdir = mkpath(abspath(outdir))
     archive = joinpath(outdir, "image.bc.a")
     rm(archive; force = true)
@@ -174,10 +179,11 @@ function emit_image(userfile::AbstractString, outdir::AbstractString, runtime::R
     trim === :no || (cmd = `$cmd --strip-ir --strip-metadata --experimental --trim=$trim`)
     project === nothing || (cmd = `$cmd --project=$project`)
     # Whisk's build program wraps juliac's (buildscript/buildscript.jl). It takes the
-    # roots, which native symbols the runtime provides, and where to list the source
-    # files; then juliac's arguments (source file, output kind, compile ccallables)
+    # roots, which native symbols the runtime provides, where to list the source
+    # files, and whether to add the versions for arguments of any type; then juliac's
+    # arguments (source file, output kind, compile ccallables)
     program = joinpath(@__DIR__, "buildscript", "buildscript.jl")
-    cmd = `$cmd $program $roots $(joinpath(runtime.dir, "symbols.txt")) $(image_sources(outdir)) $(juliac_arguments(abspath(userfile)))`
+    cmd = `$cmd $program $roots $(joinpath(runtime.dir, "symbols.txt")) $(image_sources(outdir)) $fallback $(juliac_arguments(abspath(userfile)))`
     cmd = addenv(cmd, "WHISK_JULIAC_BUILDSCRIPT" => juliac_buildscript())
     # the compiling process reports its own errors; a thrown ProcessFailedException
     # would only add the command line and environment
