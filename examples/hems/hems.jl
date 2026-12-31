@@ -16,28 +16,6 @@ const CONSTRAINTS = sparse(hems_A())
 "`[x (NV values); optimized bill; baseline bill; ‖Ax − b‖∞]`, read by the page after each solve."
 const RESULT = zeros(Float64, NV + 3)
 
-"""
-The week's electricity bill (€) without any optimization: the heat pump follows the
-heat demand, the EV charges at full power as soon as it is plugged in, and the grid
-covers the rest, at the same tariff as the optimized case.
-"""
-function baseline_bill(pvkwp::Float64, evkw::Float64, evtarget::Float64)
-    cost = 0.0
-    ev_remaining = evtarget
-    for t in 1:T_H
-        hod(t) == 18 && (ev_remaining = evtarget)        # plugged in again every evening
-        heat_pump = heat_base(t) / COP
-        ev = 0.0
-        if ev_home(t) > 0.0 && ev_remaining > 0.0
-            ev = min(evkw, ev_remaining / (DT * ETA_EV))
-            ev_remaining -= ev * DT * ETA_EV
-        end
-        grid = load_base(t) + heat_pump + ev - pvkwp * PV_SHAPE[t]
-        cost += DT * grid * (grid > 0.0 ? import_price(t) : export_price(t))
-    end
-    return cost
-end
-
 "Solve `min c'x  s.t.  CONSTRAINTS x = b, x ≥ 0` and return the primal solution."
 function solve_dispatch(c::Vector{Float64}, b::Vector{Float64})
     model = Tulip.Model{Float64}()

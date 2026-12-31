@@ -120,10 +120,28 @@ function unobserved(f)
     end
 end
 
+"""
+Make `Base.invokelatest` a direct call, as it is in a trimmed image: the calls a program
+makes through it are then dispatched, and observed, as they will be in the image.
+
+juliac's patches did this themselves up to JuliaC 0.3.12, and still do in the scripts Julia
+1.12 ships. Since JuliaC 0.3.13 its build script does it instead, as its last step.
+"""
+function call_latest_directly!()
+    isdefined(Base, :invokelatest_trimmed) && return nothing
+    @eval Base begin
+        invokelatest_trimmed(f, args...; kwargs...) = f(args...; kwargs...)
+        const invokelatest = invokelatest_trimmed
+    end
+    return nothing
+end
+
 function main(userfile::String, warmupfile::String, patches::String...)
     isempty(patches) || Base.include(Main, joinpath(@__DIR__, "limits.jl"))
     Base.include(Main, userfile)
     foreach(patch -> Base.include(Main, patch), patches)
+    # patches mean a trimmed image
+    isempty(patches) || call_latest_directly!()
     # The warm-up as one function, called through `Core.eval` so that nothing but the
     # call itself happens in the latest world; in particular no parsing and loading
     # machinery runs inside the observed stretch.

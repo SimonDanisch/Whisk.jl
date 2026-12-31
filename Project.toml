@@ -19,9 +19,13 @@ Zlib_jll = "83775a58-1f1d-513f-b197-d71354ab007a"
 
 [weakdeps]
 Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
+WasmCodegen = "5b0f1d7e-3c2a-4e8b-9a61-7d2f4c8e1a93"
+WasmTarget = "9f3a1415-1112-405b-ae89-c61daf9872bd"
 
 [extensions]
 WhiskBonitoExt = "Bonito"
+WhiskWasmCodegenExt = "WasmCodegen"
+WhiskWasmTargetExt = "WasmTarget"
 
 [compat]
 Artifacts = "1"
@@ -35,5 +39,7 @@ Pkg = "1"
 SHA = "0.7, 1"
 TOML = "1"
 Tar = "1"
+WasmCodegen = "0.1"
+WasmTarget = "0.5.3"
 Zlib_jll = "1"
 julia = "~1.12, ~1.13"

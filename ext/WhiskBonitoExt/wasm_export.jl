@@ -221,17 +221,29 @@ Bonito.export_static(::Session{WasmConnection}, ::IO, ::App; precompile_workload
 
 function export_wasm_session(session::Session{WasmConnection}, destination::String, site; precompile_workload)
     connection = Bonito.connection(session)
-    options = Base.structdiff(connection.export_options, (; source = nothing, runner = nothing, precompile_workload = nothing))
+    backend = get(connection.export_options, :backend, Whisk.Compiler())
+    options = Base.structdiff(connection.export_options, (; source = nothing, runner = nothing,
+                                                        precompile_workload = nothing, backend = nothing))
     source = something(get(connection.export_options, :source, nothing), Some(Base.source_path(nothing)))
-    source isa String && isfile(source) ||
-        throw(ArgumentError("export the app from a Julia source file or pass its path to Whisk.WASMSession"))
     if precompile_workload === nothing
         precompile_workload = get(connection.export_options, :precompile_workload, nothing)
     end
-    runner = connection.runner
+    return export_wasm_session(backend, destination, site, source;
+                               runner = connection.runner, precompile_workload, options...)
+end
+
+function export_wasm_session(::Whisk.Compiler{false}, destination::String, site, source;
+                             runner, precompile_workload, options...)
+    source isa String && isfile(source) ||
+        throw(ArgumentError("export the app from a Julia source file or pass its path to Whisk.WASMSession"))
     if site isa App && endswith(lowercase(destination), ".html")
         return export_wasm_app(dirname(abspath(destination)), site_routes(site), source;
                                html_name = basename(destination), runner, precompile_workload, options...)
     end
     return export_wasm_app(destination, site_routes(site), source; runner, precompile_workload, options...)
+end
+
+function export_wasm_session(backend, destination::String, site, source;
+                             runner, precompile_workload, options...)
+    return export_recorded_app(destination, site, source, backend; options...)
 end

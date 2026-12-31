@@ -375,9 +375,12 @@ function Whisk.export_bonito_site(script::AbstractString, folder::AbstractString
     scope = Module(:WhiskSite)
     Core.eval(scope, :(include(file) = Base.include(@__MODULE__, file)))
     routes = site_routes(timed(() -> Base.include(scope, script), "the script is read"))
-    return export_wasm_app(folder, routes, script; compiler, jobs, options...)
+    # (the script loaded the app's packages. This function runs in the world from before
+    # that, where their methods do not exist, and a page is rendered with them)
+    return Base.invokelatest(export_wasm_app, folder, routes, script; compiler, jobs, options...)
 end
 
 include("wasm_export.jl")
+include("recorded_graph.jl")
 
 end # module WhiskBonitoExt
