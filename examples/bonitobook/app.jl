@@ -18,7 +18,14 @@ function demo_app(notebook; use_bundled = false)
         book.theme_preference[] = "dark"
         BonitoBook.run_all!(book)
         Bonito.set_metadata!(session, :book, book)
-        Bonito.record_states(session, DOM.div(book))
+        # BonitoBook 1.0.0 leaves the editors that are not cells on the look the browser
+        # prefers, and the syntax colors are shared by all editors of a window. A page
+        # with a look of its own says so with this attribute.
+        dark_editors = js"""
+            document.documentElement.dataset.bonitobookTheme = "dark";
+            window.dispatchEvent(new Event("bonitobook-theme-change"));
+        """
+        Bonito.record_states(session, DOM.div(dark_editors, book))
     end
 end
 
