@@ -188,7 +188,7 @@ function hems_page(wasm::Vector{UInt8})
         """
 
         DOM.div(
-            DOM.style("html,body{margin:0;background:#0d0e12} canvas{max-width:100%;height:auto;display:block} input[type=range]{width:100%}"),
+            DOM.style("html,body{margin:0;background:#0d0e12} canvas{width:100% !important;height:auto !important;display:block} input[type=range]{width:100%}"),
             DOM.h1("⚡ Home Energy Management — a week, optimised live";
                 style = "color:$(THEME.text);font-weight:800;margin:0 0 2px;font-size:clamp(20px,4.5vw,28px)"),
             DOM.p("Battery, heat-pump and EV dispatch over 7 days of real Dutch day-ahead prices: a linear " *
@@ -198,8 +198,13 @@ function hems_page(wasm::Vector{UInt8})
             DOM.div(status; style = "margin:0 0 10px"),
             control_panel,
             warning,
-            card(price_figure), card(cost_figure), card(grid_figure), card(battery_figure),
-            card(charge_figure), card(pv_figure),
+            # On a narrow screen the plots keep a width they can be read at, and are moved
+            # sideways together: they share their time axis.
+            DOM.div(DOM.div(card(price_figure), card(cost_figure), card(grid_figure), card(battery_figure),
+                            card(charge_figure), card(pv_figure); style = "min-width:620px");
+                    style = "overflow-x:auto"),
+            DOM.p(DOM.a("All Whisk demos"; href = "https://simondanisch.github.io/Whisk.jl/", style = "color:#8de8d4");
+                  style = "margin:14px 0 0;font-size:12.5px"),
             driver;
             style = "width:100%;max-width:1040px;margin:0 auto;padding:16px 14px;box-sizing:border-box;font-family:system-ui")
     end

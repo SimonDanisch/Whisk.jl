@@ -46,15 +46,19 @@ function build_book_page(site::AbstractString;
     Base.include(scope, source)
     app = Base.invokelatest(scope.demo_app, abspath(notebook))
     bonitobook = package_directory("BonitoBook")
+    # The notebook and the folder with its style, where the page's Julia finds them.
+    book_files = [
+        abspath(notebook) => "/book/demo.md",
+        joinpath(dirname(abspath(notebook)), ".bbook", "style.jl") => "/book/.bbook/style.jl",
+    ]
     files = [
         read_at_run_time(joinpath(bonitobook, "src"))...,
         read_at_run_time(joinpath(bonitobook, "plugins"))...,
         joinpath(package_directory("BonitoBook", "BonitoWidgets"), "assets"),
-        abspath(notebook) => "/book/demo.md",
+        book_files...,
     ]
     # The portable compiler already copies package directories into the guest.
-    packaged_files = [entry for entry in files if entry isa Pair && last(entry) == "/book/demo.md"]
     native = Sys.islinux() && Sys.ARCH === :x86_64 && get(options, :bootstrap, nothing) === nothing
-    connection = Whisk.WASMSession(source; compiler, jobs, options..., files = native ? files : packaged_files)
+    connection = Whisk.WASMSession(source; compiler, jobs, options..., files = native ? files : book_files)
     return Base.invokelatest(export_static, String(site), app; connection, precompile_workload = :warmup_notebook!)
 end

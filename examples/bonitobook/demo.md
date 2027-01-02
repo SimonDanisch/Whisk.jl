@@ -4,7 +4,8 @@ Everything on this page is computed in this tab: Julia's own runtime, BLAS and L
 [Makie](https://docs.makie.org) and about 330 packages, compiled to one WebAssembly
 module by [Whisk](https://github.com/SimonDanisch/Whisk.jl), with
 [BonitoBook](https://github.com/SimonDanisch/BonitoBook.jl) as the notebook. No server
-takes part: you can switch off your network and carry on.
+takes part: you can switch off your network and carry on. There are
+[more Whisk demos](https://simondanisch.github.io/Whisk.jl/).
 
 ```julia (editor=false, logging=false, output=false)
 # What the cells below share. (The editor of this cell is folded away, so that the page

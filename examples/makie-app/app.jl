@@ -42,24 +42,37 @@ app = App(; title = "A Makie app without a server") do
     colors = Bonito.Dropdown([:viridis, :turbo, :magma, :deep])
     turns = Bonito.Slider(1:0.25:6; value = 3)
     shown = map(n -> SPIRAL[1:round(Int, 100 * n)], turns.value)
-    fig = Figure(size = (720, 560))
-    ax = Axis(fig[1, 1]; aspect = DataAspect(), limits = (-40, 40, -40, 40),
-              title = "drag to zoom, ctrl + click to reset")
-    scatter!(ax, shown; markersize = size.value, color = map(points -> Float32.(eachindex(points)), shown),
-             colormap = colors.value)
+    # the figure has the dark look of the page: a card of its colors
+    fig = with_theme(theme_dark(); backgroundcolor = "#182335", textcolor = :gray75) do
+        fig = Figure(size = (720, 560))
+        ax = Axis(fig[1, 1]; aspect = DataAspect(), limits = (-40, 40, -40, 40),
+                  title = "drag to zoom, ctrl + click to reset")
+        scatter!(ax, shown; markersize = size.value, color = map(points -> Float32.(eachindex(points)), shown),
+                 colormap = colors.value)
+        fig
+    end
     # what the page looks like around the app: one column that is never wider than
     # the window, and a figure that shrinks with it
     look = DOM.style("""
+        /* always dark, like the other demos: Bonito's widgets follow these variables */
+        html:root {
+            color-scheme: dark; background: #101724; color: #ecf2fa;
+            --bonito-widget-bg: #182335; --bonito-widget-fg: #ecf2fa; --bonito-widget-border: #33425a;
+            --bonito-widget-hover-bg: #22304a; --bonito-widget-muted-bg: #22304a; --bonito-widget-accent: #8de8d4;
+        }
         body { margin: 0; }
+        .app a { color: #8de8d4; text-underline-offset: 0.18em; }
         .app { font: 16px/1.5 system-ui, sans-serif; max-width: 720px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
         .app h2 { font-size: 1.5rem; margin: 0 0 0.3em; }
         .app p { margin: 0; opacity: 0.8; }
-        .app input[type=range] { width: 100%; margin: 0; accent-color: #4c8dd6; }
+        .app input[type=range] { width: 100%; margin: 0; accent-color: #8de8d4; }
         .app canvas { max-width: 100%; height: auto !important; border-radius: 6px; }
         """)
     DOM.div(look,
             DOM.h2("A Makie app without a server"),
             DOM.p("Julia and Makie run in this page: what the sliders change is computed and drawn here."),
             controls("marker size" => size, "colors" => colors, "turns" => turns),
-            fig; class = "app")
+            fig,
+            DOM.p(DOM.a("All Whisk demos"; href = "https://simondanisch.github.io/Whisk.jl/"); style = "margin-top: 1.2em;");
+            class = "app")
 end

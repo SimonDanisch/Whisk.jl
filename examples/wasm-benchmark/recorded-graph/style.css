@@ -79,3 +79,5 @@ body { margin: 0; }
   .control { margin-bottom: 16px; }
   .control input[type=range] { min-height: 30px; }
 }
+.build { margin-top: 26px; color: #a4b8cb; font-size: 0.82rem; }
+.build a { color: #8de8d4; text-underline-offset: 0.18em; }

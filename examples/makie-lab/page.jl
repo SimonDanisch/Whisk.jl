@@ -68,7 +68,8 @@ function lab_app(examples, player_file, web_sources, executor_file, features, do
         page = D.main(
             D.link(; rel="stylesheet", href=asset(joinpath(@__DIR__, "lab.css"))),
             D.header(D.h1("Makie Lab"),
-                D.a("Makie documentation"; href="https://docs.makie.org/stable/");
+                D.nav(D.a("Whisk demos"; href="https://simondanisch.github.io/Whisk.jl/"), " · ",
+                      D.a("Makie documentation"; href="https://docs.makie.org/stable/"));
                 class="page-header"),
             D.p("First visit downloads about $(round(download / 1e9; digits=2)) GB of model weights plus Julia. Your browser saves the files for reloads when storage is available.";
                 class="download-notice"),
