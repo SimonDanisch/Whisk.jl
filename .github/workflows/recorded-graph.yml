@@ -2,7 +2,7 @@ name: Bonito Wasm demo
 
 on:
   push:
-    branches: [main, sd/lorenz-wasm-demo]
+    branches: [main]
   pull_request:
     paths:
       - '.github/workflows/recorded-graph.yml'
